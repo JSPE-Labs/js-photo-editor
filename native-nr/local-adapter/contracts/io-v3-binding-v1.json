@@ -1,0 +1,36 @@
+{
+  "contract": "jspe-ainr-local-v1",
+  "amendsContractSHA256": "b716fcb5b6e99e1fa59d47d93c5ddbf62e05d49e0b8705637fca926b88164ff7",
+  "binding": "Consume IO bundle-v3 directly; no alternate serialized bundle schema. The original bundle.contract prose label is not a required IO manifest field.",
+  "bundleManifestSHA256": "3b0d4a15ea129c8c3bdf1a36c196bb4ae7aa9c8ea59baa8245044e8a7ded33d1",
+  "bundleSchema": {
+    "schemaVersion": 1,
+    "bundleId": "ainr-20261029-local-v1",
+    "root": "manifest parent; no root field or developer install-sources at runtime"
+  },
+  "modeMapping": {
+    "normal": "normal-gpu",
+    "mini": "mini-gpu",
+    "nano": "nano-gpu",
+    "nano-cpu": "nano-cpu"
+  },
+  "asShotWb": {
+    "order": [
+      "R",
+      "G1",
+      "B",
+      "G2"
+    ],
+    "validation": "R/G1/B positive finite, G2 finite nonnegative; selected native policy uses G1 for missing G2=0 then divides by G1. Preserve raw values, never use editable WB."
+  },
+  "capabilitySemantics": "available/present indicate pinned local files present with expected sizes; no engine run or execution lease. hardwareValidated=false and executionAdmissionRequired=true. Check actual local admission before run; actualBackend stays null until validated engine result.",
+  "responseIdentity": "Use capability.modes[wireMode].executionIdentity and expectedBackend as immutable expected snapshot. Successful infer returns that exact identity and actualBackend after byte/hash/finite/delta/source checks. Strength0 reports identity-bypass, modelCalls0, executionIdentity=null and should keep the existing disable-card path.",
+  "frontendOwnership": "Desktop provides PhotoNativeNR selectExecution/run contract; EDIT/UI consume it. This wrapper does not change APP/Work state or commit recipes.",
+  "runtime": "Windows x64 .NET Framework local wrapper -> existing pinned native Rust CUDA/TRT or NanoCPU ORT. No Python production dependency or network inference.",
+  "paths": {
+    "adapter": "bin/jspe-ainr-local.exe",
+    "capabilityExample": "evidence/capability-v1.json",
+    "source": "src/LocalAdapter.cs,src/InputChecks.cs,src/ExecutionIO.cs,src/Resources.cs,src/NativeChild.cs"
+  },
+  "status": "NI3 build and16 synthetic CPU contract checks passed; engine smoke/admission separately pending"
+}

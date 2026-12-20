@@ -1,0 +1,13 @@
+{
+  "package": "sql.js",
+  "version": "1.15.1",
+  "url": "https://registry.npmjs.org/sql.js/-/sql.js-1.15.1.tgz",
+  "integrity": "sha512-i0M/6s+lcl67Flm/1m8/AeVU5caDramlILXU/udUwpTQym2qKMSe2sJiXB5d5WXFB272aj4B2v1JbtQ93ID3Pg==",
+  "license": "MIT",
+  "files": {
+    "sql-wasm.js": "91be538e243e2290236f5a1afca87ef10851a4e71fa1a5612a852ee447c68479",
+    "sql-wasm.wasm": "f3aaaa47b7957d084f0a70037fb780b5465d7bfb6e58a5bd485d6f23a9576b74",
+    "LICENSE": "60a3f6e4d7b29b4321359e683b36cf198d24f58e24582070f56e6fa89d5ee2be"
+  },
+  "role": "Read-only in-memory SQLite parsing in a dedicated Worker; never writes the selected catalog file."
+}

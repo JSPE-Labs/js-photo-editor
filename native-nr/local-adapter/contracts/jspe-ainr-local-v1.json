@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "contract": "jspe-ainr-local-v1",
+  "selection": "optimized-20261029",
+  "registrySha256": "da88e15a893a4b831b8d4235a9418231be4e2cb5da8acb1bd2edf3aafcb43c44",
+  "engineSha256": "bfdbc177b91f1bd6a8897b1a77e253a3c2baa602a7b4d9da604d5b01c55d819e",
+  "transport": "local hidden child process; no HTTP or remote inference",
+  "modes": [
+    "normal",
+    "mini",
+    "nano",
+    "nano-cpu"
+  ],
+  "commands": {
+    "capability": [
+      "capability",
+      "ABS_LOCAL_BUNDLE_JSON"
+    ],
+    "infer": [
+      "infer",
+      "ABS_LOCAL_BUNDLE_JSON",
+      "ABS_REQUEST_JSON",
+      "NEW_ABS_JOB_OUTPUT"
+    ]
+  },
+  "request": {
+    "format": "native-nr-normalized-input-v1",
+    "execution": {
+      "contract": "jspe-ainr-local-v1",
+      "mode": "normal|mini|nano|nano-cpu",
+      "requestId": "nonempty safe unique id",
+      "bundleSha256": "exact local bundle manifest hash",
+      "asShotWb": "four positive finite camera coefficients; not editable WB"
+    },
+    "preserved": [
+      "source.sha256",
+      "source.metadata",
+      "modelHash",
+      "strength",
+      "sigmaScale=3.1",
+      "wbApplied=false",
+      "pattern",
+      "active",
+      "black",
+      "white",
+      "profile",
+      "padding",
+      "fingerprint",
+      "input",
+      "original"
+    ]
+  },
+  "zeroStrength": "identity Bayer and zero signed delta without loading/executing engine; caller may retain existing disable-card path",
+  "report": {
+    "contract": "jspe-ainr-local-v1",
+    "verdict": "GREEN only after checked execution or exact bypass",
+    "required": [
+      "requestId",
+      "fingerprint",
+      "source",
+      "inputSha256",
+      "originalSha256",
+      "outputSha256",
+      "deltaSha256",
+      "shape",
+      "strength",
+      "wbApplied",
+      "actualBackend",
+      "executionIdentity",
+      "bypass",
+      "modelCalls"
+    ],
+    "executionIdentity": [
+      "selection",
+      "mode",
+      "bundleSha256",
+      "registrySha256",
+      "engineSha256",
+      "graph/model manifest hashes",
+      "precision",
+      "tiling",
+      "hotpixel kernel hash",
+      "noise profile hash"
+    ]
+  },
+  "bundle": {
+    "contract": "jspe-ainr-local-bundle-v1",
+    "root": "absolute local directory or manifest parent; no UNC/URL",
+    "selection": "optimized-20261029",
+    "profiles": "normal/mini/nano/nano-cpu descriptors; unavailable reason explicit",
+    "files": "relative local path + sha256 + bytes, verified before launch; IO closure producer consumed here",
+    "paths": "all runtime/model/engine/kernel/profile files must resolve inside root; no latest DEVELOPMENT lookup"
+  },
+  "guards": [
+    "byte/hash/finite/basis validation",
+    "no unsupported mode fallback",
+    "strength0 no engine",
+    "fail/cancel/late result do not commit recipe",
+    "own child JobObject cleanup on wrapper termination",
+    "never mutate shared engine/model/dataset",
+    "private cache by selection/mode/bundle identity"
+  ],
+  "status": "contract-v1-frozen interface; implementation and actual smoke pending"
+}

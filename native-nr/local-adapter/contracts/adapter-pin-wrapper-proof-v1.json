@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "contract": "jspe-ainr-local-v1",
+  "imageVersion": "0.13.3",
+  "selection": "optimized-20261029",
+  "adapterSha256": "773d5edf0e113e7597e81432b5b7ab14219d98b60d4b6423e301d9512bf6e7b6",
+  "adapterBytes": 49152,
+  "bundleSha256": "92e8d24ba3485e256ec74a9922cd97b915a0a8ac2bff81d88831808ade1475b7",
+  "registrySha256": "da88e15a893a4b831b8d4235a9418231be4e2cb5da8acb1bd2edf3aafcb43c44",
+  "gpuEngineSha256": "bfdbc177b91f1bd6a8897b1a77e253a3c2baa602a7b4d9da604d5b01c55d819e",
+  "adapterFile": "jspe-ainr-local.exe",
+  "bundleManifestFile": "bundle-manifest.json",
+  "modes": [
+    "normal",
+    "mini",
+    "nano",
+    "nano-cpu"
+  ],
+  "ioBaseManifestSha256": "3b0d4a15ea129c8c3bdf1a36c196bb4ae7aa9c8ea59baa8245044e8a7ded33d1",
+  "closureDelta": "10 existing app-local MSVC DLLs for GPU modes only; IO schema and selected graph/recipe unchanged",
+  "runtimePrerequisite": "Windows x64 .NET Framework; native backend/runtime declarations remain separate",
+  "gpuSmoke": {
+    "population": 1,
+    "GREEN": 1,
+    "RED": 0,
+    "uninspected": 0,
+    "executed": 1,
+    "scope": "Actual frontend-shaped24.24MP normal throughC# wrapper; independently verified"
+  },
+  "nanoCpuInference": "NOT-YET on NI3 fixed8/offset2 recipe; admission rejection verified, no fallback/thread change",
+  "hostAppAndMainAdoption": "NOT-YET",
+  "releaseScope": "fixed adapter candidate, not a new product release or deployment",
+  "defaultAdapterRootRelativeToCurrentExe": "native-nr/local",
+  "defaultBundleRootForDesktopDraftV4": "native-nr/local",
+  "ioRecommendedBundleRoot": "native-nr/ainr-20261029",
+  "explicitLocalBundleEnvironment": "JSPE_AINR_LOCAL_BUNDLE",
+  "layoutNote": "Adapter and bundle can be separate local roots. Desktop draftv4 uses native-nr/local, or an explicit local manifest. IO manifest is relative to its parent and has no embedded development root.",
+  "coordinateContract": "active-coordinate-binding-v1.json",
+  "runtimeAllocatorPolicy": {
+    "backend": "libtorch-native-caching",
+    "configuration": "max_split_size_mb:128",
+    "fraction": "0.09999999999999999"
+  },
+  "resourcePolicy": "RTX3090 utilization100;VRAM80;CPU>=4 and existing protections"
+}

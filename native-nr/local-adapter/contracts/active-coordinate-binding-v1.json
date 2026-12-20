@@ -1,0 +1,21 @@
+{
+  "contract": "jspe-ainr-local-v1",
+  "publicFormat": "native-nr-normalized-input-v1",
+  "active": "Work basis width,height,rawWidth,rawHeight,left,top; no x/y aliases",
+  "originalPlane": "active-cropped row-major f32 width*height origin0,0",
+  "coordinateTransform": "none",
+  "fingerprint": "production raw-nr-contract-v1; binds source/frame/CFA/profile",
+  "nativeDerivedFields": [
+    "profile.source_sha256",
+    "metadata.camera_whitebalance",
+    "display.wb"
+  ],
+  "reportLineage": [
+    "inputLineage.requestSha256",
+    "inputLineage.derivedInputSha256",
+    "nativeReportSha256"
+  ],
+  "priorAdapterSHA256": "7b0ba6ba9766f23fdf456c732a2141b30cf692dc2aa159780205d8329fc7c662",
+  "adapterSHA256": "e0021b8bce90ae6ebac252b6b79d60b64158844b8dfa6fc639931ad4362ac204",
+  "legacyPolicy": "Research xy fixtures are historical, not product normalized-v1. No dual aliases."
+}

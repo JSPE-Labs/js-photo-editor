@@ -1,0 +1,114 @@
+{
+  "dateKst": "2026-10-27",
+  "purpose": "Reuse existing single-RAW defect/impulse preprocessing before existing AINR; no new algorithm implementation or image experiment in this research step.",
+  "reviewedMethodPopulation": 5,
+  "implementationRead": 4,
+  "paperAlgorithmRead": 1,
+  "uninspectedWithinSelectedPopulation": 0,
+  "primaryRecommendation": "RawTherapee unmodified detection+interpolation as the main reference, darktable as the minimal conservative reference. Keep our latest hand-labelled cases and reserve unseen photographs. Do not add more softmax rules before these two baselines are compared.",
+  "methods": [
+    {
+      "name": "RawTherapee",
+      "source": "https://raw.githubusercontent.com/RawTherapee/RawTherapee/b2ee504c47e5e6d5e054395aa12bf1fe43bd1c3c/rtengine/badpixels.cc",
+      "functions": [
+        "findHotDeadPixels",
+        "interpolateBadPixelsBayer"
+      ],
+      "lines": {
+        "detection": 477,
+        "interpolation": 66
+      },
+      "license": "GPL-3.0-or-later, source header",
+      "singleRaw": true,
+      "detection": "Median9 on same CFA phase over physical5x5 including centre; residual r=x-median. Compare abs(r) to (1+0.2*UIthreshold) times mean(abs(residual)) over the other24 locations of physical5x5. This is an empirical local residual scale, not a calibrated sensor sigma or pure-noise estimate.",
+      "correction": "Separate bad-pixel map; exclude marked neighbours/pairs; inverse pair-gradient and distance weighting. Green can use closer diagonal green samples, R/B use distance2 diagonal pairs. Fall back to mean of valid same-phase neighbours; if no valid sample exists no correction is written.",
+      "fit": "Closest available implementation to ordinary noise versus unusually strong residual distinction and avoiding mutual contamination during correction.",
+      "limits": "Small features may still be mistaken; cluster support conditional on valid surrounding samples; no AINR-aware noise-cap contract. Preserve internal scaling and eps=1 semantics when wrapping normalized floatRAW.",
+      "costEvidence": "C++ OpenMP, SSE2/SIMDE sum path,5-row residual ring buffer. No exp or neural weights; our CPU/GPU runtime not measured."
+    },
+    {
+      "name": "darktable",
+      "source": "https://raw.githubusercontent.com/darktable-org/darktable/69d5214b33112655c73f3504a5f97c0491f82588/src/iop/hotpixels.c",
+      "functions": [
+        "_process_bayer",
+        "commit_params"
+      ],
+      "lines": {
+        "detectionCorrection": 97,
+        "multiplier": 349
+      },
+      "license": "GPL-3.0-or-later, source header",
+      "singleRaw": true,
+      "detection": "Input must exceed absolute threshold. Count4 cardinal same-phase samples at RAWoffset2 below centre*strength/2. Require4 or permissive3.",
+      "correction": "Replace with max among neighbours that satisfied the comparison, not their average and not necessarily max over all4 in permissive mode.",
+      "fit": "Conservative bounding replacement can leave ordinary variation for subsequent NR rather than flattening to mean. Minimal and directly inspectable baseline.",
+      "limits": "Strict4-neighbour test can miss couples; permissive3 weakens protection. It is a ratio+absolute-threshold detector, not calibrated noise likelihood.",
+      "documentationMismatch": "Official manual says average, inspected current code uses eligible-neighbour maximum; use pinned source as implementation evidence.",
+      "costEvidence": "4 neighbour reads and elementary comparisons per candidate; no exp. No measured speed claim."
+    },
+    {
+      "name": "Infinite-ISP DynamicDPC",
+      "source": "https://raw.githubusercontent.com/10x-Engineers/Infinite-ISP/bc0b476b27a736b1279bb5146a59463439ab12cd/modules/dead_pixel_correction/dynamic_dpc.py",
+      "license": "Apache-2.0, LICENSE downloaded",
+      "singleRaw": true,
+      "detection": "Physical5x5 same-phase8-neighbour min/max gate AND absolute difference from every neighbour above dp_threshold.",
+      "correction": "Select minimum absolute(2*centre-oppositePairSum) among4directions, replace with that pair mean. Tie priority vertical then horizontal then diagonals.",
+      "fit": "Public small reference implementation suitable for understood baseline and eventual port.",
+      "limits": "Fixed threshold; neighbouring similar-valued defects can defeat all8-neighbour gate. Python implementation uses multiple full-frame correlate/stack temporaries, so source availability does not imply production speed. Modified paper reference, not guaranteed identical to2020paper."
+    },
+    {
+      "name": "rawpy.enhance",
+      "source": "https://raw.githubusercontent.com/letmaik/rawpy/d050d8a1a061d84e8d4eb6bf3f68a22640aeade3/rawpy/enhance.py",
+      "singleRaw": true,
+      "detection": "Per-CFA3x3median, threshold=max(maxRaw//150,20). One image returns candidates; multiple images can vote on persistence.",
+      "correction": "Median replacement before postprocess; known coordinates accepted.",
+      "fit": "Convenient callable baseline already near our decoder stack.",
+      "limits": "Author recommends multiple moved scenes to reduce high-contrast false positives; a one-RAW candidate list is not confirmed defects. Not the preferred robust detector for our constraints."
+    },
+    {
+      "name": "El-Yamany 2017 Robust Defect Pixel Detection and Correction for Bayer Imaging Systems",
+      "source": "https://library.imaging.org/admin/apis/public/api/ist/website/downloadArticle/ei/29/15/art00008",
+      "doi": "10.2352/ISSN.2470-1173.2017.15.DPMI-088",
+      "singleRaw": true,
+      "detection": "Same-color trimmed background contrast AND cross-channel local-background residual conditions; explicitly aims to separate singlet/couplet defects from small image details.",
+      "correction": "Directional neighbour estimate; if contaminated, hot-pixel fallback is second-largest same-color neighbour rather than median.",
+      "fit": "Addresses our coupled-defect/false-positive-detail problem directly, with real and synthetic examples.",
+      "limits": "Paper algorithm read, official runnable implementation not verified. Original uses raster-sequential updates; parallelGPU implementation cannot be presumed bit-equivalent. Larger arbitrary clusters not the main target. Not a demonstrated speed/quality win on our RAWs."
+    }
+  ],
+  "contextSources": [
+    {
+      "title": "libcamera Camera Model",
+      "url": "https://docs.libcamera.org/master/public-api/camera-model.html",
+      "finding": "DPC and spatial noise filtering are separate stages before demosaicing."
+    },
+    {
+      "title": "Altera FPGA ISP functional description",
+      "url": "https://github.com/altera-fpga/agilex5-ed-camera/blob/rel/26.1/docs/camera/camera_4k/isp-funct-descr.md",
+      "finding": "Dynamic same-color5x5 sorted-neighbour DPC distinct from ANR; hardware IP description, not a portable software implementation verified here."
+    },
+    {
+      "title": "NODE2019",
+      "url": "https://arxiv.org/abs/1909.05249",
+      "finding": "RAW network explicitly models defect impulse noise separately from read/shot noise. Abstract read; official deployable weights and code not verified, excluded from immediate reuse selection."
+    },
+    {
+      "title": "Adaptive pixel defect correction2003",
+      "url": "https://www.harvestimaging.stevenv.be/pubdocs/072_2003_SPIE_AdaptivePixelCor.pdf",
+      "finding": "7x7edge/color-correlation correction reference; not verified as a complete automatic detector."
+    }
+  ],
+  "nextDecisionProtocol": {
+    "population": "15required-hot user labels + prior10KEEP + latest11KEEP (F02/F04 tentative) + two recovered-miss cases; distinguish overlaps and certainty before scoring. Add a small untouched realRAW holdout.",
+    "firstComparison": "Only RawTherapee and darktable original detector+correction, same decode/render and noAInr initially for attribution; then same fixed AINR to measure residual dots.",
+    "avoid": "No new training, no another ad hoc classifier, no fabricated runtime comparison, no substitution of model/AI labels for human truth.",
+    "fallback": "If paired defects remain, examine2017directional/second-max method; do not implement it automatically just because it is published."
+  },
+  "unverified": [
+    "Performance and quality on our fixedRAWimages for allexternalmethods",
+    "Native Rust/CUDAintegration",
+    "License compatibility for copying into product",
+    "Official downloadable NODEweights/code",
+    "Any method guaranteeing zero false positives for tiny lights from a single RAW"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "kind": "selected-mixed-diagnostic-runtime-v1",
+  "componentCandidate": "IMAGE0.16.6",
+  "modeNames": [
+    "normal",
+    "mini",
+    "nano"
+  ],
+  "computeQualified": false,
+  "available": false,
+  "compileInputLineage": "UNKNOWN",
+  "modulePath": "/web-nr/mixed-runtime/mixed-32a1afd4368e2e995f30a13e.js",
+  "moduleSha256": "32a1afd4368e2e995f30a13ecae97df95cbfa4f59b71cf30ddcaa15e203be0e7",
+  "wasmPath": "/web-nr/mixed-runtime/mixed-0ed7077af20d31bdd48d042c.wasm",
+  "wasmSha256": "0ed7077af20d31bdd48d042c4cff9ec670b59cac8ba2546e6cc0f446613116aa",
+  "bindingTableSha256": "31410d52c53be54a9b60d5c03210ee132161e490c76bce17b628b37637d7e2c7",
+  "foldProofSha256": "3ef575b8d95abf5df4cb4a09fee41695bc2b01d837987f3852bfdce91549f776",
+  "parameterProofSha256": "be43aee5893b13a3a7f0b60a5f0a84460d2b6564e75e7e32ab029f08a0273ed4",
+  "checkpointSha256": "b31bc8e21022389b0b209a9d1e6649485ed4dacc552b7ea04612df5f7515fcf2",
+  "oldNormalBundleUnchanged": "f93e17060f69078f9de3884a3e31eb8bc647831438215b444a27329328c972b9",
+  "newGpuNnRuns": 0
+}

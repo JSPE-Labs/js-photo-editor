@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "imageVersion": "0.12.4",
+  "variant": "native-spirv",
+  "cliSha256": "38464ed4e1a858deb26f74e9f96b90934c11d247e9bcc0633726af61e26fe19b",
+  "weightsManifestSha256": "3a56d706ee2e6f06a55293b9ea4b10372bc5bd126ef69077f19beb72f3c87b8e",
+  "inputContract": "native-nr-normalized-input-v1",
+  "dtype": "F32",
+  "cachePolicy": "private-per-cli-sha256"
+}

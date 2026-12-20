@@ -1,0 +1,24 @@
+{
+  "contract": "jspe-ainr-local-v1",
+  "adapterSHA256": "0d038be337adf367e11bb8b0b070f9fde2e63220896682af9aacc918b1d6efc4",
+  "component": "IMAGE0.14.0",
+  "bindings": [
+    {
+      "selection": "optimized-20261029",
+      "bundle": "92e8d24ba3485e256ec74a9922cd97b915a0a8ac2bff81d88831808ade1475b7",
+      "registry": "da88e15a893a4b831b8d4235a9418231be4e2cb5da8acb1bd2edf3aafcb43c44",
+      "engine": "bfdbc177b91f1bd6a8897b1a77e253a3c2baa602a7b4d9da604d5b01c55d819e",
+      "CPU": "legacy supported mode, actual admission separate"
+    },
+    {
+      "selection": "dataflow-20261030",
+      "bundle": "957690724527ed1fe598210c21991b2758737e5cce51c08755b3f6932aef8308",
+      "registry": "8264ba31444c13cc9b08efa24af63f00d08b80480ffd0c464794bf15d2bce4eb",
+      "engine": "0a71ae6bfe604ec5ebae5df9f1ded21282b099f52d868e97e5982c3501f8228c",
+      "CPU": "NOT-SUPPORTED, no identity/command/zero-request fallback"
+    }
+  ],
+  "capabilityRule": "Old row shapes/identities unchanged. NewGPU3 full identities; newnano-cpu present=false,available=false,supported=false,expectedBackend=null,executionIdentity=null,reason explicit. Presence is not execution qualification.",
+  "requestRule": "No new requestfields; execution.bundleSha256 resolves only one of twoclosed selections; no cross-tuple or CPUfallback. Zero bypass remains engine-free but requires a known supportedselection/mode.",
+  "installation": "None in this stage, no officialpin change"
+}

@@ -1,0 +1,18 @@
+.lightroom-import-dialog { width:min(1000px,96vw); max-height:96vh; padding:0; color:#ddd; background:#252525; border:1px solid #555; }
+.lightroom-import-dialog[open] { display:flex; flex-direction:column; }
+.lightroom-import-dialog .settings-heading { display:flex; align-items:center; justify-content:space-between; padding:10px 16px; border-bottom:1px solid #444; }
+.lightroom-import-dialog h2 { margin:0; font-size:16px; }
+.lightroom-import-dialog .lr-body { flex:1; overflow:auto; min-height:0; padding:12px 20px; font-size:13px; }
+.lightroom-import-dialog .lr-body>label { display:block; margin:12px 0; }
+.lightroom-import-dialog button,.lightroom-import-dialog select { color:inherit; background:#363636; border:1px solid #555; border-radius:3px; padding:5px 8px; }
+.lightroom-import-dialog button:disabled { opacity:.45; }
+.lightroom-import-dialog .lr-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.lightroom-import-dialog .lr-source-info,.lightroom-import-dialog .lr-roots { overflow-wrap:anywhere; }
+.lightroom-import-dialog .lr-issues { white-space:pre-wrap; font:inherit; max-height:200px; overflow:auto; }
+.lightroom-import-dialog .settings-footer { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 16px; border-top:1px solid #444; }
+.lightroom-import-dialog .settings-footer>span { flex:1; }
+.lr-labels,.lr-preset-controls { display:flex; flex-wrap:wrap; gap:4px; }
+.lr-labels input { width:8em; }
+.lr-preset-controls { flex-basis:100%; min-width:0; }
+.lr-preset-controls output { white-space:pre-wrap; overflow-wrap:anywhere; font:11px system-ui; max-height:6em; overflow:auto; }
+.lr-preset-controls output:empty { display:none; }

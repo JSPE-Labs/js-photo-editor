@@ -1,0 +1,12 @@
+{
+  "frontendCommit": "1dc5e9b8801583b3d452ab3d5e133b9fb4a6d3d4",
+  "frontendProduct": "v0.11.8: 2026-10-25-A",
+  "hostVersion": "0.3.3",
+  "testedExeSHA256": "9bd3cf78a401a113d886ef1ad72abf1a4944c1225fc3ad4275cba6a9ea5e7510",
+  "nativeNrSHA256": "ba77dcca6fca46aa20cb1f912f3a9d294bc3dcb208f689930282e57c452e2d55",
+  "sourceOverrides": {
+    "desktop-prototype/frontend-overrides/desktop-ui041-adoption-20261025/scene-gpu.js": "e0df8074aa00cb2e58dbc582b111bf591533b69e85a258f7251aa0c2668eba8a",
+    "desktop-prototype/frontend-overrides/desktop-ui041-adoption-20261025/scene-preview.js": "8039f2d226c63cf21707e7c19d116d99f986e1d8c406fdf9a09cf85eddd0a732"
+  },
+  "scope": "Exact A+two lease methods compiled in preserved9bd EXE; never substitute common newer renderer files. Build/manifest path metadata may differ; no new executable/bit-for-bit rebuild claim."
+}

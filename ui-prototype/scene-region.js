@@ -1,0 +1,117 @@
+(function(root,factory){const node=typeof module==='object'&&module.exports,api=factory(node?require('./raw-frame.js'):root.RawFrame,node?require('./scene-color.js'):root.SceneColor,node?require('./color-engine.js'):root.AdvancedColorEngine);root.SceneRegion=api;if(node)module.exports=api;})(globalThis,function(R,S,E){
+  function validate(image){
+    const c=E.processing.colorContract(S.model,image.colorContract);
+    if(!image.colorContract||image.colors!==3||!Number.isSafeInteger(image.width)||!Number.isSafeInteger(image.height)||image.width<1||image.height<1||image.data?.length!==image.width*image.height*3||!(image.data instanceof (c.storage==='f16'?Uint16Array:Float32Array)))throw Error('Invalid scene retained image');return c;
+  }
+  const interval=(a,b,limit)=>({a,b,first:Math.max(0,Math.min(limit-1,Math.floor(a))),last:Math.max(0,Math.min(limit-1,Math.ceil(b)-1))});
+  const coverage=(span,i,limit)=>Math.max(0,(i===limit-1?span.b:Math.min(span.b,i+1))-(i===0?span.a:Math.max(span.a,i)));
+
+  const HALF_LUT=new Float32Array(65536);
+  for(let i=0;i<HALF_LUT.length;i++)HALF_LUT[i]=(i&0x7c00)===0x7c00?NaN:S.fromHalf(i);
+  function nonfinite(half){
+    if(half)throw Object.assign(Error('Non-finite half value'),{code:'NONFINITE_SCENE'});
+    throw Error('Nonfinite scene region');
+  }
+  async function sample(image,region,width,height,options){
+    return sampleRows(image,validate(image),region,width,height,options);
+  }
+  // A row lease contains interleaved RGB, in original pixel coordinates. Read
+  // monotonically so an area footprint can cross any number of leases.
+  async function sampleRows(image,color,region,width,height,{contentRegion,cancelled=()=>false}={},readRows){
+    const check=()=>{if(cancelled())throw Object.assign(Error('Scene region cancelled'),{code:'ABORTED',name:'AbortError'});};
+    check();
+    const w=image.width,h=image.height,geometry=R.validateRegion(w,h,region,width,height,contentRegion);
+    const sx=region.width/width,sy=region.height/height,half=color.storage==='f16';
+    let src=image.data,left=0,top=0,stride=w,end=readRows?0:h;
+    async function acquire(y){
+      const lease=await readRows(y,geometry.clampedRegion);
+      check();
+      ({data:src,left,top,width:stride,end}=lease);
+    }
+    const data=new Float32Array(width*height*4);
+    let deadline=performance.now()+24;
+    const pause=async()=>{await new Promise(resolve=>setTimeout(resolve,0));check();deadline=performance.now()+24;};
+    if(sx===1&&sy===1&&Number.isInteger(region.x)&&Number.isInteger(region.y)){
+      const inside=region.x>=0&&region.x+width<=w;
+      let dst=0;
+      for(let y=0;y<height;y++){
+        const iy=Math.max(0,Math.min(h-1,region.y+y));
+        if(iy>=end)await acquire(iy);
+        const row=(iy-top)*stride-left;
+        for(let x=0,i=(row+region.x)*3;x<width;x++,i+=3,dst+=4){
+          const j=inside?i:(row+Math.max(0,Math.min(w-1,region.x+x)))*3;
+          const r=half?HALF_LUT[src[j]]:src[j],g=half?HALF_LUT[src[j+1]]:src[j+1],b=half?HALF_LUT[src[j+2]]:src[j+2];
+          if(!Number.isFinite(r)||!Number.isFinite(g)||!Number.isFinite(b))nonfinite(half);
+          data[dst]=r;data[dst+1]=g;data[dst+2]=b;data[dst+3]=1;
+        }
+        if(performance.now()>=deadline)await pause();
+      }
+    }else{
+      // Stream one horizontal row at a time. Adjacent vertical spans share
+      // their boundary row, including when a crop extends beyond the sensor.
+      const xs=Array.from({length:width},(_,x)=>{
+        const span=interval(region.x+x*sx,region.x+(x+1)*sx,w);
+        return {first:span.first*3,last:span.last*3,left:coverage(span,span.first,w),right:coverage(span,span.last,w)};
+      });
+      // Above 64, rounding both passes to f32 can exceed 1e-5. Only use
+      // the compact row when the retained image has a measured safe range.
+      const compact=image.range?.min>=-64&&image.range.max<=64;
+      const row=compact?new Float32Array(width*3):new Float64Array(width*3);
+      const sum=new Float64Array(width*3);
+      // Keep the hot half row outside the async state machine. Only the
+      // endpoints have fractional weights. Preserve accumulation order,
+      // including the initial +0 and the one-pixel span's single weight.
+      function halfRow(base){
+        for(let x=0,k=0;x<width;x++,k+=3){
+          const span=xs[x],start=base+span.first,end=base+span.last;
+          let r=0+HALF_LUT[src[start]]*span.left;
+          let g=0+HALF_LUT[src[start+1]]*span.left;
+          let b=0+HALF_LUT[src[start+2]]*span.left;
+          for(let i=start+3;i<end;i+=3){
+            r+=HALF_LUT[src[i]];g+=HALF_LUT[src[i+1]];b+=HALF_LUT[src[i+2]];
+          }
+          if(end>start){
+            r+=HALF_LUT[src[end]]*span.right;
+            g+=HALF_LUT[src[end+1]]*span.right;
+            b+=HALF_LUT[src[end+2]]*span.right;
+          }
+          row[k]=r/sx;row[k+1]=g/sx;row[k+2]=b/sx;
+        }
+      }
+      let cached=-1,dst=0;
+      for(let y=0;y<height;y++){
+        const yy=interval(region.y+y*sy,region.y+(y+1)*sy,h);
+        sum.fill(0);
+        for(let iy=yy.first;iy<=yy.last;iy++){
+          if(iy!==cached){
+            if(iy>=end)await acquire(iy);
+            const base=((iy-top)*stride-left)*3;
+            if(half)halfRow(base);
+            else for(let x=0,k=0;x<width;x++,k+=3){
+              const span=xs[x],start=base+span.first,end=base+span.last;
+              let r=0,g=0,b=0;
+              for(let i=start;i<=end;i+=3){
+                const weight=i===start?span.left:i===end?span.right:1;
+                r+=src[i]*weight;
+                g+=src[i+1]*weight;
+                b+=src[i+2]*weight;
+              }
+              row[k]=r/sx;row[k+1]=g/sx;row[k+2]=b/sx;
+            }
+            cached=iy;
+          }
+          const weight=coverage(yy,iy,h);
+          for(let k=0;k<sum.length;k++)sum[k]+=row[k]*weight;
+          if(performance.now()>=deadline)await pause();
+        }
+        for(let k=0;k<sum.length;k+=3,dst+=4){
+          data[dst]=sum[k]/sy;data[dst+1]=sum[k+1]/sy;data[dst+2]=sum[k+2]/sy;data[dst+3]=1;
+          if(!Number.isFinite(data[dst])||!Number.isFinite(data[dst+1])||!Number.isFinite(data[dst+2]))nonfinite(half);
+        }
+      }
+    }
+    check();
+    return {width,height,data,colorContract:{...color,storage:'f32'},sourceStorage:color.storage,sourceKey:S.sourceKey(color),originalWidth:w,originalHeight:h,...geometry};
+  }
+  return {validate,sample,sampleRows};
+});

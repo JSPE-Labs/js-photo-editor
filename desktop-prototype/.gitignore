@@ -1,0 +1,7 @@
+/frontend/
+/src-tauri/target/
+/.runtime/
+/dist/
+/src-tauri/gen/
+/.frontend-next-*/
+/.frontend-previous-*/

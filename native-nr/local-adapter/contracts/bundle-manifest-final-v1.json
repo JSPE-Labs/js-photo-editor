@@ -1,0 +1,1472 @@
+{
+  "schemaVersion": 1,
+  "bundleId": "ainr-20261029-local-v1",
+  "registrySHA256": "da88e15a893a4b831b8d4235a9418231be4e2cb5da8acb1bd2edf3aafcb43c44",
+  "inputContract": "native-nr-normalized-input-v1; decode/initial normalization/packing separate; sigmaScale3.1; tested strength100; strength0 bypassed by caller",
+  "files": {
+    "bin/ainr-gpu.exe": {
+      "sha256": "bfdbc177b91f1bd6a8897b1a77e253a3c2baa602a7b4d9da604d5b01c55d819e",
+      "bytes": 1226752
+    },
+    "models/ops-only/manifest.json": {
+      "sha256": "410cab342b10c7d422463352b6dd8f1c2cceabe7b240a7733db6473e888663f0",
+      "bytes": 1120
+    },
+    "models/ops-only/segments.pt": {
+      "sha256": "d614ca8a96352975345fa181d49ef9c8a2d74c3444e2f20c7142a05d2f5e06b6",
+      "bytes": 182386
+    },
+    "bin/asmjit.dll": {
+      "sha256": "f82bd70c16bc250f88c07172ea9b37bef3b1a4822939c958a54a46a2e87606d7",
+      "bytes": 358912
+    },
+    "bin/c10.dll": {
+      "sha256": "e7a4c71b4b96ab6ddb1ad426eccd4d5d889bca61fd6cd3e30882740a273ad437",
+      "bytes": 973312
+    },
+    "bin/c10_cuda.dll": {
+      "sha256": "1c51416bc0ffb209a809a1701cf4b7d029a45cae61fcee58fd3edb5575e2e214",
+      "bytes": 388608
+    },
+    "bin/caffe2_nvrtc.dll": {
+      "sha256": "890c61c45fe4e6c4b14c59f364237ce9453e4dcf531ece47fcd946d21a9541c3",
+      "bytes": 16384
+    },
+    "bin/cublas64_12.dll": {
+      "sha256": "6ed2a2b8a1a7d243ee76acc81bbbfaadddb3264e0526a785ef58a8c6420dd05d",
+      "bytes": 100188672
+    },
+    "bin/cublasLt64_12.dll": {
+      "sha256": "0b58a51fa30b0af7640b80ca2a1c2f3f0b93d62774aa0a34af7ba8c090684d31",
+      "bytes": 472802816
+    },
+    "bin/cudart64_12.dll": {
+      "sha256": "f95273031fc5ea44cdb37e0a696a1b15b9d84a4ee977299a6f6e652ef4d790cf",
+      "bytes": 553984
+    },
+    "bin/cudnn64_9.dll": {
+      "sha256": "c07cc47f2fa4a566593c7af4aa7e57edf09a985a0fddd14cb8d6f456e252af05",
+      "bytes": 438840
+    },
+    "bin/cudnn_adv64_9.dll": {
+      "sha256": "3527c9543bc464e083bbb29f0e49622bec968b5329cc9bb70ffadce2a4ca5fc6",
+      "bytes": 241576488
+    },
+    "bin/cudnn_cnn64_9.dll": {
+      "sha256": "5087e9a39bb599db48350e2fc88ca37a86e83f2944ff0183bc56f3f9cbde2972",
+      "bytes": 4019752
+    },
+    "bin/cudnn_engines_precompiled64_9.dll": {
+      "sha256": "680625354e9f2ac80d573cc94fc5190848198262557226edd482aaca4ccb9113",
+      "bytes": 588910632
+    },
+    "bin/cudnn_engines_runtime_compiled64_9.dll": {
+      "sha256": "d0e8c076508e21a5a7b3c2b3f577df74f7a767e95e35133e81bdd38bf8839d8a",
+      "bytes": 8235560
+    },
+    "bin/cudnn_graph64_9.dll": {
+      "sha256": "df730314816b59890db41428745c860b2be0112ed296892bbcc426296822aa54",
+      "bytes": 2160680
+    },
+    "bin/cudnn_heuristic64_9.dll": {
+      "sha256": "ee6d4831251387ab52a549df7ce7e5256272426eeef23a36d172ca8c725afba1",
+      "bytes": 85741608
+    },
+    "bin/cudnn_ops64_9.dll": {
+      "sha256": "e26d81b20ceda0fff0fce1b60f5c4a7c0b32650afa2ab49f0ea4496816bead5b",
+      "bytes": 107721256
+    },
+    "bin/cufft64_11.dll": {
+      "sha256": "7be2aa7509d93202f55b9c940f880aec53063d8c20ce505ea9012990c2b6e088",
+      "bytes": 291784192
+    },
+    "bin/cufftw64_11.dll": {
+      "sha256": "e2a956e0104a917fa068086ad811255bf57e7571cd239cf49ec2ad994fd1f1c4",
+      "bytes": 163328
+    },
+    "bin/cupti64_2024.1.0.dll": {
+      "sha256": "2ccf07a7089840172e8b094e58c1566dce981347dcf9fda126697b280032f50d",
+      "bytes": 4571720
+    },
+    "bin/curand64_10.dll": {
+      "sha256": "d1ef0598bcf289f68dcf250a785e8b0937711389fb08b2201d8cd48ece021e01",
+      "bytes": 63308800
+    },
+    "bin/cusolver64_11.dll": {
+      "sha256": "ed31576024f5b077deda61e8bd4390285f851503cb2887c0d23f77b57b5ad352",
+      "bytes": 114861056
+    },
+    "bin/cusolverMg64_11.dll": {
+      "sha256": "4d02ddc4a89be48803f80ff36078f8c665bc1d9912b2e2e061241b11b3797758",
+      "bytes": 78133248
+    },
+    "bin/cusparse64_12.dll": {
+      "sha256": "eb5a4bf28503976f1dbf3fa1fd34dd6081c7525597458672e3f8e14e2d139476",
+      "bytes": 275632128
+    },
+    "bin/fbgemm.dll": {
+      "sha256": "851818951f85399ae108b92fb58e2d2cbafe3f74bd5af576399b938e45995d97",
+      "bytes": 4961280
+    },
+    "bin/libiomp5md.dll": {
+      "sha256": "f608eedb25e44de3db1d3db984ac113f3a8406a92ea87061a77f390852fe1174",
+      "bytes": 1310600
+    },
+    "bin/libiompstubs5md.dll": {
+      "sha256": "27613127ee63e4399b615bf5d105895b2dc18e3505bb92615827f7e11d88343a",
+      "bytes": 43912
+    },
+    "bin/nvJitLink_120_0.dll": {
+      "sha256": "de34fa816105027720999d63639da185c8f9481874a20515e0cd57c32a821a6c",
+      "bytes": 38243840
+    },
+    "bin/nvToolsExt64_1.dll": {
+      "sha256": "0fe54f1b80ad3e44da2a3d9f0956e7c3903029d6319689ce1c4068f7a20932f3",
+      "bytes": 48128
+    },
+    "bin/nvrtc-builtins64_124.dll": {
+      "sha256": "3ba326d21bb242488c0284ebc32fd6dbc94025ecab34862015a5c95eb178c961",
+      "bytes": 5559296
+    },
+    "bin/nvrtc64_120_0.dll": {
+      "sha256": "e55461f252b519478e9bf09f8bd1f0f3b6e3064c9270fac6a29d6eb23216835c",
+      "bytes": 44733952
+    },
+    "bin/shm.dll": {
+      "sha256": "94487f0e8cb1efe77f5b90a5551c429f99304c90bec76ca37de59ff4355307f5",
+      "bytes": 14848
+    },
+    "bin/torch.dll": {
+      "sha256": "b1cf090b71bc98394df51f527d9253b2a3e30a6a75c55afd9c27764de301ff44",
+      "bytes": 9728
+    },
+    "bin/torch_cpu.dll": {
+      "sha256": "9419933b9cc163baf7859092f243de4695b45632f81b96a8d0060ea20d63d6b5",
+      "bytes": 251258368
+    },
+    "bin/torch_cuda.dll": {
+      "sha256": "f798b6307caba957d3dbfc64ede4ab8d992260c5e2cdb5cc2ec7fb75b3ddf23e",
+      "bytes": 957268480
+    },
+    "bin/torch_global_deps.dll": {
+      "sha256": "c65a1d6e25835e64f78d25ca96e409017f226b4ce589de224de22f665000c5c6",
+      "bytes": 9728
+    },
+    "bin/uv.dll": {
+      "sha256": "d6e517084425092066d4b26678320eb60edf2c79ade855bd67b829113f999da6",
+      "bytes": 195072
+    },
+    "bin/zlibwapi.dll": {
+      "sha256": "1f047faec08d9a35c304fb4a7cf13853589359a8f7cbfdd48c5d5807712dcf05",
+      "bytes": 89088
+    },
+    "bin/nvinfer_10.dll": {
+      "sha256": "38e057090157db9f3c756eedcdd0948cd24045a0280ee06ed4cffd3b6615206c",
+      "bytes": 434636320
+    },
+    "bin/nvinfer_builder_resource_10.dll": {
+      "sha256": "e4ff1810d3ad69d913c5b265056b9abd124db0b7c92c67192efbed2094e41861",
+      "bytes": 1823554080
+    },
+    "bin/nvinfer_plugin_10.dll": {
+      "sha256": "2b02ae7817080f9776d9d50d5ae2cc75dc854bbb0c7a58612a97b1d4938f4a4c",
+      "bytes": 55158304
+    },
+    "bin/nvonnxparser_10.dll": {
+      "sha256": "8723bc2560414694a947b3f63c73c5b5b122deb1bd952fbbd829f50d1cc82fd1",
+      "bytes": 3045408
+    },
+    "models/engines-precise/manifest.json": {
+      "sha256": "f4f6ffa6a95582e122c2d18566444407bd2d6ec06148954116c1160b6688db75",
+      "bytes": 3017
+    },
+    "models/engines-precise/b0.plan": {
+      "sha256": "411bd0fd230aa246f26ed980fc3a22ab7cd9e7576b11e6e6d3d5afb201237693",
+      "bytes": 6212812
+    },
+    "models/engines-precise/b1.plan": {
+      "sha256": "db43b579a05ea0288b94cfeffbaf7d5330d1e3e7735280ffec2adf903b5ae76f",
+      "bytes": 8376220
+    },
+    "models/engines-precise/b2.plan": {
+      "sha256": "a0644e4ee2d85b85dbdf49c788230325600e5aa92790bdfbfa0afcd11fc4260c",
+      "bytes": 14310964
+    },
+    "models/engines-precise/b3.plan": {
+      "sha256": "cab4b87b2b522f07a9b26fb455958e94b5de3400ae5c5981a884fbc8a0b3eeea",
+      "bytes": 8464436
+    },
+    "models/engines-precise/b4.plan": {
+      "sha256": "f4dfaff76b57f71e57bdeb431c09a76d65701c41f1f24c8e60e77e46538b7df9",
+      "bytes": 5726324
+    },
+    "datasets/normalized/profiles.json": {
+      "sha256": "0e4bf3345843cbbcc9d25ec3ea031867a72c0d71d6468f31e1dafb70565a7c72",
+      "bytes": 1582
+    },
+    "models/hotpixel-sm86.cubin": {
+      "sha256": "66c7f96d66dee3a707342cc9afc2f6d007fdbae2ce7e8e1305455ef06dc7efe3",
+      "bytes": 158952
+    },
+    "models/up0-projector/manifest.json": {
+      "sha256": "6fa32851c794dbd84f9cba94f2052079a789405bf8e7d41c5000f48073fe30b7",
+      "bytes": 434
+    },
+    "models/up0-projector/u0-project.pt": {
+      "sha256": "13eda9ace107f240dc8b5582c38612f65260743b44918e6edf289d57e979f518",
+      "bytes": 19064
+    },
+    "models/optimized-20261029/mini.json": {
+      "sha256": "54ff390375643b7983a4f973a85a667eb14477b966392ee3710760f959f5c216",
+      "bytes": 2915
+    },
+    "models/optimized-20261029/engines/b0-304.plan": {
+      "sha256": "c4c93dd9fe19d5751a6bfcc0612a6171e11de2e7df5d06b4b863e73fe7640a31",
+      "bytes": 5589364
+    },
+    "models/optimized-20261029/engines/b1-176.plan": {
+      "sha256": "243e1f0267540657d700dd5d7f7a825efffbe0d5c43e830ec50b62b29fb5fbc9",
+      "bytes": 8812364
+    },
+    "models/optimized-20261029/engines/b2-176.plan": {
+      "sha256": "9709a065b8a5b403d40f19cfa4d47d4aa08436b2fb842d86e16246664c023a24",
+      "bytes": 14919036
+    },
+    "models/optimized-20261029/engines/b3-176.plan": {
+      "sha256": "97b473175939b3d1ffdea10508d94b5c636c313c59e05c36942cf07a6ee04ff6",
+      "bytes": 8855092
+    },
+    "models/optimized-20261029/engines/b4-304.plan": {
+      "sha256": "9e6f710ee08ea620e7cd564864cba53f8cb7c6fdb7fcd2efef489fae8fa0fc61",
+      "bytes": 5587908
+    },
+    "models/optimized-20261029/nano.json": {
+      "sha256": "bcefa00308e35a368829115a8d3d1a8dc247d671b337edfb89641702d7f34b46",
+      "bytes": 2915
+    },
+    "models/optimized-20261029/engines/b1-240.plan": {
+      "sha256": "558529a51ef285220a1e0418b682bc075cb5c16e5a4dc9054c3cb2b3a09df243",
+      "bytes": 8299708
+    },
+    "models/optimized-20261029/engines/b2-240.plan": {
+      "sha256": "f2ff5158511bc321a523e72c824f020523237641aecff40ba8d3a4e734411fa0",
+      "bytes": 13203604
+    },
+    "models/optimized-20261029/engines/b3-240.plan": {
+      "sha256": "d05bf3cfde5e6ee408073a7ff7f604ffa78d54ba10de35115a77bcc03a6e28bd",
+      "bytes": 8500180
+    },
+    "cpu/nano/ainr-nano-cpu.exe": {
+      "sha256": "ec364dce31888009afdab7dc3ede15b82dd28ea48e96205f687c478ce64207fc",
+      "bytes": 455680
+    },
+    "cpu/nano/execution-settings.json": {
+      "sha256": "e84cf11f73e10fc0f65b7f14a491e5dc69582ff4f157e8ffd94a7801851ca0ae",
+      "bytes": 332
+    },
+    "cpu/nano/licenses/nonlocal-matchfilter-MIT.txt": {
+      "sha256": "46c3b17a520db70d3a12f8568b1f57bb6cfa54591210a8653d7b1ae5fcac848e",
+      "bytes": 1101
+    },
+    "cpu/nano/licenses/onnxruntime-MIT.txt": {
+      "sha256": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+      "bytes": 1094
+    },
+    "cpu/nano/mini-cpu/model-manifest.json": {
+      "sha256": "a77e5966ac0d8d540bc13faef49007b3411b8cc4f1dbd75a50bb8cfea91d4442",
+      "bytes": 3947
+    },
+    "cpu/nano/mini-cpu/models/b0.onnx": {
+      "sha256": "f5a491fbe219f03f010cc343cf6c56eb12af9440bd025d9ace0f40de4bdb4263",
+      "bytes": 2428586
+    },
+    "cpu/nano/mini-cpu/models/b1.onnx": {
+      "sha256": "56a0626d1d0a9d1f8acf8c916d081ed2883bae10459fd0af7ba3ccaa141b346d",
+      "bytes": 3981217
+    },
+    "cpu/nano/mini-cpu/models/b2.onnx": {
+      "sha256": "72605fa46b3526561591a5d91732c3175b4b5d63f69fb8b94d6ccdb99015f062",
+      "bytes": 7788962
+    },
+    "cpu/nano/mini-cpu/models/b3.onnx": {
+      "sha256": "6b57534658706bee1b274dfb338da2c544267db0460e36a31fb90162b89490a4",
+      "bytes": 3981217
+    },
+    "cpu/nano/mini-cpu/models/b4.onnx": {
+      "sha256": "22df73eb660648d1108cc20641514abe7a638d8c4f3cff338e2a698731836c15",
+      "bytes": 2428491
+    },
+    "cpu/nano/mini-cpu/models/d0.onnx": {
+      "sha256": "3d6d9a8711e595c4773f0ab61a62f322d7c29d8a3edf66f4501ca5f0d219cf02",
+      "bytes": 33121
+    },
+    "cpu/nano/mini-cpu/models/d1.onnx": {
+      "sha256": "c08b9b378bbcdd76417736b604c14d640c8fb6a8235420c4cb2626d2312d913b",
+      "bytes": 131427
+    },
+    "cpu/nano/mini-cpu/models/head_step.onnx": {
+      "sha256": "10015528744e38573968dfd836838bf0a016b867c5becb989e699c3b7c4732d2",
+      "bytes": 9660
+    },
+    "cpu/nano/mini-cpu/models/tail_step.onnx": {
+      "sha256": "908373eba20483f1f378f3df0457f0ff92193e9fdf0ff413a171352962cccb71",
+      "bytes": 4997
+    },
+    "cpu/nano/mini-cpu/models/u0.onnx": {
+      "sha256": "a9822f342a1c6dc4ef315e43363de050855aedb8c3fb5032ef162eee940a2868",
+      "bytes": 33157
+    },
+    "cpu/nano/mini-cpu/models/u1.onnx": {
+      "sha256": "d2e2c9645dd16c071fac396a4c4ad9073a09b2171d0379daea9439f301b9e596",
+      "bytes": 131463
+    },
+    "cpu/nano/runtime/onnxruntime.dll": {
+      "sha256": "462ea8e85b881b26388c595f96b1b9b39e57565aa4725fe29136695c1ead179f",
+      "bytes": 15709728
+    },
+    "bin/concrt140.dll": {
+      "sha256": "2405355f0a58067b258f8df33c327e3a3d716eaac5a3a5aebb757842d85bd376",
+      "bytes": 324208
+    },
+    "bin/msvcp140.dll": {
+      "sha256": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9",
+      "bytes": 557728
+    },
+    "bin/msvcp140_1.dll": {
+      "sha256": "bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d",
+      "bytes": 35952
+    },
+    "bin/msvcp140_2.dll": {
+      "sha256": "3ea06f0ee098b4823cb79599df3780e7f23cce52c19aac31d2a0d47efe33a5e9",
+      "bytes": 280200
+    },
+    "bin/msvcp140_atomic_wait.dll": {
+      "sha256": "640b2aefced484d0368eea5bdd06addd0658a3a70a49256e560d6923b404a479",
+      "bytes": 50304
+    },
+    "bin/msvcp140_codecvt_ids.dll": {
+      "sha256": "f2069a52880ec885ee7f0511186100eb7fada0411a2b4948fafea7735b878a18",
+      "bytes": 31872
+    },
+    "bin/vccorlib140.dll": {
+      "sha256": "19839407c3fdbc824e5bce189bf68ddf8097f12ec28b757797ffa0415c144ddd",
+      "bytes": 352384
+    },
+    "bin/vcruntime140.dll": {
+      "sha256": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
+      "bytes": 124544
+    },
+    "bin/vcruntime140_1.dll": {
+      "sha256": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f",
+      "bytes": 49792
+    },
+    "bin/vcruntime140_threads.dll": {
+      "sha256": "219915cf20822f34d5e7c1fdd4e21ae7f3396881096c51036225fb8f84b47afa",
+      "bytes": 38528
+    }
+  },
+  "modes": {
+    "normal-gpu": {
+      "backend": "rust-tch-tensorrt-cuda",
+      "executable": "bin/ainr-gpu.exe",
+      "files": [
+        "bin/ainr-gpu.exe",
+        "models/ops-only/manifest.json",
+        "models/ops-only/segments.pt",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/caffe2_nvrtc.dll",
+        "bin/cublas64_12.dll",
+        "bin/cublasLt64_12.dll",
+        "bin/cudart64_12.dll",
+        "bin/cudnn64_9.dll",
+        "bin/cudnn_adv64_9.dll",
+        "bin/cudnn_cnn64_9.dll",
+        "bin/cudnn_engines_precompiled64_9.dll",
+        "bin/cudnn_engines_runtime_compiled64_9.dll",
+        "bin/cudnn_graph64_9.dll",
+        "bin/cudnn_heuristic64_9.dll",
+        "bin/cudnn_ops64_9.dll",
+        "bin/cufft64_11.dll",
+        "bin/cufftw64_11.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/curand64_10.dll",
+        "bin/cusolver64_11.dll",
+        "bin/cusolverMg64_11.dll",
+        "bin/cusparse64_12.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/libiompstubs5md.dll",
+        "bin/nvJitLink_120_0.dll",
+        "bin/nvToolsExt64_1.dll",
+        "bin/nvrtc-builtins64_124.dll",
+        "bin/nvrtc64_120_0.dll",
+        "bin/shm.dll",
+        "bin/torch.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/torch_global_deps.dll",
+        "bin/uv.dll",
+        "bin/zlibwapi.dll",
+        "bin/nvinfer_10.dll",
+        "bin/nvinfer_builder_resource_10.dll",
+        "bin/nvinfer_plugin_10.dll",
+        "bin/nvonnxparser_10.dll",
+        "models/engines-precise/manifest.json",
+        "models/engines-precise/b0.plan",
+        "models/engines-precise/b1.plan",
+        "models/engines-precise/b2.plan",
+        "models/engines-precise/b3.plan",
+        "models/engines-precise/b4.plan",
+        "datasets/normalized/profiles.json",
+        "models/hotpixel-sm86.cubin",
+        "models/up0-projector/manifest.json",
+        "models/up0-projector/u0-project.pt",
+        "bin/concrt140.dll",
+        "bin/msvcp140.dll",
+        "bin/msvcp140_1.dll",
+        "bin/msvcp140_2.dll",
+        "bin/msvcp140_atomic_wait.dll",
+        "bin/msvcp140_codecvt_ids.dll",
+        "bin/vccorlib140.dll",
+        "bin/vcruntime140.dll",
+        "bin/vcruntime140_1.dll",
+        "bin/vcruntime140_threads.dll"
+      ],
+      "arguments": [
+        {
+          "literal": "infer"
+        },
+        {
+          "path": "models/ops-only/manifest.json"
+        },
+        {
+          "job": "input"
+        },
+        {
+          "job": "output"
+        }
+      ],
+      "environment": {
+        "NR_TRT_COUNT": "5",
+        "NR_FINAL_SUM_FP32": "1",
+        "NR_SKIP_STORAGE": "recompute",
+        "NR_BATCH_CLEAR_CACHE": "1",
+        "NR_CUDNN_BENCHMARK": "0",
+        "NR_MEMORY_FRACTION": "0.09999999999999999",
+        "NR_TILE_STREAMS": "1",
+        "NR_NEIGHBOUR_MIB": "1280",
+        "NR_WARMUPS": "0",
+        "NR_REPEATS": "1",
+        "NR_HOTPIXEL": "1",
+        "NR_BOUNDARY_FUSION": "1",
+        "NR_EDGE_STREAMED": "1",
+        "NR_CORE_LIMIT": "224",
+        "NR_CORE_B0": "384",
+        "NR_CORE_B1": "224",
+        "NR_CORE_B2": "224",
+        "NR_CORE_B3": "224",
+        "NR_CORE_B4": "384",
+        "NR_TRACE_STAGES": "1",
+        "NR_HOST_STAGES": "0",
+        "NR_IMAGE_COOLDOWN_MS": "3000"
+      },
+      "environmentPaths": {
+        "NR_TRT_MANIFEST": "models/engines-precise/manifest.json",
+        "NR_TRT_DLL": "bin/nvinfer_10.dll",
+        "NR_PROFILE_REGISTRY": "datasets/normalized/profiles.json",
+        "NR_HOTPIXEL_KERNEL": "models/hotpixel-sm86.cubin",
+        "NR_UP0_PROJECTOR": "models/up0-projector/manifest.json"
+      },
+      "dllDirectories": [
+        "bin"
+      ],
+      "selectedRegistryMode": "normal",
+      "precision": {
+        "runtime": "TensorRT10.13.3.9 CUDA12",
+        "strongly_typed": true,
+        "scope": "Canonical mixedFP16/FP32; FP32sampling/coordinates retained. b0/b4profile432;others272. No new quantization.",
+        "TF32": false,
+        "source_script_sha256": "85d069ff729c6e4fb896f1764c1a504b3fd8ebc7a7a0f8948a7c0bf04d41cf3b"
+      },
+      "qparams": "No separate qparams file in selected GPU manifests; compiled plan/segments hashes are authoritative. Mini/nano dense INT8 stored codes were materialized to FP16 before TRT build; not an INT8-activation runtime.",
+      "qualifiedDevice": "RTX3090 SM86 Windows x64; no new device qualification by packaging"
+    },
+    "mini-gpu": {
+      "backend": "rust-tch-tensorrt-cuda",
+      "executable": "bin/ainr-gpu.exe",
+      "files": [
+        "bin/ainr-gpu.exe",
+        "models/ops-only/manifest.json",
+        "models/ops-only/segments.pt",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/caffe2_nvrtc.dll",
+        "bin/cublas64_12.dll",
+        "bin/cublasLt64_12.dll",
+        "bin/cudart64_12.dll",
+        "bin/cudnn64_9.dll",
+        "bin/cudnn_adv64_9.dll",
+        "bin/cudnn_cnn64_9.dll",
+        "bin/cudnn_engines_precompiled64_9.dll",
+        "bin/cudnn_engines_runtime_compiled64_9.dll",
+        "bin/cudnn_graph64_9.dll",
+        "bin/cudnn_heuristic64_9.dll",
+        "bin/cudnn_ops64_9.dll",
+        "bin/cufft64_11.dll",
+        "bin/cufftw64_11.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/curand64_10.dll",
+        "bin/cusolver64_11.dll",
+        "bin/cusolverMg64_11.dll",
+        "bin/cusparse64_12.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/libiompstubs5md.dll",
+        "bin/nvJitLink_120_0.dll",
+        "bin/nvToolsExt64_1.dll",
+        "bin/nvrtc-builtins64_124.dll",
+        "bin/nvrtc64_120_0.dll",
+        "bin/shm.dll",
+        "bin/torch.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/torch_global_deps.dll",
+        "bin/uv.dll",
+        "bin/zlibwapi.dll",
+        "bin/nvinfer_10.dll",
+        "bin/nvinfer_builder_resource_10.dll",
+        "bin/nvinfer_plugin_10.dll",
+        "bin/nvonnxparser_10.dll",
+        "models/optimized-20261029/mini.json",
+        "models/optimized-20261029/engines/b0-304.plan",
+        "models/optimized-20261029/engines/b1-176.plan",
+        "models/optimized-20261029/engines/b2-176.plan",
+        "models/optimized-20261029/engines/b3-176.plan",
+        "models/optimized-20261029/engines/b4-304.plan",
+        "datasets/normalized/profiles.json",
+        "models/hotpixel-sm86.cubin",
+        "models/up0-projector/manifest.json",
+        "models/up0-projector/u0-project.pt",
+        "bin/concrt140.dll",
+        "bin/msvcp140.dll",
+        "bin/msvcp140_1.dll",
+        "bin/msvcp140_2.dll",
+        "bin/msvcp140_atomic_wait.dll",
+        "bin/msvcp140_codecvt_ids.dll",
+        "bin/vccorlib140.dll",
+        "bin/vcruntime140.dll",
+        "bin/vcruntime140_1.dll",
+        "bin/vcruntime140_threads.dll"
+      ],
+      "arguments": [
+        {
+          "literal": "infer"
+        },
+        {
+          "path": "models/ops-only/manifest.json"
+        },
+        {
+          "job": "input"
+        },
+        {
+          "job": "output"
+        }
+      ],
+      "environment": {
+        "NR_TRT_COUNT": "5",
+        "NR_FINAL_SUM_FP32": "1",
+        "NR_SKIP_STORAGE": "recompute",
+        "NR_BATCH_CLEAR_CACHE": "1",
+        "NR_CUDNN_BENCHMARK": "0",
+        "NR_MEMORY_FRACTION": "0.065",
+        "NR_TILE_STREAMS": "1",
+        "NR_NEIGHBOUR_MIB": "1280",
+        "NR_WARMUPS": "0",
+        "NR_REPEATS": "1",
+        "NR_HOTPIXEL": "1",
+        "NR_BOUNDARY_FUSION": "1",
+        "NR_EDGE_STREAMED": "1",
+        "NR_CORE_LIMIT": "256",
+        "NR_CORE_B0": "256",
+        "NR_CORE_B1": "128",
+        "NR_CORE_B2": "128",
+        "NR_CORE_B3": "128",
+        "NR_CORE_B4": "256",
+        "NR_TRACE_STAGES": "1",
+        "NR_HOST_STAGES": "0",
+        "NR_IMAGE_COOLDOWN_MS": "3000"
+      },
+      "environmentPaths": {
+        "NR_TRT_MANIFEST": "models/optimized-20261029/mini.json",
+        "NR_TRT_DLL": "bin/nvinfer_10.dll",
+        "NR_PROFILE_REGISTRY": "datasets/normalized/profiles.json",
+        "NR_HOTPIXEL_KERNEL": "models/hotpixel-sm86.cubin",
+        "NR_UP0_PROJECTOR": "models/up0-projector/manifest.json"
+      },
+      "dllDirectories": [
+        "bin"
+      ],
+      "selectedRegistryMode": "mini",
+      "precision": {
+        "runtime": "TensorRT10.13.3.9 CUDA12",
+        "strongly_typed": true,
+        "scope": "miniGPU sameINT8weight codes materializedFP16 beforeTRTbuild, all5blocks; no activation quantization.",
+        "TF32": false,
+        "source_script_sha256": "85d069ff729c6e4fb896f1764c1a504b3fd8ebc7a7a0f8948a7c0bf04d41cf3b"
+      },
+      "qparams": "No separate qparams file in selected GPU manifests; compiled plan/segments hashes are authoritative. Mini/nano dense INT8 stored codes were materialized to FP16 before TRT build; not an INT8-activation runtime.",
+      "qualifiedDevice": "RTX3090 SM86 Windows x64; no new device qualification by packaging"
+    },
+    "nano-gpu": {
+      "backend": "rust-tch-tensorrt-cuda",
+      "executable": "bin/ainr-gpu.exe",
+      "files": [
+        "bin/ainr-gpu.exe",
+        "models/ops-only/manifest.json",
+        "models/ops-only/segments.pt",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/caffe2_nvrtc.dll",
+        "bin/cublas64_12.dll",
+        "bin/cublasLt64_12.dll",
+        "bin/cudart64_12.dll",
+        "bin/cudnn64_9.dll",
+        "bin/cudnn_adv64_9.dll",
+        "bin/cudnn_cnn64_9.dll",
+        "bin/cudnn_engines_precompiled64_9.dll",
+        "bin/cudnn_engines_runtime_compiled64_9.dll",
+        "bin/cudnn_graph64_9.dll",
+        "bin/cudnn_heuristic64_9.dll",
+        "bin/cudnn_ops64_9.dll",
+        "bin/cufft64_11.dll",
+        "bin/cufftw64_11.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/curand64_10.dll",
+        "bin/cusolver64_11.dll",
+        "bin/cusolverMg64_11.dll",
+        "bin/cusparse64_12.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/libiompstubs5md.dll",
+        "bin/nvJitLink_120_0.dll",
+        "bin/nvToolsExt64_1.dll",
+        "bin/nvrtc-builtins64_124.dll",
+        "bin/nvrtc64_120_0.dll",
+        "bin/shm.dll",
+        "bin/torch.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/torch_global_deps.dll",
+        "bin/uv.dll",
+        "bin/zlibwapi.dll",
+        "bin/nvinfer_10.dll",
+        "bin/nvinfer_builder_resource_10.dll",
+        "bin/nvinfer_plugin_10.dll",
+        "bin/nvonnxparser_10.dll",
+        "models/optimized-20261029/nano.json",
+        "models/optimized-20261029/engines/b0-304.plan",
+        "models/optimized-20261029/engines/b1-240.plan",
+        "models/optimized-20261029/engines/b2-240.plan",
+        "models/optimized-20261029/engines/b3-240.plan",
+        "models/optimized-20261029/engines/b4-304.plan",
+        "datasets/normalized/profiles.json",
+        "models/hotpixel-sm86.cubin",
+        "models/up0-projector/manifest.json",
+        "models/up0-projector/u0-project.pt",
+        "bin/concrt140.dll",
+        "bin/msvcp140.dll",
+        "bin/msvcp140_1.dll",
+        "bin/msvcp140_2.dll",
+        "bin/msvcp140_atomic_wait.dll",
+        "bin/msvcp140_codecvt_ids.dll",
+        "bin/vccorlib140.dll",
+        "bin/vcruntime140.dll",
+        "bin/vcruntime140_1.dll",
+        "bin/vcruntime140_threads.dll"
+      ],
+      "arguments": [
+        {
+          "literal": "infer"
+        },
+        {
+          "path": "models/ops-only/manifest.json"
+        },
+        {
+          "job": "input"
+        },
+        {
+          "job": "output"
+        }
+      ],
+      "environment": {
+        "NR_TRT_COUNT": "5",
+        "NR_FINAL_SUM_FP32": "1",
+        "NR_SKIP_STORAGE": "recompute",
+        "NR_BATCH_CLEAR_CACHE": "1",
+        "NR_CUDNN_BENCHMARK": "0",
+        "NR_MEMORY_FRACTION": "0.041666666666666664",
+        "NR_TILE_STREAMS": "1",
+        "NR_NEIGHBOUR_MIB": "1280",
+        "NR_WARMUPS": "0",
+        "NR_REPEATS": "1",
+        "NR_HOTPIXEL": "1",
+        "NR_BOUNDARY_FUSION": "1",
+        "NR_EDGE_STREAMED": "1",
+        "NR_CORE_LIMIT": "256",
+        "NR_CORE_B0": "256",
+        "NR_CORE_B1": "192",
+        "NR_CORE_B2": "192",
+        "NR_CORE_B3": "192",
+        "NR_CORE_B4": "256",
+        "NR_TRACE_STAGES": "1",
+        "NR_HOST_STAGES": "1",
+        "NR_IMAGE_COOLDOWN_MS": "3000",
+        "NR_HOTPIXEL_TILE": "512"
+      },
+      "environmentPaths": {
+        "NR_TRT_MANIFEST": "models/optimized-20261029/nano.json",
+        "NR_TRT_DLL": "bin/nvinfer_10.dll",
+        "NR_PROFILE_REGISTRY": "datasets/normalized/profiles.json",
+        "NR_HOTPIXEL_KERNEL": "models/hotpixel-sm86.cubin",
+        "NR_UP0_PROJECTOR": "models/up0-projector/manifest.json"
+      },
+      "dllDirectories": [
+        "bin"
+      ],
+      "selectedRegistryMode": "nano",
+      "precision": {
+        "runtime": "TensorRT10.13.3.9 CUDA12",
+        "strongly_typed": true,
+        "scope": "miniGPU sameINT8weight codes materializedFP16 beforeTRTbuild, all5blocks; no activation quantization.",
+        "TF32": false,
+        "source_script_sha256": "85d069ff729c6e4fb896f1764c1a504b3fd8ebc7a7a0f8948a7c0bf04d41cf3b"
+      },
+      "qparams": "No separate qparams file in selected GPU manifests; compiled plan/segments hashes are authoritative. Mini/nano dense INT8 stored codes were materialized to FP16 before TRT build; not an INT8-activation runtime.",
+      "qualifiedDevice": "RTX3090 SM86 Windows x64; no new device qualification by packaging"
+    },
+    "nano-cpu": {
+      "backend": "rust-onnxruntime-cpu",
+      "executable": "cpu/nano/ainr-nano-cpu.exe",
+      "files": [
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/execution-settings.json",
+        "cpu/nano/licenses/nonlocal-matchfilter-MIT.txt",
+        "cpu/nano/licenses/onnxruntime-MIT.txt",
+        "cpu/nano/mini-cpu/model-manifest.json",
+        "cpu/nano/mini-cpu/models/b0.onnx",
+        "cpu/nano/mini-cpu/models/b1.onnx",
+        "cpu/nano/mini-cpu/models/b2.onnx",
+        "cpu/nano/mini-cpu/models/b3.onnx",
+        "cpu/nano/mini-cpu/models/b4.onnx",
+        "cpu/nano/mini-cpu/models/d0.onnx",
+        "cpu/nano/mini-cpu/models/d1.onnx",
+        "cpu/nano/mini-cpu/models/head_step.onnx",
+        "cpu/nano/mini-cpu/models/tail_step.onnx",
+        "cpu/nano/mini-cpu/models/u0.onnx",
+        "cpu/nano/mini-cpu/models/u1.onnx",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ],
+      "arguments": [
+        {
+          "path": "cpu/nano/mini-cpu/models"
+        },
+        {
+          "path": "cpu/nano/runtime/onnxruntime.dll"
+        },
+        {
+          "job": "input"
+        },
+        {
+          "job": "output"
+        },
+        {
+          "literal": "8"
+        },
+        {
+          "literal": "160"
+        },
+        {
+          "literal": "80"
+        },
+        {
+          "literal": "2"
+        }
+      ],
+      "environment": {
+        "OMP_NUM_THREADS": "8",
+        "OMP_WAIT_POLICY": "PASSIVE"
+      },
+      "environmentPaths": {},
+      "dllDirectories": [
+        "cpu/nano/runtime"
+      ],
+      "precision": "sameoriginal15.28Mnetwork, INT8storageonsomedenseweights, FP32computation",
+      "qparams": "Per-output-channel dequantization nodes/constants are embedded in the 11 ONNX files. No separate qparams sidecar in selected archive.",
+      "qualifiedDevice": "Windows x64 Ryzen7900X;otherCPUs/ARM/mobileunverified",
+      "fixedLogicalHelperThreads": 8,
+      "executionAdmissionRequired": true
+    }
+  },
+  "externalDependencies": [
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/nvonnxparser_10.dll",
+        "cpu/nano/ainr-nano-cpu.exe"
+      ]
+    },
+    {
+      "dll": "bcryptprimitives.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe"
+      ]
+    },
+    {
+      "dll": "kernel32.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/caffe2_nvrtc.dll",
+        "bin/cublas64_12.dll",
+        "bin/cublasLt64_12.dll",
+        "bin/cudnn64_9.dll",
+        "bin/cudnn_adv64_9.dll",
+        "bin/cudnn_cnn64_9.dll",
+        "bin/cudnn_engines_precompiled64_9.dll",
+        "bin/cudnn_engines_runtime_compiled64_9.dll",
+        "bin/cudnn_graph64_9.dll",
+        "bin/cudnn_heuristic64_9.dll",
+        "bin/cudnn_ops64_9.dll",
+        "bin/cufft64_11.dll",
+        "bin/cufftw64_11.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/curand64_10.dll",
+        "bin/cusolver64_11.dll",
+        "bin/cusolverMg64_11.dll",
+        "bin/cusparse64_12.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/libiompstubs5md.dll",
+        "bin/nvJitLink_120_0.dll",
+        "bin/nvToolsExt64_1.dll",
+        "bin/nvrtc-builtins64_124.dll",
+        "bin/nvrtc64_120_0.dll",
+        "bin/shm.dll",
+        "bin/torch.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/torch_global_deps.dll",
+        "bin/uv.dll",
+        "bin/zlibwapi.dll",
+        "bin/nvinfer_10.dll",
+        "bin/nvinfer_builder_resource_10.dll",
+        "bin/nvinfer_plugin_10.dll",
+        "bin/nvonnxparser_10.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "cpu/nano/ainr-nano-cpu.exe"
+      ]
+    },
+    {
+      "dll": "msvcp140.dll",
+      "classification": "msvc-ucrt-prerequisite",
+      "availability": "Supplied app-local for GPU modes by IMAGE private loader fix; NanoCPU closure unchanged",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "vcruntime140.dll",
+      "classification": "msvc-ucrt-prerequisite",
+      "availability": "Supplied app-local for GPU modes by IMAGE private loader fix; NanoCPU closure unchanged",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/caffe2_nvrtc.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/libiompstubs5md.dll",
+        "bin/shm.dll",
+        "bin/torch.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/torch_global_deps.dll",
+        "bin/uv.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "vcruntime140_1.dll",
+      "classification": "msvc-ucrt-prerequisite",
+      "availability": "Supplied app-local for GPU modes by IMAGE private loader fix; NanoCPU closure unchanged",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/shm.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-math-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/uv.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-string-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/c10.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/uv.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/caffe2_nvrtc.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/libiompstubs5md.dll",
+        "bin/shm.dll",
+        "bin/torch.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/torch_global_deps.dll",
+        "bin/uv.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-heap-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/caffe2_nvrtc.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/libiompstubs5md.dll",
+        "bin/shm.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/uv.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-stdio-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/asmjit.dll",
+        "bin/c10.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/uv.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-environment-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/fbgemm.dll",
+        "bin/libiomp5md.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/uv.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-locale-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/ainr-gpu.exe",
+        "bin/c10.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "cpu/nano/ainr-nano-cpu.exe",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "advapi32.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/c10.dll",
+        "bin/nvJitLink_120_0.dll",
+        "bin/nvrtc64_120_0.dll",
+        "bin/uv.dll",
+        "bin/nvinfer_10.dll",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "dbghelp.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/c10.dll",
+        "bin/nvonnxparser_10.dll",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-convert-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/c10.dll",
+        "bin/c10_cuda.dll",
+        "bin/cupti64_2024.1.0.dll",
+        "bin/libiomp5md.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/uv.dll",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-time-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/c10.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "nvcuda.dll",
+      "classification": "nvidia-driver",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/caffe2_nvrtc.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-interlocked-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-systemfunctions-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-console-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cudart64_12.dll",
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "user32.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cupti64_2024.1.0.dll",
+        "bin/nvrtc64_120_0.dll",
+        "bin/uv.dll",
+        "bin/nvinfer_10.dll"
+      ]
+    },
+    {
+      "dll": "bcrypt.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/cupti64_2024.1.0.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-utility-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/libiomp5md.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/uv.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-filesystem-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/libiomp5md.dll",
+        "bin/torch_cpu.dll",
+        "bin/torch_cuda.dll",
+        "bin/uv.dll",
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "ole32.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/nvJitLink_120_0.dll",
+        "bin/nvrtc64_120_0.dll",
+        "bin/nvinfer_10.dll"
+      ]
+    },
+    {
+      "dll": "shell32.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/nvJitLink_120_0.dll",
+        "bin/nvrtc64_120_0.dll",
+        "bin/nvinfer_10.dll"
+      ]
+    },
+    {
+      "dll": "ws2_32.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/torch_cpu.dll",
+        "bin/uv.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-process-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/torch_cpu.dll"
+      ]
+    },
+    {
+      "dll": "psapi.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/uv.dll"
+      ]
+    },
+    {
+      "dll": "iphlpapi.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/uv.dll"
+      ]
+    },
+    {
+      "dll": "userenv.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/uv.dll"
+      ]
+    },
+    {
+      "dll": "msvcrt.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/zlibwapi.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-namedpipe-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "bin/nvonnxparser_10.dll"
+      ]
+    },
+    {
+      "dll": "vcomp140.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "cpu/nano/ainr-nano-cpu.exe"
+      ]
+    },
+    {
+      "dll": "msvcp140_1.dll",
+      "classification": "msvc-ucrt-prerequisite",
+      "availability": "Supplied app-local for GPU modes by IMAGE private loader fix; NanoCPU closure unchanged",
+      "requiredBy": [
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-path-l1-1-0.dll",
+      "classification": "windows-api-set",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "setupapi.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    },
+    {
+      "dll": "dxgi.dll",
+      "classification": "external-os-or-unresolved",
+      "availability": "UNKNOWN; no native loader execution in this task",
+      "requiredBy": [
+        "cpu/nano/runtime/onnxruntime.dll"
+      ]
+    }
+  ],
+  "scope": "Private local bundle closure candidate; no network service, no GPU/CPU inference execution, no performance/new hardware claim.; IMAGE private app-local MSVC closure delta, selected29 engine/model/recipe unchanged; no OS install",
+  "commercialRedistribution": "UNKNOWN; existing local use is not permission to redistribute CUDA/TensorRT/libtorch/weights",
+  "loaderLayout": "GPU runtime DLLs share executable bin/. LoadLibraryExW DLL_LOAD_DIR|DEFAULT_DIRS does not depend on inherited developer PATH; graph/weight/plan bytes unchanged.",
+  "executionAdmission": "Descriptor/file verification does not admit execution. Consumer enforces shared CPU4free, GPU/VRAM80%, one-heavy-GPU and current local resource gates before launch."
+}

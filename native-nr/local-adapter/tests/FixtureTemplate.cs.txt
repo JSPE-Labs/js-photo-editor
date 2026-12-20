@@ -1,0 +1,31 @@
+using System;using System.IO;using System.Text;using System.Collections;using System.Collections.Generic;using System.Web.Script.Serialization;
+public sealed class AdmissionException:Exception{public AdmissionException(string x):base(x){}}
+public static class F {public static List<string> trace=new List<string>();public static Queue<uint> states;public static long now;public static int samples,exits,lastError,closes,waits;public static uint exitCode;public static bool exitOK,throwSample,deadline,throwLogging;public static string output;public static void Reset(int id,string dir){trace.Clear();states=new Queue<uint>(id==3||id==4?new uint[]{258,0}:id==5?new uint[]{0xffffffff}:id==6?new uint[]{258}:new uint[]{0});now=0;samples=exits=closes=waits=0;lastError=0;exitCode=id==2?7u:0u;exitOK=id!=7;throwSample=id==1||id==3||id==5||id==8;throwLogging=id==8||id==9;deadline=id==6;output=dir;Directory.CreateDirectory(dir);}}
+public sealed class Stopwatch {long start;public static Stopwatch StartNew(){return new Stopwatch{start=F.now};}public long ElapsedMilliseconds{get{return F.now-start;}}public static long GetTimestamp(){return F.now;}public static long Frequency{get{return 1000;}}}
+public static class Marshal {public static int GetLastWin32Error(){F.trace.Add("lastError:"+F.lastError);return F.lastError;}}
+public static class File {public static void AppendAllText(string p,string s){if(F.throwLogging)throw new IOException("controlled evidence write failure");var row=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(s);F.trace.Add("log:"+row["phase"]);System.IO.File.AppendAllText(p,s);} }
+public static class LocalAinr {public static void Need(bool b,string m){if(!b)throw new InvalidDataException(m);}public static Dictionary<string,object> O(params object[] a){var d=new Dictionary<string,object>();for(int i=0;i<a.Length;i+=2)d.Add((string)a[i],a[i+1]);return d;}}
+public static class ResourceGuard {public static void Sample(string mode,string output){F.samples++;F.trace.Add("sample:"+F.samples);F.lastError=999;F.now+=F.deadline?1300000:10;if(F.throwSample)throw new AdmissionException("controlled CPU interval resource violation");}}
+public sealed class OwnedChild:IDisposable {struct INFO{public IntPtr process,thread;public uint pid;}IntPtr job=(IntPtr)88;INFO info=new INFO{process=(IntPtr)77,pid=1234};FileStream stdout,stderr,stdin;readonly string handleGeneration="controlled-generation-A";
+ static uint WaitForSingleObject(IntPtr h,uint ms){F.trace.Add("wait:"+ms);if(ms==5000)return 0;if(ms==500)F.waits++;uint v=F.states.Count>0?F.states.Dequeue():0;F.now+=v==258?500:3;if(v==0xffffffff)F.lastError=53;return v;}
+ static bool GetExitCodeProcess(IntPtr h,out uint code){F.exits++;F.trace.Add("exit-query");code=F.exitCode;if(!F.exitOK)F.lastError=87;return F.exitOK;}
+ static bool CloseHandle(IntPtr h){F.trace.Add("close:"+h.ToInt64());if(h==(IntPtr)88)F.closes++;return true;}
+ @@METHODS@@
+}
+class Harness {static int Main(string[] args){bool after=args[1]=="after";var rows=new List<object>();int bad=0;for(int id=1;id<=(after?9:7);id++){F.Reset(id,Path.Combine(args[0],args[1]+"-case"+id));Exception error=null;int? result=null;bool accepted=false;var child=new OwnedChild();try{using(child){result=child.WaitGuarded(1200000,"normal",F.output);LocalAinr.Need(result==0,"engine exit "+result);accepted=true;}}catch(Exception e){error=e;}child.Dispose();
+ var logs=new List<Dictionary<string,object>>();string file=Path.Combine(F.output,"wait-evidence.jsonl");if(System.IO.File.Exists(file))foreach(string line in System.IO.File.ReadAllLines(file))logs.Add(new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(line));var pre=logs.Find(x=>(string)x["phase"]=="wait-observed");bool pass=F.closes==1&&F.samples==(id==4?2:1);
+ if(id==1)pass&=error is AdmissionException&&!accepted&&F.exits==(after?1:0);
+ if(id==2)pass&=error is InvalidDataException&&result==7&&!accepted;
+ if(id==3)pass&=error is AdmissionException&&F.exits==0&&F.waits==1&&!accepted;
+ if(id==4)pass&=error==null&&accepted&&result==0&&F.waits==2;
+ if(id==5)pass&=after?(error is IOException&&error.Message.Contains("53")&&!accepted):(error is AdmissionException&&!accepted);
+ if(id==6)pass&=error is TimeoutException&&!accepted;
+ if(id==7)pass&=after?(error is IOException&&error.Message.Contains("87")&&!accepted):(error is InvalidDataException&&!accepted);
+ if(id==8)pass&=error is AdmissionException&&!accepted&&error.Data["ownedChildWaitEvidence"]!=null;
+ if(id==9)pass&=error is IOException&&error.Message=="child wait evidence write failed"&&!accepted;
+ if(after&&id<=7){pass&=pre!=null&&F.trace.IndexOf("log:wait-observed")<F.trace.IndexOf("sample:1")&&pre["handleGeneration"].ToString()=="controlled-generation-A";if(id==1||id==2){pass&=(bool)pre["exitReadSucceeded"]&&Convert.ToUInt32(pre["exitCode"])==F.exitCode;}if(id==5)pass&=Convert.ToInt32(pre["waitLastError"])==53&&error.Data["ownedChildWaitEvidence"]!=null;if(id==7)pass&=!(bool)pre["exitReadSucceeded"]&&Convert.ToInt32(pre["exitLastError"])==87;}
+ else pass&=logs.Count==0;
+ if(after&&(id==1||id==3||id==8))pass&=error.StackTrace.Contains("ResourceGuard.Sample");
+ if(after&&id==5){var ev=(Dictionary<string,object>)error.Data["ownedChildWaitEvidence"];var sample=(Dictionary<string,object>)ev["resourceSample"];pass&=sample["sampleError"].ToString().Contains("ResourceGuard.Sample");}
+ if(!pass)bad++;rows.Add(new{id,verdict=pass?"GREEN":"RED",accepted,result,errorType=error==null?null:error.GetType().Name,errorStack=error==null?null:error.StackTrace,error=error==null?null:error.Message,diagnostics=error==null?null:error.Data["ownedChildWaitEvidence"],sampleCalls=F.samples,exitQueries=F.exits,wait500Calls=F.waits,ownedJobCloses=F.closes,trace=F.trace.ToArray(),logs});}
+ var report=new{population=after?9:7,GREEN=(after?9:7)-bad,RED=bad,uninspected=0,variant=args[1],scope="Actual extracted production methods; controlled CPU API/clock/Sample stubs, not actual Win32/child/GPU. GREEN means fixture expectation matched, not that failure cases succeeded.",rows};System.IO.File.WriteAllText(Path.Combine(args[0],args[1]+".json"),new JavaScriptSerializer().Serialize(report));Console.WriteLine(new JavaScriptSerializer().Serialize(report));return bad==0?0:1;}}

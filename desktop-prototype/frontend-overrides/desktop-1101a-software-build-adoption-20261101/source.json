@@ -1,0 +1,13 @@
+{
+  "frontendCommit": "3cdca98d8119d1f250aa0c4587b1bbcb94a4b514",
+  "source": "v0.12.0:2026-10-31-E immutable issued frontend; WINDOWS/package source0.4.1 policy candidate, fresh managed adapter9660/957690/8264/0a71. CPU resource/terminal/closed-pin tests only; no new GPU/APP/Work or full Tauri EXE qualification.",
+  "appVersion": "0.4.1",
+  "sourceOverrides": {},
+  "runtimeExtraPaths": [
+    "ui-prototype/export-srgb.icc",
+    "ui-prototype/raw-gpu-cbrt.bin",
+    "ui-prototype/raw-gpu-LICENSE.md",
+    "ui-prototype/branding/favicon-final.ico"
+  ],
+  "sourceAdditions": {}
+}

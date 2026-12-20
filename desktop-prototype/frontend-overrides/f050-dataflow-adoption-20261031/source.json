@@ -1,0 +1,13 @@
+{
+  "frontendCommit": "cc426312fc0aeb0535849d35ac871a58f3df4407",
+  "source": "Fixed1025F/v0.11.13 software Desktop adoption: UI0.4.2/EDIT0.6.2, actual native CPU39 and selected small WebGPU6; stable host0.3.3/NRba77. Full native/physical HDR/NR-performance scopes remain separate.",
+  "appVersion": "0.3.3",
+  "sourceOverrides": {},
+  "runtimeExtraPaths": [
+    "ui-prototype/export-srgb.icc",
+    "ui-prototype/raw-gpu-cbrt.bin",
+    "ui-prototype/raw-gpu-LICENSE.md",
+    "ui-prototype/branding/favicon-final.ico"
+  ],
+  "sourceAdditions": {}
+}

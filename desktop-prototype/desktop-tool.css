@@ -1,0 +1,25 @@
+/* The Library stylesheet lives in the editor body, outside the copied head. */
+@import url("/photo-markings.css");
+
+.native-tool-host, .native-tool-host body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+.native-tool-host body { display: block; background: var(--ui-bg-panel,#252525); color: var(--ui-text-normal,#aaa); font: 11px system-ui; }
+.native-tool-host .native-tool-frame { position: fixed; inset: 0; width: 100%; height: 100%; min-width: 0; min-height: 0; border: 0; border-radius: 0; box-shadow: none; }
+/* A narrow detached editor still belongs to the desktop workspace. */
+.native-tool-host .editor-panel > :is(.mobile-editor-header,.mobile-category-grid,.mobile-panel-content,.mobile-tool-content) { display:none; }
+.native-tool-host .editor-panel > .right-tabs { display:grid; }
+.native-tool-host .editor-panel > .right-content { padding:12px; }
+.native-tool-host .nr-window { max-height:clamp(160px, 100vh - 324px, 220px); }
+.native-tool-host .native-tool-shell { position: fixed; inset: 0; display: flex; flex-direction: column; }
+.native-tool-host .native-tool-frame > .panel-window-resize { display: none; }
+.native-tool-host .native-tool-dialog { position: relative !important; inset: auto !important; flex: 1; min-height: 0; margin: 0 !important; width: 100% !important; height: 0 !important; max-width: none; max-height: none; border: 0 !important; border-radius: 0; box-shadow: none !important; }
+.native-tool-host .panel-window-title { flex: 0 0 10px; height: 10px; background: #2d2d2d; }
+.native-tool-host .panel-window-handle::before { height: 100%; background: #2d2d2d; }
+.native-tool-host .panel-window-handle::after { top: 50%; }
+.native-tool-host .native-tool-dialog .settings-nav { padding: 6px 8px 12px; }
+.native-tool-host .native-tool-dialog .settings-pages { padding: 10px 24px 20px; }
+.native-tool-host .native-tool-dialog .settings-page h2 { margin: 0 0 14px; }
+.native-tool-host .native-tool-dialog:not(.library-manager) > .settings-heading,
+.native-tool-host .library-manager > .settings-heading > :is(h1, .settings-close) { display: none; }
+.native-tool-host .library-manager > .settings-heading { flex: none; padding: 10px 18px; }
+.native-tool-host .library-manager .library-direct { flex-wrap: wrap; margin-left: 0; gap: 8px; }
+.native-tool-host .library-direct button { white-space: nowrap; }

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "JS Photo Editor",
+  "version": "0.10.0",
+  "identifier": "dev.jsphotoeditor.prototype",
+  "build": {
+    "frontendDist": "../bootstrap"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/js-photo-editor-final.ico",
+      "icons/js-photo-editor-final.png",
+      "icons/js-photo-editor-final.icns"
+    ]
+  }
+}

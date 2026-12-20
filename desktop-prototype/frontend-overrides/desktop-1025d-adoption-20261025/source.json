@@ -1,0 +1,13 @@
+{
+  "frontendCommit": "25eea5abd986809cbecdc1b72edebc1b14e2f9f2",
+  "source": "Fixed1025D/v0.11.11 actual native adoption, RENDER0.4.2 plus integrated returned-owner lease; NRba77 preserved. Historical A reproduction overrides/provenance remain immutable.",
+  "appVersion": "0.3.3",
+  "sourceOverrides": {},
+  "runtimeExtraPaths": [
+    "ui-prototype/export-srgb.icc",
+    "ui-prototype/raw-gpu-cbrt.bin",
+    "ui-prototype/raw-gpu-LICENSE.md",
+    "ui-prototype/branding/favicon-final.ico"
+  ],
+  "sourceAdditions": {}
+}

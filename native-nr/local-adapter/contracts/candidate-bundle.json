@@ -1,0 +1,716 @@
+{
+  "schemaVersion": 1,
+  "bundleId": "ainr-dataflow-20261030-local-v1",
+  "registrySHA256": "8264ba31444c13cc9b08efa24af63f00d08b80480ffd0c464794bf15d2bce4eb",
+  "inputContract": "native-nr-normalized-input-v1; decode/initial normalization/packing separate; sigmaScale3.1; tested strength100; strength0 bypassed by caller",
+  "files": {
+    "bin/ainr-gpu.exe": {
+      "sha256": "0a71ae6bfe604ec5ebae5df9f1ded21282b099f52d868e97e5982c3501f8228c",
+      "bytes": 1301504
+    },
+    "bin/concrt140.dll": {
+      "sha256": "2405355f0a58067b258f8df33c327e3a3d716eaac5a3a5aebb757842d85bd376",
+      "bytes": 324208
+    },
+    "bin/msvcp140.dll": {
+      "sha256": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9",
+      "bytes": 557728
+    },
+    "bin/msvcp140_1.dll": {
+      "sha256": "bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d",
+      "bytes": 35952
+    },
+    "bin/msvcp140_2.dll": {
+      "sha256": "3ea06f0ee098b4823cb79599df3780e7f23cce52c19aac31d2a0d47efe33a5e9",
+      "bytes": 280200
+    },
+    "bin/msvcp140_atomic_wait.dll": {
+      "sha256": "640b2aefced484d0368eea5bdd06addd0658a3a70a49256e560d6923b404a479",
+      "bytes": 50304
+    },
+    "bin/msvcp140_codecvt_ids.dll": {
+      "sha256": "f2069a52880ec885ee7f0511186100eb7fada0411a2b4948fafea7735b878a18",
+      "bytes": 31872
+    },
+    "bin/vccorlib140.dll": {
+      "sha256": "19839407c3fdbc824e5bce189bf68ddf8097f12ec28b757797ffa0415c144ddd",
+      "bytes": 352384
+    },
+    "bin/vcruntime140.dll": {
+      "sha256": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
+      "bytes": 124544
+    },
+    "bin/vcruntime140_1.dll": {
+      "sha256": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f",
+      "bytes": 49792
+    },
+    "bin/vcruntime140_threads.dll": {
+      "sha256": "219915cf20822f34d5e7c1fdd4e21ae7f3396881096c51036225fb8f84b47afa",
+      "bytes": 38528
+    },
+    "models/hotpixel-sm86.cubin": {
+      "sha256": "66c7f96d66dee3a707342cc9afc2f6d007fdbae2ce7e8e1305455ef06dc7efe3",
+      "bytes": 158952
+    },
+    "datasets/normalized/profiles.json": {
+      "sha256": "0e4bf3345843cbbcc9d25ec3ea031867a72c0d71d6468f31e1dafb70565a7c72",
+      "bytes": 1582
+    },
+    "models/normal/b0.plan": {
+      "sha256": "6efef41cdc675954ed5c8af58b176e13efd732fc399fba7e6b7bfdb09604bcc6",
+      "bytes": 7500428
+    },
+    "models/normal/b1.plan": {
+      "sha256": "db43b579a05ea0288b94cfeffbaf7d5330d1e3e7735280ffec2adf903b5ae76f",
+      "bytes": 8376220
+    },
+    "models/normal/b2.plan": {
+      "sha256": "a0644e4ee2d85b85dbdf49c788230325600e5aa92790bdfbfa0afcd11fc4260c",
+      "bytes": 14310964
+    },
+    "models/normal/b3.plan": {
+      "sha256": "cab4b87b2b522f07a9b26fb455958e94b5de3400ae5c5981a884fbc8a0b3eeea",
+      "bytes": 8464436
+    },
+    "models/normal/b4.plan": {
+      "sha256": "5dc057967491312be954838c1207aa75daac8d67ecc3c9b6e318d2e98e4f7887",
+      "bytes": 7274668
+    },
+    "models/normal/manifest.json": {
+      "sha256": "22133ed55540e7d193bb740b63c2239d218f6e0f4b0eb866b87c1c7df0593e81",
+      "bytes": 3017
+    },
+    "models/ops-only/manifest.json": {
+      "sha256": "410cab342b10c7d422463352b6dd8f1c2cceabe7b240a7733db6473e888663f0",
+      "bytes": 1120
+    },
+    "models/ops-only/segments.pt": {
+      "sha256": "d614ca8a96352975345fa181d49ef9c8a2d74c3444e2f20c7142a05d2f5e06b6",
+      "bytes": 182386
+    },
+    "models/shared-mini-nano/b0.plan": {
+      "sha256": "8bf3fb82768beccd00df4fdd222e14e7f633a8833d24ca224a9307b450b2b72e",
+      "bytes": 6707188
+    },
+    "models/shared-mini-nano/b1.plan": {
+      "sha256": "558529a51ef285220a1e0418b682bc075cb5c16e5a4dc9054c3cb2b3a09df243",
+      "bytes": 8299708
+    },
+    "models/shared-mini-nano/b2.plan": {
+      "sha256": "a22c76471d3d34ceafc1ac408f24404ef2ae47ec8f81b5b352a469038c21812d",
+      "bytes": 17036188
+    },
+    "models/shared-mini-nano/b3.plan": {
+      "sha256": "d05bf3cfde5e6ee408073a7ff7f604ffa78d54ba10de35115a77bcc03a6e28bd",
+      "bytes": 8500180
+    },
+    "models/shared-mini-nano/b4.plan": {
+      "sha256": "366a83885f5c9dc8202898461a62315c5c7dfcd7dc2c903c0db2aa91c0de97f8",
+      "bytes": 6994756
+    },
+    "models/shared-mini-nano/manifest.json": {
+      "sha256": "23bb183545ad4eeaeec55ded9388f229216debfdc8a7c14204f2100383708fce",
+      "bytes": 3006
+    },
+    "models/up0-projector/manifest.json": {
+      "sha256": "6fa32851c794dbd84f9cba94f2052079a789405bf8e7d41c5000f48073fe30b7",
+      "bytes": 434
+    },
+    "models/up0-projector/u0-project.pt": {
+      "sha256": "13eda9ace107f240dc8b5582c38612f65260743b44918e6edf289d57e979f518",
+      "bytes": 19064
+    },
+    "runtime/torch/asmjit.dll": {
+      "sha256": "f82bd70c16bc250f88c07172ea9b37bef3b1a4822939c958a54a46a2e87606d7",
+      "bytes": 358912
+    },
+    "runtime/torch/c10.dll": {
+      "sha256": "e7a4c71b4b96ab6ddb1ad426eccd4d5d889bca61fd6cd3e30882740a273ad437",
+      "bytes": 973312
+    },
+    "runtime/torch/c10_cuda.dll": {
+      "sha256": "1c51416bc0ffb209a809a1701cf4b7d029a45cae61fcee58fd3edb5575e2e214",
+      "bytes": 388608
+    },
+    "runtime/torch/caffe2_nvrtc.dll": {
+      "sha256": "890c61c45fe4e6c4b14c59f364237ce9453e4dcf531ece47fcd946d21a9541c3",
+      "bytes": 16384
+    },
+    "runtime/torch/cublas64_12.dll": {
+      "sha256": "6ed2a2b8a1a7d243ee76acc81bbbfaadddb3264e0526a785ef58a8c6420dd05d",
+      "bytes": 100188672
+    },
+    "runtime/torch/cublasLt64_12.dll": {
+      "sha256": "0b58a51fa30b0af7640b80ca2a1c2f3f0b93d62774aa0a34af7ba8c090684d31",
+      "bytes": 472802816
+    },
+    "runtime/torch/cudart64_12.dll": {
+      "sha256": "f95273031fc5ea44cdb37e0a696a1b15b9d84a4ee977299a6f6e652ef4d790cf",
+      "bytes": 553984
+    },
+    "runtime/torch/cudnn64_9.dll": {
+      "sha256": "c07cc47f2fa4a566593c7af4aa7e57edf09a985a0fddd14cb8d6f456e252af05",
+      "bytes": 438840
+    },
+    "runtime/torch/cudnn_adv64_9.dll": {
+      "sha256": "3527c9543bc464e083bbb29f0e49622bec968b5329cc9bb70ffadce2a4ca5fc6",
+      "bytes": 241576488
+    },
+    "runtime/torch/cudnn_cnn64_9.dll": {
+      "sha256": "5087e9a39bb599db48350e2fc88ca37a86e83f2944ff0183bc56f3f9cbde2972",
+      "bytes": 4019752
+    },
+    "runtime/torch/cudnn_engines_precompiled64_9.dll": {
+      "sha256": "680625354e9f2ac80d573cc94fc5190848198262557226edd482aaca4ccb9113",
+      "bytes": 588910632
+    },
+    "runtime/torch/cudnn_engines_runtime_compiled64_9.dll": {
+      "sha256": "d0e8c076508e21a5a7b3c2b3f577df74f7a767e95e35133e81bdd38bf8839d8a",
+      "bytes": 8235560
+    },
+    "runtime/torch/cudnn_graph64_9.dll": {
+      "sha256": "df730314816b59890db41428745c860b2be0112ed296892bbcc426296822aa54",
+      "bytes": 2160680
+    },
+    "runtime/torch/cudnn_heuristic64_9.dll": {
+      "sha256": "ee6d4831251387ab52a549df7ce7e5256272426eeef23a36d172ca8c725afba1",
+      "bytes": 85741608
+    },
+    "runtime/torch/cudnn_ops64_9.dll": {
+      "sha256": "e26d81b20ceda0fff0fce1b60f5c4a7c0b32650afa2ab49f0ea4496816bead5b",
+      "bytes": 107721256
+    },
+    "runtime/torch/cufft64_11.dll": {
+      "sha256": "7be2aa7509d93202f55b9c940f880aec53063d8c20ce505ea9012990c2b6e088",
+      "bytes": 291784192
+    },
+    "runtime/torch/cufftw64_11.dll": {
+      "sha256": "e2a956e0104a917fa068086ad811255bf57e7571cd239cf49ec2ad994fd1f1c4",
+      "bytes": 163328
+    },
+    "runtime/torch/cupti64_2024.1.0.dll": {
+      "sha256": "2ccf07a7089840172e8b094e58c1566dce981347dcf9fda126697b280032f50d",
+      "bytes": 4571720
+    },
+    "runtime/torch/curand64_10.dll": {
+      "sha256": "d1ef0598bcf289f68dcf250a785e8b0937711389fb08b2201d8cd48ece021e01",
+      "bytes": 63308800
+    },
+    "runtime/torch/cusolver64_11.dll": {
+      "sha256": "ed31576024f5b077deda61e8bd4390285f851503cb2887c0d23f77b57b5ad352",
+      "bytes": 114861056
+    },
+    "runtime/torch/cusolverMg64_11.dll": {
+      "sha256": "4d02ddc4a89be48803f80ff36078f8c665bc1d9912b2e2e061241b11b3797758",
+      "bytes": 78133248
+    },
+    "runtime/torch/cusparse64_12.dll": {
+      "sha256": "eb5a4bf28503976f1dbf3fa1fd34dd6081c7525597458672e3f8e14e2d139476",
+      "bytes": 275632128
+    },
+    "runtime/torch/fbgemm.dll": {
+      "sha256": "851818951f85399ae108b92fb58e2d2cbafe3f74bd5af576399b938e45995d97",
+      "bytes": 4961280
+    },
+    "runtime/torch/libiomp5md.dll": {
+      "sha256": "f608eedb25e44de3db1d3db984ac113f3a8406a92ea87061a77f390852fe1174",
+      "bytes": 1310600
+    },
+    "runtime/torch/libiompstubs5md.dll": {
+      "sha256": "27613127ee63e4399b615bf5d105895b2dc18e3505bb92615827f7e11d88343a",
+      "bytes": 43912
+    },
+    "runtime/torch/nvJitLink_120_0.dll": {
+      "sha256": "de34fa816105027720999d63639da185c8f9481874a20515e0cd57c32a821a6c",
+      "bytes": 38243840
+    },
+    "runtime/torch/nvrtc-builtins64_124.dll": {
+      "sha256": "3ba326d21bb242488c0284ebc32fd6dbc94025ecab34862015a5c95eb178c961",
+      "bytes": 5559296
+    },
+    "runtime/torch/nvrtc64_120_0.dll": {
+      "sha256": "e55461f252b519478e9bf09f8bd1f0f3b6e3064c9270fac6a29d6eb23216835c",
+      "bytes": 44733952
+    },
+    "runtime/torch/nvToolsExt64_1.dll": {
+      "sha256": "0fe54f1b80ad3e44da2a3d9f0956e7c3903029d6319689ce1c4068f7a20932f3",
+      "bytes": 48128
+    },
+    "runtime/torch/shm.dll": {
+      "sha256": "94487f0e8cb1efe77f5b90a5551c429f99304c90bec76ca37de59ff4355307f5",
+      "bytes": 14848
+    },
+    "runtime/torch/torch.dll": {
+      "sha256": "b1cf090b71bc98394df51f527d9253b2a3e30a6a75c55afd9c27764de301ff44",
+      "bytes": 9728
+    },
+    "runtime/torch/torch_cpu.dll": {
+      "sha256": "9419933b9cc163baf7859092f243de4695b45632f81b96a8d0060ea20d63d6b5",
+      "bytes": 251258368
+    },
+    "runtime/torch/torch_cuda.dll": {
+      "sha256": "f798b6307caba957d3dbfc64ede4ab8d992260c5e2cdb5cc2ec7fb75b3ddf23e",
+      "bytes": 957268480
+    },
+    "runtime/torch/torch_global_deps.dll": {
+      "sha256": "c65a1d6e25835e64f78d25ca96e409017f226b4ce589de224de22f665000c5c6",
+      "bytes": 9728
+    },
+    "runtime/torch/torch_python.dll": {
+      "sha256": "acd70b4d010fe280d367cc3673b37c9c24341203dbc093ef366f84a847aadf4b",
+      "bytes": 17038848
+    },
+    "runtime/torch/uv.dll": {
+      "sha256": "d6e517084425092066d4b26678320eb60edf2c79ade855bd67b829113f999da6",
+      "bytes": 195072
+    },
+    "runtime/torch/zlibwapi.dll": {
+      "sha256": "1f047faec08d9a35c304fb4a7cf13853589359a8f7cbfdd48c5d5807712dcf05",
+      "bytes": 89088
+    },
+    "runtime/trt/nvinfer_10.dll": {
+      "sha256": "38e057090157db9f3c756eedcdd0948cd24045a0280ee06ed4cffd3b6615206c",
+      "bytes": 434636320
+    },
+    "runtime/trt/nvinfer_builder_resource_10.dll": {
+      "sha256": "e4ff1810d3ad69d913c5b265056b9abd124db0b7c92c67192efbed2094e41861",
+      "bytes": 1823554080
+    },
+    "runtime/trt/nvinfer_plugin_10.dll": {
+      "sha256": "2b02ae7817080f9776d9d50d5ae2cc75dc854bbb0c7a58612a97b1d4938f4a4c",
+      "bytes": 55158304
+    },
+    "runtime/trt/nvonnxparser_10.dll": {
+      "sha256": "8723bc2560414694a947b3f63c73c5b5b122deb1bd952fbbd829f50d1cc82fd1",
+      "bytes": 3045408
+    }
+  },
+  "modes": {
+    "normal-gpu": {
+      "backend": "rust-tch-tensorrt-cuda",
+      "executable": "bin/ainr-gpu.exe",
+      "files": [
+        "bin/ainr-gpu.exe",
+        "bin/concrt140.dll",
+        "bin/msvcp140.dll",
+        "bin/msvcp140_1.dll",
+        "bin/msvcp140_2.dll",
+        "bin/msvcp140_atomic_wait.dll",
+        "bin/msvcp140_codecvt_ids.dll",
+        "bin/vccorlib140.dll",
+        "bin/vcruntime140.dll",
+        "bin/vcruntime140_1.dll",
+        "bin/vcruntime140_threads.dll",
+        "datasets/normalized/profiles.json",
+        "models/hotpixel-sm86.cubin",
+        "models/normal/b0.plan",
+        "models/normal/b1.plan",
+        "models/normal/b2.plan",
+        "models/normal/b3.plan",
+        "models/normal/b4.plan",
+        "models/normal/manifest.json",
+        "models/ops-only/manifest.json",
+        "models/ops-only/segments.pt",
+        "models/up0-projector/manifest.json",
+        "models/up0-projector/u0-project.pt",
+        "runtime/torch/asmjit.dll",
+        "runtime/torch/c10.dll",
+        "runtime/torch/c10_cuda.dll",
+        "runtime/torch/caffe2_nvrtc.dll",
+        "runtime/torch/cublas64_12.dll",
+        "runtime/torch/cublasLt64_12.dll",
+        "runtime/torch/cudart64_12.dll",
+        "runtime/torch/cudnn64_9.dll",
+        "runtime/torch/cudnn_adv64_9.dll",
+        "runtime/torch/cudnn_cnn64_9.dll",
+        "runtime/torch/cudnn_engines_precompiled64_9.dll",
+        "runtime/torch/cudnn_engines_runtime_compiled64_9.dll",
+        "runtime/torch/cudnn_graph64_9.dll",
+        "runtime/torch/cudnn_heuristic64_9.dll",
+        "runtime/torch/cudnn_ops64_9.dll",
+        "runtime/torch/cufft64_11.dll",
+        "runtime/torch/cufftw64_11.dll",
+        "runtime/torch/cupti64_2024.1.0.dll",
+        "runtime/torch/curand64_10.dll",
+        "runtime/torch/cusolver64_11.dll",
+        "runtime/torch/cusolverMg64_11.dll",
+        "runtime/torch/cusparse64_12.dll",
+        "runtime/torch/fbgemm.dll",
+        "runtime/torch/libiomp5md.dll",
+        "runtime/torch/libiompstubs5md.dll",
+        "runtime/torch/nvJitLink_120_0.dll",
+        "runtime/torch/nvToolsExt64_1.dll",
+        "runtime/torch/nvrtc-builtins64_124.dll",
+        "runtime/torch/nvrtc64_120_0.dll",
+        "runtime/torch/shm.dll",
+        "runtime/torch/torch.dll",
+        "runtime/torch/torch_cpu.dll",
+        "runtime/torch/torch_cuda.dll",
+        "runtime/torch/torch_global_deps.dll",
+        "runtime/torch/torch_python.dll",
+        "runtime/torch/uv.dll",
+        "runtime/torch/zlibwapi.dll",
+        "runtime/trt/nvinfer_10.dll",
+        "runtime/trt/nvinfer_builder_resource_10.dll",
+        "runtime/trt/nvinfer_plugin_10.dll",
+        "runtime/trt/nvonnxparser_10.dll"
+      ],
+      "arguments": [
+        {
+          "literal": "infer"
+        },
+        {
+          "path": "models/ops-only/manifest.json"
+        },
+        {
+          "job": "input"
+        },
+        {
+          "job": "output"
+        }
+      ],
+      "environment": {
+        "NR_TRT_COUNT": "5",
+        "NR_FINAL_SUM_FP32": "1",
+        "NR_SKIP_STORAGE": "recompute",
+        "NR_BATCH_CLEAR_CACHE": "1",
+        "NR_CUDNN_BENCHMARK": "0",
+        "NR_MEMORY_FRACTION": "0.11458333333333333",
+        "NR_TILE_STREAMS": "1",
+        "NR_NEIGHBOUR_MIB": "1280",
+        "NR_WARMUPS": "0",
+        "NR_REPEATS": "1",
+        "NR_HOTPIXEL": "1",
+        "NR_BOUNDARY_FUSION": "1",
+        "NR_EDGE_STREAMED": "1",
+        "NR_CORE_LIMIT": "224",
+        "NR_CORE_B0": "384",
+        "NR_CORE_B1": "224",
+        "NR_CORE_B2": "224",
+        "NR_CORE_B3": "224",
+        "NR_CORE_B4": "384",
+        "NR_TRACE_STAGES": "1",
+        "NR_HOST_STAGES": "0",
+        "NR_IMAGE_COOLDOWN_MS": "0",
+        "NR_BRIDGE_STATS": "1",
+        "NR_HOST_IO_OPT": "1",
+        "NR_TILE_ORDER": "row",
+        "NR_RESIDENT_INPUT": "1",
+        "NR_FUSE_U1_B3": "0",
+        "PYTORCH_CUDA_ALLOC_CONF": "max_split_size_mb:128",
+        "OMP_NUM_THREADS": "4",
+        "MKL_NUM_THREADS": "4",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "environmentPaths": {
+        "NR_TRT_MANIFEST": "models/normal/manifest.json",
+        "NR_TRT_DLL": "runtime/trt/nvinfer_10.dll",
+        "NR_PROFILE_REGISTRY": "datasets/normalized/profiles.json",
+        "NR_HOTPIXEL_KERNEL": "models/hotpixel-sm86.cubin",
+        "NR_UP0_PROJECTOR": "models/up0-projector/manifest.json"
+      },
+      "dllDirectories": [
+        "bin",
+        "runtime/torch",
+        "runtime/trt"
+      ],
+      "precision": {
+        "runtime": "TensorRT10.13.3.9 CUDA12",
+        "source_script_sha256": "85d069ff729c6e4fb896f1764c1a504b3fd8ebc7a7a0f8948a7c0bf04d41cf3b",
+        "TF32": false,
+        "strongly_typed": true,
+        "scope": "Canonical mixedFP16/FP32; FP32sampling/coordinates retained. b0/b4profile432;others272. No new quantization."
+      },
+      "qparams": "Existing W8 weight materialization toFP16 formini/nano; noINT8activation runtime; exact plans/ops pinned",
+      "qualifiedDevice": "RTX3090 Windows SM86 only",
+      "allocatorBudgetGiB": 2.75
+    },
+    "mini-gpu": {
+      "backend": "rust-tch-tensorrt-cuda",
+      "executable": "bin/ainr-gpu.exe",
+      "files": [
+        "bin/ainr-gpu.exe",
+        "bin/concrt140.dll",
+        "bin/msvcp140.dll",
+        "bin/msvcp140_1.dll",
+        "bin/msvcp140_2.dll",
+        "bin/msvcp140_atomic_wait.dll",
+        "bin/msvcp140_codecvt_ids.dll",
+        "bin/vccorlib140.dll",
+        "bin/vcruntime140.dll",
+        "bin/vcruntime140_1.dll",
+        "bin/vcruntime140_threads.dll",
+        "datasets/normalized/profiles.json",
+        "models/hotpixel-sm86.cubin",
+        "models/ops-only/manifest.json",
+        "models/ops-only/segments.pt",
+        "models/shared-mini-nano/b0.plan",
+        "models/shared-mini-nano/b1.plan",
+        "models/shared-mini-nano/b2.plan",
+        "models/shared-mini-nano/b3.plan",
+        "models/shared-mini-nano/b4.plan",
+        "models/shared-mini-nano/manifest.json",
+        "models/up0-projector/manifest.json",
+        "models/up0-projector/u0-project.pt",
+        "runtime/torch/asmjit.dll",
+        "runtime/torch/c10.dll",
+        "runtime/torch/c10_cuda.dll",
+        "runtime/torch/caffe2_nvrtc.dll",
+        "runtime/torch/cublas64_12.dll",
+        "runtime/torch/cublasLt64_12.dll",
+        "runtime/torch/cudart64_12.dll",
+        "runtime/torch/cudnn64_9.dll",
+        "runtime/torch/cudnn_adv64_9.dll",
+        "runtime/torch/cudnn_cnn64_9.dll",
+        "runtime/torch/cudnn_engines_precompiled64_9.dll",
+        "runtime/torch/cudnn_engines_runtime_compiled64_9.dll",
+        "runtime/torch/cudnn_graph64_9.dll",
+        "runtime/torch/cudnn_heuristic64_9.dll",
+        "runtime/torch/cudnn_ops64_9.dll",
+        "runtime/torch/cufft64_11.dll",
+        "runtime/torch/cufftw64_11.dll",
+        "runtime/torch/cupti64_2024.1.0.dll",
+        "runtime/torch/curand64_10.dll",
+        "runtime/torch/cusolver64_11.dll",
+        "runtime/torch/cusolverMg64_11.dll",
+        "runtime/torch/cusparse64_12.dll",
+        "runtime/torch/fbgemm.dll",
+        "runtime/torch/libiomp5md.dll",
+        "runtime/torch/libiompstubs5md.dll",
+        "runtime/torch/nvJitLink_120_0.dll",
+        "runtime/torch/nvToolsExt64_1.dll",
+        "runtime/torch/nvrtc-builtins64_124.dll",
+        "runtime/torch/nvrtc64_120_0.dll",
+        "runtime/torch/shm.dll",
+        "runtime/torch/torch.dll",
+        "runtime/torch/torch_cpu.dll",
+        "runtime/torch/torch_cuda.dll",
+        "runtime/torch/torch_global_deps.dll",
+        "runtime/torch/torch_python.dll",
+        "runtime/torch/uv.dll",
+        "runtime/torch/zlibwapi.dll",
+        "runtime/trt/nvinfer_10.dll",
+        "runtime/trt/nvinfer_builder_resource_10.dll",
+        "runtime/trt/nvinfer_plugin_10.dll",
+        "runtime/trt/nvonnxparser_10.dll"
+      ],
+      "arguments": [
+        {
+          "literal": "infer"
+        },
+        {
+          "path": "models/ops-only/manifest.json"
+        },
+        {
+          "job": "input"
+        },
+        {
+          "job": "output"
+        }
+      ],
+      "environment": {
+        "NR_TRT_COUNT": "5",
+        "NR_FINAL_SUM_FP32": "1",
+        "NR_SKIP_STORAGE": "recompute",
+        "NR_BATCH_CLEAR_CACHE": "1",
+        "NR_CUDNN_BENCHMARK": "0",
+        "NR_MEMORY_FRACTION": "0.065",
+        "NR_TILE_STREAMS": "1",
+        "NR_NEIGHBOUR_MIB": "1280",
+        "NR_WARMUPS": "0",
+        "NR_REPEATS": "1",
+        "NR_HOTPIXEL": "1",
+        "NR_BOUNDARY_FUSION": "1",
+        "NR_EDGE_STREAMED": "1",
+        "NR_CORE_LIMIT": "256",
+        "NR_CORE_B0": "256",
+        "NR_CORE_B1": "192",
+        "NR_CORE_B2": "192",
+        "NR_CORE_B3": "192",
+        "NR_CORE_B4": "256",
+        "NR_TRACE_STAGES": "1",
+        "NR_HOST_STAGES": "0",
+        "NR_IMAGE_COOLDOWN_MS": "0",
+        "NR_BRIDGE_STATS": "1",
+        "NR_HOST_IO_OPT": "1",
+        "NR_TILE_ORDER": "shape",
+        "NR_RESIDENT_INPUT": "0",
+        "NR_FUSE_U1_B3": "1",
+        "PYTORCH_CUDA_ALLOC_CONF": "max_split_size_mb:128",
+        "OMP_NUM_THREADS": "4",
+        "MKL_NUM_THREADS": "4",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "environmentPaths": {
+        "NR_TRT_MANIFEST": "models/shared-mini-nano/manifest.json",
+        "NR_TRT_DLL": "runtime/trt/nvinfer_10.dll",
+        "NR_PROFILE_REGISTRY": "datasets/normalized/profiles.json",
+        "NR_HOTPIXEL_KERNEL": "models/hotpixel-sm86.cubin",
+        "NR_UP0_PROJECTOR": "models/up0-projector/manifest.json"
+      },
+      "dllDirectories": [
+        "bin",
+        "runtime/torch",
+        "runtime/trt"
+      ],
+      "precision": {
+        "runtime": "TensorRT10.13.3.9 CUDA12",
+        "source_script_sha256": "85d069ff729c6e4fb896f1764c1a504b3fd8ebc7a7a0f8948a7c0bf04d41cf3b",
+        "TF32": false,
+        "strongly_typed": true,
+        "scope": "miniGPU sameINT8weight codes materializedFP16 beforeTRTbuild, all5blocks; no activation quantization."
+      },
+      "qparams": "Existing W8 weight materialization toFP16 formini/nano; noINT8activation runtime; exact plans/ops pinned",
+      "qualifiedDevice": "RTX3090 Windows SM86 only",
+      "allocatorBudgetGiB": 1.56
+    },
+    "nano-gpu": {
+      "backend": "rust-tch-tensorrt-cuda",
+      "executable": "bin/ainr-gpu.exe",
+      "files": [
+        "bin/ainr-gpu.exe",
+        "bin/concrt140.dll",
+        "bin/msvcp140.dll",
+        "bin/msvcp140_1.dll",
+        "bin/msvcp140_2.dll",
+        "bin/msvcp140_atomic_wait.dll",
+        "bin/msvcp140_codecvt_ids.dll",
+        "bin/vccorlib140.dll",
+        "bin/vcruntime140.dll",
+        "bin/vcruntime140_1.dll",
+        "bin/vcruntime140_threads.dll",
+        "datasets/normalized/profiles.json",
+        "models/hotpixel-sm86.cubin",
+        "models/ops-only/manifest.json",
+        "models/ops-only/segments.pt",
+        "models/shared-mini-nano/b0.plan",
+        "models/shared-mini-nano/b1.plan",
+        "models/shared-mini-nano/b2.plan",
+        "models/shared-mini-nano/b3.plan",
+        "models/shared-mini-nano/b4.plan",
+        "models/shared-mini-nano/manifest.json",
+        "models/up0-projector/manifest.json",
+        "models/up0-projector/u0-project.pt",
+        "runtime/torch/asmjit.dll",
+        "runtime/torch/c10.dll",
+        "runtime/torch/c10_cuda.dll",
+        "runtime/torch/caffe2_nvrtc.dll",
+        "runtime/torch/cublas64_12.dll",
+        "runtime/torch/cublasLt64_12.dll",
+        "runtime/torch/cudart64_12.dll",
+        "runtime/torch/cudnn64_9.dll",
+        "runtime/torch/cudnn_adv64_9.dll",
+        "runtime/torch/cudnn_cnn64_9.dll",
+        "runtime/torch/cudnn_engines_precompiled64_9.dll",
+        "runtime/torch/cudnn_engines_runtime_compiled64_9.dll",
+        "runtime/torch/cudnn_graph64_9.dll",
+        "runtime/torch/cudnn_heuristic64_9.dll",
+        "runtime/torch/cudnn_ops64_9.dll",
+        "runtime/torch/cufft64_11.dll",
+        "runtime/torch/cufftw64_11.dll",
+        "runtime/torch/cupti64_2024.1.0.dll",
+        "runtime/torch/curand64_10.dll",
+        "runtime/torch/cusolver64_11.dll",
+        "runtime/torch/cusolverMg64_11.dll",
+        "runtime/torch/cusparse64_12.dll",
+        "runtime/torch/fbgemm.dll",
+        "runtime/torch/libiomp5md.dll",
+        "runtime/torch/libiompstubs5md.dll",
+        "runtime/torch/nvJitLink_120_0.dll",
+        "runtime/torch/nvToolsExt64_1.dll",
+        "runtime/torch/nvrtc-builtins64_124.dll",
+        "runtime/torch/nvrtc64_120_0.dll",
+        "runtime/torch/shm.dll",
+        "runtime/torch/torch.dll",
+        "runtime/torch/torch_cpu.dll",
+        "runtime/torch/torch_cuda.dll",
+        "runtime/torch/torch_global_deps.dll",
+        "runtime/torch/torch_python.dll",
+        "runtime/torch/uv.dll",
+        "runtime/torch/zlibwapi.dll",
+        "runtime/trt/nvinfer_10.dll",
+        "runtime/trt/nvinfer_builder_resource_10.dll",
+        "runtime/trt/nvinfer_plugin_10.dll",
+        "runtime/trt/nvonnxparser_10.dll"
+      ],
+      "arguments": [
+        {
+          "literal": "infer"
+        },
+        {
+          "path": "models/ops-only/manifest.json"
+        },
+        {
+          "job": "input"
+        },
+        {
+          "job": "output"
+        }
+      ],
+      "environment": {
+        "NR_TRT_COUNT": "5",
+        "NR_FINAL_SUM_FP32": "1",
+        "NR_SKIP_STORAGE": "recompute",
+        "NR_BATCH_CLEAR_CACHE": "1",
+        "NR_CUDNN_BENCHMARK": "0",
+        "NR_MEMORY_FRACTION": "0.036458333333333336",
+        "NR_TILE_STREAMS": "1",
+        "NR_NEIGHBOUR_MIB": "1280",
+        "NR_WARMUPS": "0",
+        "NR_REPEATS": "1",
+        "NR_HOTPIXEL": "1",
+        "NR_BOUNDARY_FUSION": "1",
+        "NR_EDGE_STREAMED": "1",
+        "NR_CORE_LIMIT": "256",
+        "NR_CORE_B0": "256",
+        "NR_CORE_B1": "192",
+        "NR_CORE_B2": "192",
+        "NR_CORE_B3": "192",
+        "NR_CORE_B4": "256",
+        "NR_TRACE_STAGES": "1",
+        "NR_HOST_STAGES": "1",
+        "NR_IMAGE_COOLDOWN_MS": "0",
+        "NR_HOTPIXEL_TILE": "512",
+        "NR_BRIDGE_STATS": "1",
+        "NR_HOST_IO_OPT": "1",
+        "NR_TILE_ORDER": "shape",
+        "NR_RESIDENT_INPUT": "0",
+        "NR_FUSE_U1_B3": "1",
+        "PYTORCH_CUDA_ALLOC_CONF": "max_split_size_mb:128",
+        "OMP_NUM_THREADS": "4",
+        "MKL_NUM_THREADS": "4",
+        "OPENBLAS_NUM_THREADS": "1"
+      },
+      "environmentPaths": {
+        "NR_TRT_MANIFEST": "models/shared-mini-nano/manifest.json",
+        "NR_TRT_DLL": "runtime/trt/nvinfer_10.dll",
+        "NR_PROFILE_REGISTRY": "datasets/normalized/profiles.json",
+        "NR_HOTPIXEL_KERNEL": "models/hotpixel-sm86.cubin",
+        "NR_UP0_PROJECTOR": "models/up0-projector/manifest.json"
+      },
+      "dllDirectories": [
+        "bin",
+        "runtime/torch",
+        "runtime/trt"
+      ],
+      "precision": {
+        "runtime": "TensorRT10.13.3.9 CUDA12",
+        "source_script_sha256": "85d069ff729c6e4fb896f1764c1a504b3fd8ebc7a7a0f8948a7c0bf04d41cf3b",
+        "TF32": false,
+        "strongly_typed": true,
+        "scope": "miniGPU sameINT8weight codes materializedFP16 beforeTRTbuild, all5blocks; no activation quantization."
+      },
+      "qparams": "Existing W8 weight materialization toFP16 formini/nano; noINT8activation runtime; exact plans/ops pinned",
+      "qualifiedDevice": "RTX3090 Windows SM86 only",
+      "allocatorBudgetGiB": 0.875
+    }
+  },
+  "externalDependencies": [
+    "Windows10+ BCrypt SHA256 MicrosoftPrimitiveProvider; OScomponent notredistributed"
+  ],
+  "rights": {
+    "upstreamCode": "MIT, source unchanged license",
+    "checkpointCommercialRedistribution": "UNKNOWN",
+    "runtimeCommercialRedistribution": "UNKNOWN"
+  }
+}

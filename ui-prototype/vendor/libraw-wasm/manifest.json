@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/ybouane/LibRaw-Wasm",
+  "revision": "078bdd49c10f62725b460f5594bc3141a82a9579",
+  "files": {
+    "compileLibraw.sh": "f84535fd5e68a4613c12a02c127658bc2b63a636dfc098ec5e0031834ba140a3",
+    "COPYRIGHT": "574c88f5dd59414cfc896293a63defbc2d525a418ed413d7ab7dcc43cf79c509",
+    "libraw.js": "9fc47ecc7ccb5f5ef0d00c9ff8e11a26644d48af96f379a6108b6bb469b62469",
+    "libraw.wasm": "e8d03783075f3e6d6eb512b2ea07415e50463c3df2ab80e607c3f8fb770ce94a",
+    "libraw_wrapper.cpp": "695574c35214d13fa3d5f17aa8b7b7a51443e266899dbc8e4c7c4e64283117de",
+    "LICENSE.CDDL": "0e3098d2d54a12434715f6679ea408d57da5e8d613c385c58ecc6fe5d30cc81f",
+    "LICENSE.LGPL": "eea173a556abac0370461e57e12aab266894ea6be3874c2be05fd87871f75449",
+    "package.json": "439fdc5145e81b890849273459d4bb8d4682595fad9d7aa9bd75b753e5b0a121",
+    "readme.md": "04169efe1ebfa988683c44b77632925818bf92c2fed20371c10d3fe52f88df5f",
+    "REVISION.txt": "7fe69e2ea337d386689d1fe8f7ba119141d0b2a8cae2c440d34a84dd4ef7991b"
+  }
+}

@@ -1,0 +1,31 @@
+# Local tooling, downloaded reference projects and agent state.
+/.cache/
+/.codex/
+/tools/downloads/
+/tools/ghidra_12.1.4_PUBLIC/
+/tools/rea/
+/research/
+/.worktrees/
+**/node_modules/
+# Local photo inputs and generated binary evidence remain on disk.
+/ui-prototype/assets/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.mp4
+*.zip
+*.exe
+*.dll
+*.pdb
+# Generated RAW fixtures and local decoder installations.
+*.ARW
+/ui-prototype/evidence/export-engine/*.rgba
+/ui-prototype/evidence/export-engine/*.tif
+/ui-prototype/evidence/export-hdr/*.rgba
+/ui-prototype/evidence/export-hdr/*.exr
+/ui-prototype/evidence/export-hdr/*.icc
+*.arw
+**/__pycache__/
+*.pyc
+/evidence/synthetic-arw-20261018/decoder/

@@ -1,0 +1,72 @@
+{
+  "frontendCommit": "c14c2f7b044a5a693ed79f7338e95f0483c39313",
+  "source": "v0.35.0: 2026-12-20-B",
+  "appVersion": "v0.35.0: 2026-12-20-B",
+  "packageVersion": "0.10.0",
+  "sourceOverrides": {},
+  "runtimeExtraPaths": [
+    "ui-prototype/export-srgb.icc",
+    "ui-prototype/raw-gpu-cbrt.bin",
+    "ui-prototype/raw-gpu-LICENSE.md",
+    "ui-prototype/branding/favicon-final.ico"
+  ],
+  "sourceAdditions": {},
+  "runtimeDependencies": {
+    "desktop-web-nr.mjs": [
+      "web-nr-client.mjs",
+      "web-nr-mixed-client.mjs"
+    ],
+    "web-nr-mixed-client.mjs": [
+      "web-nr-mixed-pacing.mjs",
+      "web-nr-core.js",
+      "web-nr-tensor-input.js",
+      "web-nr-mode-input.js",
+      "web-nr-parameter-input.js",
+      "web-nr-fold-input.js",
+      "web-nr-local-model.js",
+      "web-nr-mixed-profile.js",
+      "web-nr-mixed-worker.mjs",
+      "raw-nr-worker.mjs"
+    ],
+    "web-nr-mixed-worker.mjs": [
+      "web-nr-direct-webgpu.mjs",
+      "web-nr-mixed-pacing.mjs",
+      "web-nr-mixed-graph.js",
+      "web-nr-mixed-profile.js",
+      "web-nr-core.js",
+      "web-nr-fold-input.js",
+      "web-nr/mixed-runtime/runtime.json",
+      "web-nr/mixed-input/table.json",
+      "web-nr/mixed-input/parameter-proof.json",
+      "web-nr/mixed-input/fold-proof.json"
+    ],
+    "web-nr/assets.json": [
+      "web-nr/THIRD_PARTY_NOTICES.txt",
+      "web-nr/mixed-input/fold-proof.json",
+      "web-nr/mixed-input/parameter-proof.json",
+      "web-nr/mixed-input/table.json",
+      "web-nr/mixed-mini/cohort.json",
+      "web-nr/mixed-nano/cohort.json",
+      "web-nr/mixed-normal/cohort.json",
+      "web-nr/mixed-runtime/mixed-0ed7077af20d31bdd48d042c.wasm",
+      "web-nr/mixed-runtime/mixed-32a1afd4368e2e995f30a13e.js",
+      "web-nr/mixed-runtime/runtime.json",
+      "web-nr/probe/hp-expected-32x36-v1.f32",
+      "web-nr/probe/hp-input-32x36-v1.f32",
+      "web-nr/probe/hp-stages-32x36-v1.f32",
+      "web-nr/probe/manifest.json",
+      "web-nr/probe/mixed-mini-probe32.f32",
+      "web-nr/probe/mixed-nano-probe32.f32",
+      "web-nr/probe/mixed-normal-probe32.f32",
+      "web-nr/probe/network-32x32-expected.f32",
+      "web-nr/probe/network-32x32-x.f32",
+      "web-nr/runtime/engine-2cec1750648766cf88575e8f.js",
+      "web-nr/runtime/engine-2cec1750648766cf88575e8f.wasm",
+      "web-nr/runtime/engine-fa13c20266c19824048175f5.js",
+      "web-nr/runtime/engine-fa13c20266c19824048175f5.wasm",
+      "web-nr/runtime/hotpixel-199aa607c0287c347278d3ba.wasm",
+      "web-nr/runtime/hp-gpu-8ffae887eef9d31076ac3c0d.wgsl",
+      "web-nr/runtime/hp-gpu-c1c86afdcb0bebef210db81f.mjs"
+    ]
+  }
+}

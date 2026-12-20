@@ -1,0 +1,82 @@
+import LibRawModule from './vendor/libraw-wasm/libraw.js';
+import './raw-frame.js';
+// Start compiling during the demo fetch. Await the same pipeline only after
+// sensor unpack, so slow devices do not serialize the two stages.
+const warming=self.name==='scene-open'?import('./scene-raw-gpu.js').then(async({SceneRawDeveloper})=>{
+  const developer=new SceneRawDeveloper(),start=performance.now();
+  try{
+    await developer.initialize();
+    return {developer,compileMs:performance.now()-start};
+  }catch{developer.dispose();return null;}
+}).catch(()=>null):null;
+self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,sourceId,generation,rawBackend='auto',storage='f16',sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}})=>{
+  let raw, gpuSession;
+  try {
+    const start=performance.now(), wasmMemory=new WebAssembly.Memory({initial:4096,maximum:32768,shared:true});
+    const legacyDevelop=mode==='rgb16'&&sourceDevelop!==undefined;
+    // Fetch the scene module graph while LibRaw starts, keeping the WASM
+    // heap owned by this single decode (and disposable on cancellation).
+    const scene=mode==='scene'?import('./scene-raw-producer.js'):null;
+    scene?.catch(()=>{});
+    const factory=mode==='scene'||legacyDevelop?(await import('./vendor/libraw-scene/libraw.js')).default:LibRawModule;
+    const module=await factory({wasmMemory}), ready=performance.now();
+    raw=new module.LibRaw();
+    const bytes=new Uint8Array(await file.arrayBuffer()), read=performance.now();
+    if(mode==='scene'||legacyDevelop){
+      const produce=legacyDevelop?(await import('./legacy-raw-nr-producer.mjs')).produceLegacyNR:(await scene).produceScene;
+      const result=await produce(raw,bytes,{regionSource,sourceId,generation,storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming});
+      self.postMessage({type:'decoded',sourceId,generation,...result,metrics:{...result.metrics,fileBytes:file.size,initMs:ready-start,readMs:read-ready,wasmHeapBytes:wasmMemory.buffer.byteLength,totalWorkerMs:performance.now()-start}},[result.image.data.buffer]);return;
+    }
+    const settings={outputBps:16,outputColor:1,gamm:[1,1,0,0,0,0],useCameraWb:true,useAutoWb:false,noAutoBright:true,halfSize:mode==='rgb16'?false:halfSize,userQual:3,noInterpolation:false,userFlip:-1};
+    raw.open(bytes,settings);
+    const metadata=raw.metadata(false), opened=performance.now();
+    if(metadata.raw_width*metadata.raw_height>80000000)throw Error('RAW exceeds the current 80 MP decode limit');
+    let image,detailedMetadata,gpuMetrics={},developBackend='wasm',gpuFallbackReason='',reopen=false,metadataMs=0;
+    const details=()=>{const t=performance.now();try{return raw.metadata(true);}finally{metadataMs+=performance.now()-t;}};
+    if(rawBackend!=='cpu' && !settings.halfSize && navigator.gpu) {
+      try {
+        const before=details();
+        const {RawGpuSession,supportsRawGpu}=await import('./raw-gpu-client.js');
+        if(!supportsRawGpu(before)) {
+          if(rawBackend==='gpu')throw Error('RAW source is outside the validated GPU profile');
+          gpuFallbackReason='unsupported-source-profile';
+        } else {
+          gpuSession=new RawGpuSession();
+          const kickoff=performance.now();await gpuSession.initializationStarted;
+          gpuMetrics.gpuPrepareWaitMs=performance.now()-kickoff;
+          const prep=performance.now();reopen=true;
+          raw.open(bytes,{...settings,outputColor:0,noInterpolation:true,userFlip:0});
+          const sparse=raw.imageData();gpuMetrics.cpuPreprocessMs=performance.now()-prep;
+          detailedMetadata=details();
+          const result=await gpuSession.develop(sparse,{...detailedMetadata,filters:before.filters});
+          image=result.image;Object.assign(gpuMetrics,result.metrics);developBackend='webgpu-ahd';
+        }
+      }catch(error){
+        if(rawBackend==='gpu')throw error;
+        gpuFallbackReason=String(error.message||error);detailedMetadata=null;
+      }finally{gpuSession?.dispose();gpuSession=null;}
+    } else if(rawBackend==='gpu')throw Error('WebGPU RAW unavailable for this environment or half-size request');
+    if(!image){if(reopen)raw.open(bytes,settings);image=raw.imageData();}
+    const decoded=performance.now();
+    // Source precision is metadata, not the 16-bit output container. Inspect it
+    // after unpack/process; forward only the compact fields needed by the UI.
+    let sourceBits=0;
+    try { const color=(detailedMetadata||details())?.color_data;sourceBits=Number(color?.raw_bps)||0;const wb=color?.cam_mul;if(Array.isArray(wb)&&wb.length===4&&wb.every((v,i)=>Number.isFinite(v)&&(i===3?v>=0:v>0)))metadata.asShotWb=wb.slice(); } catch { /* Preserve image decode if optional metadata is unavailable. */ }
+    metadata.color_data={raw_bps:Number.isInteger(sourceBits)&&sourceBits>0&&sourceBits<=32?sourceBits:0};
+    metadata.sourceBitDepth=metadata.color_data.raw_bps||null;
+    metadata.decodedBitDepth=image.bits;
+    metadata.developBackend=developBackend;
+    if(mode==='rgb16') {
+      if(image.data.byteLength>512*1024*1024)throw Error('SOURCE_BUDGET: RGB16 exceeds 512 MiB');
+      const metrics={initMs:ready-start,readMs:read-ready,openMs:opened-read,decodeMs:decoded-opened,
+        totalWorkerMs:performance.now()-start,fileBytes:file.size,decodedBytes:image.data.byteLength,
+        wasmHeapBytes:wasmMemory.buffer.byteLength,decodedWidth:image.width,decodedHeight:image.height,
+        decodeCount:1,metadataMs,developBackend,gpuFallbackReason,...gpuMetrics,transferredBytes:image.data.byteLength,retainedBytes:image.data.byteLength};
+      self.postMessage({type:'decoded',sourceId,generation,image,metadata,metrics},[image.data.buffer]);
+      return;
+    }
+    const convertStart=performance.now(),frame=RawFrame.convert(image,maxEdge), converted=performance.now();
+    const metrics={initMs:ready-start,readMs:read-ready,openMs:opened-read,decodeMs:decoded-opened,metadataMs,convertMs:converted-convertStart,totalWorkerMs:converted-start,fileBytes:file.size,decodedBytes:image.data.byteLength,previewBytes:frame.data.byteLength,wasmHeapBytes:wasmMemory.buffer.byteLength,halfSize,decodedWidth:image.width,decodedHeight:image.height,developBackend,gpuFallbackReason,...gpuMetrics};
+    self.postMessage({frame,metadata,metrics},[frame.data.buffer]);
+  }catch(e){self.postMessage({sourceId,generation,error:String(e.message||e),code:e.code});}finally{gpuSession?.dispose();raw?.delete();}
+};

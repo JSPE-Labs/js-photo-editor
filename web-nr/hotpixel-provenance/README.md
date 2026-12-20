@@ -1,0 +1,2 @@
+# Web hotpixel provenance
+Sequential Rust/WASM adaptation of the selected v14 CPU C++ oracle, itself referencing RawTherapee badpixels.cc and darktable hotpixels.c. Original source headers and pinned source audit are retained here. GPL-3.0-or-later source notices apply as recorded in those headers. The browser exp implementation is Rust f32 exp, not CUDA __expf; matching CUDA threshold decisions and real RAW quality remain separate verification. Native code and optimized normal/mini/nano pipelines are unchanged.

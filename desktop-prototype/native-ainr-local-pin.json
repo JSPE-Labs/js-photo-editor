@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "contract": "jspe-ainr-local-v1",
+  "hostProtocol": "jspe-ainr-local-host-v1",
+  "selection": "resource-policy-20261101-private-v1",
+  "adapterSha256": "2df4792fa4cdedd83f469e19a6d2c7566e60b90045ad4e3e57b680f3156f3ab3",
+  "adapterStatus": "Selected local runtime-policy cohort; exact NI3 RTX3090 three-mode HOST/APP/Work qualification, not universal device support",
+  "bundleSha256": "aeca9d75a8bac00ddfca47b3aaa005286a24a5c732a34f0a990c143e7d2cba81",
+  "registrySha256": "4a4fb640f27d163d5dc1fb1ae68c824d82745ce154c7172b3cbb1a8597713043",
+  "qualificationRecord": "docs/conformance/ainr-resource-policy-adoption-20261101.json",
+  "qualificationManifestSha256": "465e91577f19a7001ed6c4e4a29ec729432ee0b1d38c942d0a66422383d7baa0",
+  "supportedModes": [
+    "normal",
+    "mini",
+    "nano"
+  ]
+}

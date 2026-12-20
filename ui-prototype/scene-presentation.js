@@ -1,0 +1,66 @@
+(function(root,factory){const node=typeof module==='object'&&module.exports,api=factory(root,node?require('./scene-color.js'):root.SceneColor,node?require('./display-color.js'):root.DisplayColor);root.ScenePresentation=api;if(node)module.exports=api;})(globalThis,function(root,S,D){
+  const t = (key, params, fallback) => {
+    if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
+    const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
+    return String(base).replace(/\{([\w]+)\}/g, (m, k) => (params && Object.hasOwn(params, k) ? params[k] ?? m : m));
+  };
+  const M=typeof module==='object'&&module.exports?require('./display-mapping.js'):root.DisplayMapping;
+  const failure=message=>Object.assign(Error(message),{code:'SCENE_PRESENTATION_UNSUPPORTED'});
+  function preferences(value={},environment={}){
+    if(value.hdrMaxMultiplier!=null&&(!Number.isFinite(value.hdrMaxMultiplier)||value.hdrMaxMultiplier<1.5||value.hdrMaxMultiplier>100))throw failure(t('scene.presentation.hdr.error', null, 'HDR 최대 밝기는 SDR의 1.5~100배입니다.'));
+    const brightness=Number(value.brightness??100);
+    if(!Number.isFinite(brightness)||brightness<50||brightness>200)throw failure(t('scene.presentation.brightness.error', null, '표시 기준 밝기는50~200%입니다.'));
+    const selection=D.surface(value.colorSpace&&!Object.hasOwn(value,'displaySpace')?{...value,displaySpace:value.colorSpace}:value,root),colorSpace=value.colorSpace||selection.colorSpace;
+    if(!['srgb','display-p3'].includes(colorSpace))throw failure(t('scene.presentation.space.error', null, 'scene 표시는 sRGB/P3만 지원합니다.'));
+    const hdr=environment.hdrSignal===true||value.hdrSignal===true||value.mappingParameters?.native?.hdrSignal===true||
+      root.matchMedia?.('(dynamic-range: high)').matches;
+    const extended=value.mode==='hdr'||value.mode==='extended'||value.mode==='auto'&&hdr;
+    const previewRange=value.previewRange??(extended?'extended':'sdr');
+    if(!['sdr','extended'].includes(previewRange))throw failure(t('scene.presentation.range.error', null, '알 수 없는 미리보기 범위입니다.'));
+    return {colorSpace,mode:extended?'extended':'sdr',brightness,displaySpace:selection.displaySpace,displayProfile:selection.displayProfile,referenceSpace:selection.referenceSpace,monitorP3Media:selection.monitorP3Media,mapping:M.normalize(value.mapping),previewRange,analysisReferenceWhite:value.analysisReferenceWhite||1,hdrMaxMultiplier:value.hdrMaxMultiplier,mappingParameters:value.mappingParameters||M.parameters({...value,previewRange},environment)};
+  }
+  function matrix(value,actualSpace=value.colorSpace){return ['srgb','display-p3','auto'].includes(value.displaySpace)?S.matrix('dwg',actualSpace):D.matrix(value,S.xyz.dwg,actualSpace);}
+  function display(frame,value={}){
+    const p=preferences(value);
+    const copy=S.presentation(frame,{...p,displayMatrix:matrix(p),displayEncode:M.encode,displayMapper:rgb=>M.map(rgb,p.mappingParameters,p.colorSpace)});Object.assign(copy.presentation,{selectedDisplaySpace:p.displaySpace,referenceColorSpace:p.referenceSpace,displayColorBridge:'reference RGB → Canvas → browser/OS monitor',previewRange:p.previewRange,displayMapping:p.mappingParameters.method,displayMappingReason:p.mappingParameters.reason});
+    Object.defineProperty(copy,'retarget',{value:colorSpace=>{const next=display(frame,{...p,colorSpace});next.presentation.requestedColorSpace=copy.presentation.requestedColorSpace||p.colorSpace;return next;}});return copy;
+  }
+  function analysis(frame,value={}){
+    const copy=display(frame,{...value,displaySpace:'srgb',displayProfile:null,colorSpace:'srgb',mode:'sdr',mapping:undefined,mappingParameters:M.parameters({brightness:100,previewRange:value.previewRange??'sdr',renderTransform:value.renderTransform??value.mappingParameters?.renderTransform})});
+    const sdrWhite=value.analysisReferenceWhite||1,hdrMaxMultiplier=value.hdrMaxMultiplier??S.curves.decodeDouble(1);
+    const sceneAnalysis=value.previewRange==='extended'?{data:Float32Array.from(frame.data,v=>frame.colorContract.storage==='f16'?S.fromHalf(v):v),sdrWhite,hdrMaxMultiplier,maximum:sdrWhite*hdrMaxMultiplier}:null;
+    return {width:copy.width,height:copy.height,data:Uint8ClampedArray.from(copy.data,v=>v*255),...(sceneAnalysis?{sceneAnalysis}:{}),analysisOf:{processingModel:S.model,sourceKey:copy.presentation.sourceKey,colorSpace:'srgb',transfer:'srgb',mode:sceneAnalysis?'hdr-tools':'sdr',brightness:100,workingSpace:sceneAnalysis?'scene-linear-dwg':'srgb',displayMapping:'excluded'}};
+  }
+  function assertCopy(copy){const p=copy?.presentation;if(copy?.processingModel!=='display-copy-v1'||p?.version!==1||p.rgbScale!==1||p.alphaScale!==1||p.transfer!=='srgb-signed'||!['srgb','display-p3'].includes(p.colorSpace)||!(copy.data instanceof Float32Array))throw failure(t('scene.presentation.scale.error', null, 'scale1 display copy가 필요합니다.'));return p;}
+  function surface(canvas,value){
+    const p=preferences(value);let ctx;try{ctx=canvas.getContext('2d',{colorSpace:p.colorSpace,colorType:'float16',toneMapping:{mode:p.mode==='extended'?'extended':'standard'}});}catch{}
+    try{ctx ||= canvas.getContext('2d',{colorSpace:p.colorSpace});}catch{}
+    try{ctx ||= canvas.getContext('2d',{colorSpace:'srgb',colorType:'float16',toneMapping:{mode:p.mode==='extended'?'extended':'standard'}});}catch{}ctx ||= canvas.getContext('2d',{colorSpace:'srgb'});
+    const actual=ctx?.getContextAttributes();if(!['srgb','display-p3'].includes(actual?.colorSpace))throw failure(t('scene.presentation.canvas.error', null, '실제canvas색역을 확인하지 못했습니다.'));
+    return {ctx,actual,preferences:p};
+  }
+  function paintFrame(canvas,frame,value){
+    const target=surface(canvas,value),copy=display(frame,{...target.preferences,colorSpace:target.actual.colorSpace});
+    copy.presentation.requestedColorSpace=target.preferences.colorSpace;return paint(canvas,copy);
+  }
+  function paint(canvas,copy,retargeted=false){
+    const p=assertCopy(copy);canvas.width=copy.width;canvas.height=copy.height;
+    const {ctx,actual}=surface(canvas,p);let data=copy.data;
+    if(actual.colorSpace!==p.colorSpace){
+      if(copy.retarget&&!retargeted)return paint(canvas,copy.retarget(actual.colorSpace),true);
+      if(p.displayMapping||p.previewRange)throw Object.assign(failure(t('scene.presentation.remap.error', null, '실제 출력 색공간에서 표시 매핑을 다시 계산해야 합니다.')),{actualColorSpace:actual.colorSpace});
+      // Compatibility for pre-mapping linear display copies.
+      const convert=D.converter(p.colorSpace,actual.colorSpace);data=new Float32Array(copy.data.length);for(let i=0;i<data.length;i+=4){data.set(convert(Array.from(copy.data.subarray(i,i+3))),i);data[i+3]=copy.data[i+3];}
+    }
+    let floating=false;
+    if(actual.colorType==='float16'&&typeof root.Float16Array==='function'&&data.every(v=>Number.isFinite(v)&&Math.abs(v)<=65504))try{ctx.putImageData(new root.ImageData(root.Float16Array.from(data),copy.width,copy.height,{colorSpace:actual.colorSpace,pixelFormat:'rgba-float16'}),0,0);floating=true;}catch{}
+    if(!floating){const pixels=ctx.createImageData(copy.width,copy.height);pixels.data.set(Uint8ClampedArray.from(data,v=>v*255));ctx.putImageData(pixels,0,0);}
+    Object.assign(canvas.dataset,{processingModel:S.model,presentationModel:'display-copy-v1',rgbScale:'1',colorSpace:actual.colorSpace,requestedColorSpace:p.requestedColorSpace||p.colorSpace,selectedDisplaySpace:p.selectedDisplaySpace||p.colorSpace,referenceColorSpace:p.referenceColorSpace||p.colorSpace,displayColorBridge:p.displayColorBridge||'',displayColorFallback:actual.colorSpace!==(p.requestedColorSpace||p.colorSpace)?t('scene.presentation.fallback.message', { space: actual.colorSpace }, '요청 표면을 사용할 수 없어 {space}로 변환했습니다.'):'',outputPrecision:floating?'float16':'8bit-fallback',toneMapping:floating&&actual.toneMapping?.mode==='extended'?'extended':'standard',requestedToneMapping:p.mode,osHdrActive:'unknown',previewRange:p.previewRange||'extended',displayMapping:p.displayMapping||'system',displayMappingReason:p.displayMappingReason||'',monitorICC:'browser/OS-managed'});return canvas;
+  }
+  function thumbnail(frame){
+    S.assertFrame(frame);const ratio=Math.min(1,240/Math.max(frame.width,frame.height)),width=Math.max(1,Math.round(frame.width*ratio)),height=Math.max(1,Math.round(frame.height*ratio)),data=new Float32Array(width*height*4);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){const i=(Math.min(frame.height-1,Math.floor(y/ratio))*frame.width+Math.min(frame.width-1,Math.floor(x/ratio)))*4;for(let k=0;k<4;k++)data[(y*width+x)*4+k]=frame.colorContract.storage==='f16'?S.fromHalf(frame.data[i+k]):frame.data[i+k];}
+    return display({...frame,width,height,data,colorContract:{...frame.colorContract,storage:'f32'}},{colorSpace:'srgb',mode:'sdr'});
+  }
+  return {preferences,matrix,display,analysis,surface,paintFrame,paint,assertCopy,thumbnail};
+});

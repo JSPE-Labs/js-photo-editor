@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "modelSha256": "b31bc8e21022389b0b209a9d1e6649485ed4dacc552b7ea04612df5f7515fcf2",
+  "oracle": "PyTorch2.6 CUDA FP32 TF32-off",
+  "cases": [
+    {
+      "name": "network-32x32",
+      "inputs": {
+        "x": {
+          "file": "network-32x32-x.f32",
+          "shape": [
+            1,
+            8,
+            32,
+            32
+          ],
+          "sha256": "2dcac8d5df280dc2196eff5cf5047b3f05a3e5306a415eb76084019a6a78037f",
+          "bytes": 32768
+        }
+      },
+      "expected": {
+        "file": "network-32x32-expected.f32",
+        "shape": [
+          1,
+          4,
+          32,
+          32
+        ],
+        "sha256": "b76fb0aac21057664ad9515cf0f25e351b7792885711d9ac53b7b1558a6b9340",
+        "bytes": 16384
+      },
+      "maxAbsTolerance": 0.0005,
+      "relativeRMSETolerance": 0.0001
+    }
+  ],
+  "scope": "Small runtime numerical admission fixture; not full-photo, quality, performance or device-family certification"
+}

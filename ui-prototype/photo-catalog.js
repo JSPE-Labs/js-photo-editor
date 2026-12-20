@@ -1,0 +1,70 @@
+window.editorMode = !window.__TAURI__ && window.location?.pathname.startsWith('/editor/')
+  ? (new URLSearchParams(window.location.search).get('demo') === '1' ? 'demo' : 'work')
+  : 'local';
+if (window.editorMode === 'demo') {
+  const t = (key, params, fallback) => {
+    if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
+    const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
+    return String(base).replace(/\{([\w]+)\}/g, (m, k) => (params && Object.hasOwn(params, k) ? params[k] ?? m : m));
+  };
+  // The shell, snapshots and export preferences also use window.localStorage
+  // directly. Scope their Storage methods to this document, never its siblings.
+  let storage;
+  try { storage = window.localStorage; } catch { /* Browser storage is disabled. */ }
+  if (storage) {
+    const prefix = 'jspe-demo-v2:';
+    const keys = () => Object.keys(storage).filter(key => key.startsWith(prefix));
+    Object.defineProperty(window, 'localStorage', {configurable:true, value:{
+      getItem: key => storage.getItem(prefix + key),
+      setItem: (key,value) => storage.setItem(prefix + key,value),
+      removeItem: key => storage.removeItem(prefix + key),
+      clear: () => keys().forEach(key => storage.removeItem(key)),
+      key: index => keys()[index]?.slice(prefix.length) ?? null,
+      get length() { return keys().length; }
+    }});
+  }
+
+  // Use one canonical Pages URL for both the root aliases and /editor/ paths.
+  // Only curated sources are eligible. The manifest must stay revalidatable.
+  const name = 'jspe-demo-assets-v2';
+  try { window.caches?.delete('jspe-demo-assets-v1').catch(() => {}); } catch {}
+  function assetURL(path) {
+    const url = path.startsWith('/editor/') ? path : '/editor' + path;
+    if (!/^\/editor\/(?:raw-samples\/(?:demo|raw-default)-\d{3}\.(?:arw|jpg)|originals\/photo-\d{3}(?:\.jpg|-parts\/part-\d{2}\.bin))$/.test(url))
+      throw Error(t('catalog.demo.pathError', null, '데모 사진 경로가 올바르지 않습니다.'));
+    return url;
+  }
+  async function read(path,signal) {
+    const url = assetURL(path);
+    signal?.throwIfAborted();
+    let cache;
+    try {
+      cache = await window.caches?.open(name);
+      const hit = await cache?.match(url);
+      if (hit?.status === 200) return await hit.blob();
+    } catch { /* Private browsing or unavailable storage. */ }
+    signal?.throwIfAborted();
+    const response = await fetch(url,{signal});
+    if (response.status !== 200) throw Error(t('catalog.demo.httpError', { status: response.status }, '데모 원본을 읽지 못했습니다. HTTP {status}'));
+    const blob = await response.blob();
+    signal?.throwIfAborted();
+    if (!blob.size) throw Error(t('catalog.demo.emptyError', null, '데모 원본이 비어 있습니다.'));
+    // Store the completed body, never a cancelled or partial response.
+    try { await cache?.put(url,new Response(blob)); } catch { /* Quota is optional. */ }
+    return blob;
+  }
+  window.demoAssets = {
+    read,
+    async discard(paths) {
+      try {
+        const cache = await window.caches?.open(name);
+        await Promise.all(paths.map(path => cache?.delete(assetURL(path))));
+      } catch { /* The original read error is more useful. */ }
+    },
+    async clear() {
+      try { await window.caches?.delete(name); }
+      catch (error) { if (error.name !== 'SecurityError') throw error; }
+    }
+  };
+}
+window.PhotoSamples = window.editorMode === 'work' ? [] : window.editorDemoPhotos || [];

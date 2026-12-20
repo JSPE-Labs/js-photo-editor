@@ -1,0 +1,22 @@
+{
+  "frontendCommit": "1dc5e9b8801583b3d452ab3d5e133b9fb4a6d3d4",
+  "source": "Fixed1025A UI0.4.1/EDIT0.6.1/IMAGE0.12.6/IO0.8.0; immutable A+lease override bytes, native NRba77 retained. Common current-main renderer evolves separately; this pin does not claim currentC/D adoption.",
+  "appVersion": "0.3.3",
+  "sourceOverrides": {
+    "scene-gpu.js": {
+      "path": "desktop-prototype/frontend-overrides/desktop-ui041-adoption-20261025/scene-gpu.js",
+      "expectedSourceSha256": "9706f1c22c8bde0680a22c64ed2cb875522ef1b031753880d2e03f974fffe857"
+    },
+    "scene-preview.js": {
+      "path": "desktop-prototype/frontend-overrides/desktop-ui041-adoption-20261025/scene-preview.js",
+      "expectedSourceSha256": "fdc1f1f0f7b6e5099bfbf85abe1c4638c8036982a621168fff2e9c9d394421c9"
+    }
+  },
+  "runtimeExtraPaths": [
+    "ui-prototype/export-srgb.icc",
+    "ui-prototype/raw-gpu-cbrt.bin",
+    "ui-prototype/raw-gpu-LICENSE.md",
+    "ui-prototype/branding/favicon-final.ico"
+  ],
+  "sourceAdditions": {}
+}

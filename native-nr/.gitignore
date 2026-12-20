@@ -1,0 +1,4 @@
+/target/
+
+# Local profiling configuration; not enabled by normal CLI builds.
+/cubecl.toml

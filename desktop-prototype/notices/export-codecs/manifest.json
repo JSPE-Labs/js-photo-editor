@@ -1,0 +1,42 @@
+[
+  {
+    "package": "@jsquash/jpeg",
+    "version": "1.6.0",
+    "url": "https://registry.npmjs.org/@jsquash/jpeg/-/jpeg-1.6.0.tgz",
+    "integrity": "sha512-zwN46Awh1VM6gXlIcALwb5WzqK5H2e6+Awcs1QP8AvS8ohsK/sbE4esvmH4jhlhW7+CgiUUww66vg0aTnlSIMA==",
+    "archiveSHA256": "b546f01dce888337bf132c5113b78a91a8ad76c1fe54740b2632546dda3b41b8",
+    "files": {
+      "package.json": "7b1e0578e6c3361393a8dc3873454e6b93fdc309911bad33bd911a70092ec783",
+      "LICENSE": "8c3690b09c168f196446cf5904332023bbc15eb92b6a7cee470ac829e6a65d20",
+      "meta.js": "f1c1f3cd95d3a03de8e87b59e12aaf4f2d9a16a0b20531373d9164c26ca84fce",
+      "codec/enc/mozjpeg_enc.js": "93d3b28a4c9d3278acbbe0e23ff244ec3a6bfb13e51647b87eea311a8d747694",
+      "codec/enc/mozjpeg_enc.wasm": "24d4177f1c4963e2058b107189249651c61fdef125570e79b1dfb63c8bb49326"
+    }
+  },
+  {
+    "package": "@jsquash/webp",
+    "version": "1.5.0",
+    "url": "https://registry.npmjs.org/@jsquash/webp/-/webp-1.5.0.tgz",
+    "integrity": "sha512-KggLoj2MnRSfIqTeKe1EmbljTX2vuV7mh79k89PCL1pyqiDULcPM1L47twxXt0hkb68F70bXiL31MxsuoZtKFw==",
+    "archiveSHA256": "b543cb1fc17e99c31e992a71d70da570d1bc1871ce3a88440df067e5b2e6ee9e",
+    "files": {
+      "package.json": "bfd9f9b7ec0d51421623e92185b3b994d6430068de323dacaa1a29b8a1c9c83c",
+      "LICENSE": "8c3690b09c168f196446cf5904332023bbc15eb92b6a7cee470ac829e6a65d20",
+      "meta.js": "3d70163a00e6264fc5a8fa7c8f3b1fa21a50a00d910f4d2de3ef1bbd2fdc98ab",
+      "codec/enc/webp_enc.js": "5fd62301662e37785aec38e38807926f72933d4c8b919018a43faf1b1ca760f6",
+      "codec/enc/webp_enc.wasm": "b6085bb6702f144e9dc6016d58d230b34a84976bf0d080b7390b4b4b137d6ab7"
+    }
+  },
+  {
+    "package": "fflate",
+    "version": "0.8.2",
+    "url": "https://registry.npmjs.org/fflate/-/fflate-0.8.2.tgz",
+    "integrity": "sha512-cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A==",
+    "archiveSHA256": "61fd5061e2fc8e5e3e3129f7f2fec7bd78a313e1bf4becbf1cc1cc9998d141dc",
+    "files": {
+      "package.json": "1f39729fc15f568a3aef326e03b3a2b766ad3b6d43705a11bcb66b2979649c89",
+      "LICENSE": "805f6cb28bb8b6d3a0badd83c93bccd9671fa01a3b4b92b7042b0743325ac243",
+      "esm/browser.js": "8cc1f687e0159e977addb6b85e274dbd11e622cf151f4fcb7b85d49622ea43e7"
+    }
+  }
+]
