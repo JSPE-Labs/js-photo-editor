@@ -1,4 +1,6 @@
 (function(root){
+  const canCancelAtomically=()=>typeof SharedArrayBuffer==='function'&&typeof Atomics==='object'&&
+    typeof Atomics?.store==='function'&&typeof Atomics.load==='function';
   class ScenePreview {
     constructor(options={}){this.options=options;this.gpu=new SceneGpu(options);this.sequence=0;this.tokens=new Map();this.frames=new Map();this.views=new Map();this.retiredCanvases=new Map();this.pending=new Map();this.lanes=new Map();this.epoch=0;
       this.cpuSurfaces=new Map();this.tiledFallbacks=0;
@@ -19,7 +21,7 @@
         }
         const p=this.prefix?.inputs||this.prefix?.reuse;
         for(const a of [p?.frame?.data,p?.residual,p?.original,p?.alpha,p?.indices])add(a);
-        return (w?.workerSourceBytes||0)+(w?.workerAnalysisBytes||0)+(w?.workerDraftBytes||0)+(this.active?.transferBytes||0)+
+        return (w?.workerSourceBytes||0)+(w?.workerPrefixBytes||0)+(w?.workerAnalysisBytes||0)+(w?.workerDraftBytes||0)+(this.active?.transferBytes||0)+
           [...this.cpuSurfaces.values()].reduce((n,b)=>n+b,0)+(options.retainedHostBytes?.()||0);
       };
     }
@@ -81,6 +83,15 @@
       if(!this.gpu.fits(0,bytes)&&job.type==='cpu'&&!job.hybrid&&!job.draft&&job.selectionBand===undefined){
         job.tiled=true;bytes=this.workerBytes(job);
       }
+      // Allow one immutable f32 checkpoint per fit/draft token. Under
+      // pressure keep the original evaluator and its smaller reservation.
+      if(job.type==='cpu'&&job.slot==='fit'&&!job.hybrid&&!job.tiled&&
+        job.selectionBand===undefined&&job.settings.length>1){
+        const extra=job.frame.width*job.frame.height*16;
+        if(extra<=40*1024*1024&&this.gpu.fits(0,bytes+extra)){
+          job.allowPrefix=true;bytes+=extra;
+        }
+      }
       return this.gpu.reserveHost(bytes);
     }
     // Surface and scratch leases last through queue completion. Replacing the
@@ -139,6 +150,7 @@
       const job=this.active;
       if(!job||job.cancelRequested||job.type==='discard')return;
       job.cancelRequested=true;
+      if(job.cancelFlag&&canCancelAtomically())Atomics.store(job.cancelFlag,0,1);
       this.mark(job.version,'cpu-cancel-request',job.key);
       // A worker stuck in native code may never process cancel. Discard its
       // source tokens and resume the latest pending request on a new worker.
@@ -177,6 +189,9 @@
       this.ensureWorker();
       // One active job and one latest pending job per consumer. Analysis may
       // not cancel a detail image, nor retain an unbounded event backlog.
+      // A running card can observe cancellation before its next event-loop turn.
+      if(root.crossOriginIsolated&&canCancelAtomically()&&job.type!=='discard')
+        job.cancelFlag=new Int32Array(new SharedArrayBuffer(4));
       const {resolve,reject,transfers,unreserve,...message}=job;
       if(job.type==='cpu'){
         // Drafts share the fit scheduler, never its full-resolution token.
@@ -446,17 +461,20 @@
       }
     }
     draftTier(optics){
-      const levels=optics?[192,256,384,512]:[288,384,512,720];
+      const forced=this.options.forceCpuProcessing||this.options.forceCpu;
+      const levels=forced?[160,192,288,384]:optics?[192,256,384,512]:[288,384,512,720];
       let index=this.draftLevels?.[+optics]||0,fast=0,changes=0;
       return {
         get edge(){return levels[index];},
         sample:ms=>{
           if(changes>=2)return;
-          fast=ms<32?fast+1:0;
-          const next=ms>50?Math.max(0,index-1):fast>=4?Math.min(levels.length-1,index+1):index;
+          fast=ms<(forced?14:32)?fast+1:0;
+          const next=ms>(forced?33:50)?Math.max(0,index-1):fast>=4?Math.min(levels.length-1,index+1):index;
           if(next===index)return;
+          (this.draftLevels??={})[+optics]=next;
+          // Promotion would invalidate the warm grid mid-gesture.
+          if(forced&&next>index)return;
           changes++;fast=0;index=next;
-          (this.draftLevels??={})[+optics]=index;
         }
       };
     }

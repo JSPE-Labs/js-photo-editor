@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "js-photo-editor-desktop"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "include_dir",
  "serde_json",

@@ -1,8 +1,8 @@
 {
-  "frontendCommit": "c14c2f7b044a5a693ed79f7338e95f0483c39313",
-  "source": "v0.35.0: 2026-12-20-B",
-  "appVersion": "v0.35.0: 2026-12-20-B",
-  "packageVersion": "0.10.0",
+  "frontendCommit": "e0a12cf94110cb816eaaf51ae5e603126af59715",
+  "source": "v0.36.0: 2026-12-22-A",
+  "appVersion": "v0.36.0: 2026-12-22-A",
+  "packageVersion": "0.11.0",
   "sourceOverrides": {},
   "runtimeExtraPaths": [
     "ui-prototype/export-srgb.icc",

@@ -18,7 +18,7 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
     }catch{/* Unavailable storage or invalid preferences leave the default position intact. */}
   }
   function remember(entry, floating){
-    if(entry?.id!=='advanced'||shuttingDown)return;
+    if(entry?.id!=='advanced'||entries.get(entry.id)!==entry||byLabel.get(entry.label)!==entry)return;
     const rect=geometry.get(entry.label);
     if(!rect||rect.minimized||rect.width<240||rect.height<160)return;
     try{
@@ -31,11 +31,12 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
   }
   function updateGeometry(label,value){
     const entry=byLabel.get(label);
-    if(!value||(!entry&&label!=='main')||geometry.get(label)?.generation>=value.generation)return;
+    if(!Number.isSafeInteger(value?.generation)||(value.label&&value.label!==label)||(!entry&&label!=='main')||geometry.get(label)?.generation>=value.generation)return;
     geometry.set(label,value);
     if(entry?.id==='advanced'&&entry.native&&entry.state==='floating'&&!value.minimized){
       clearTimeout(entry.saveTimer);
-      entry.saveTimer=setTimeout(()=>remember(entry,true),150);
+      if(shuttingDown)remember(entry,!entry.docking);
+      else entry.saveTimer=setTimeout(()=>remember(entry,true),150);
     }
   }
   const original={detach:manager.detach.bind(manager),restore:manager.restore.bind(manager),place:manager.place.bind(manager),front:manager.bringToFront.bind(manager),show:manager.showToolWindow.bind(manager),query:manager.query.bind(manager),all:manager.queryAll.bind(manager),request:manager.requestFrame.bind(manager),cancel:manager.cancelFrame.bind(manager)};
@@ -139,13 +140,28 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
     signal.addEventListener('abort',aborted,{once:true});
     Promise.resolve(promise).then(value=>{signal.removeEventListener('abort',aborted);resolve(value);},error=>{signal.removeEventListener('abort',aborted);reject(error);});
   });
-  function restore(id,{nativeGone=false,unloading=false}={}) {
+  async function inspectPlacement(entry){
+    const {label}=entry;
+    try{
+      const rect=await action(label,'inspect');
+      if(entries.get(entry.id)===entry&&byLabel.get(label)===entry&&entry.state==='floating')
+        updateGeometry(label,rect);
+    }catch{/* A destroyed child can only supply its last published bounds. */}
+  }
+  async function restore(id,{nativeGone=false,unloading=false}={}) {
     const entry=entries.get(id);if(!entry||entry.state==='restoring'||entry.state==='closed')return;
     entry.nativeGone ||= nativeGone;
     if(entry.state==='closing'){if(entry.nativeGone)finalize(entry);return;}
     // Native close requests and explicit docking arrive before destruction.
     // Window teardown during application exit must keep the last floating state.
-    if(entry.state==='floating')remember(entry,unloading||nativeGone);
+    if(entry.state==='floating'&&id==='advanced'&&entry.label&&!unloading&&!nativeGone){
+      if(entry.docking)return;
+      entry.docking=true;
+      entry.inspection=inspectPlacement(entry);
+      await entry.inspection;
+      if(entries.get(id)!==entry||byLabel.get(entry.label)!==entry||entry.state!=='floating'||shuttingDown)return;
+    }
+    if(entry.state==='floating')remember(entry,!entry.docking&&(unloading||nativeGone));
     const owner=entry.node.ownerDocument,active=owner.activeElement;
     const wasFocused=owner.hasFocus()&&(owner!==mainDoc||active===owner.body||entry.node.contains(active));entry.cancelled=true;entry.state='restoring';
     let failure;
@@ -233,7 +249,7 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
     }catch(error){if(entries.get(entry.id)===entry){const cancelled=entry.cancelled;restore(entry.id);if(!cancelled)report(error);}}
   }
   function open(id,kind,node,name) {
-    const previous=entries.get(id);if(previous){if(['closing','restoring','close-failed','recovery'].includes(previous.state)){previous.reopen=true;if(previous.state==='close-failed')closeNative(previous);else if(previous.state==='recovery')restore(id);}else focus(previous);return true;}
+    const previous=entries.get(id);if(previous){if(previous.docking&&previous.state==='floating')previous.reopen=true;else if(['closing','restoring','close-failed','recovery'].includes(previous.state)){previous.reopen=true;if(previous.state==='close-failed')closeNative(previous);else if(previous.state==='recovery')restore(id);}else focus(previous);return true;}
     delete mainDoc.documentElement.dataset.desktopToolError;mainDoc.querySelector('.native-tool-error')?.remove();
     closeTransient();const bounds=node.getBoundingClientRect();
     const entry={id,kind,node,name,state:'opening',label:null,popup:null,originalStyle:node.style.cssText,opening:new mainView.AbortController()};entries.set(id,entry);
@@ -281,7 +297,27 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
     get geometryRecords(){return geometry.size;},
   };
   action('main','inspect').then(value=>updateGeometry('main',value)).catch(report);
-  mainView.addEventListener('pagehide',()=>{shuttingDown=true;themes.disconnect();rootEvents.abort();pointers.delete(mainDoc);for(const entry of entries.values()){cleanup(entry);if(entry.label)action(entry.label,'close').catch(()=>{});}for(const id of frameJobs.keys())manager.cancelFrame(id);modalObservers.get(mainDoc)?.disconnect();},{once:true});
+  mainView.addEventListener('pagehide',()=>{
+    shuttingDown=true;
+    themes.disconnect();
+    rootEvents.abort();
+    pointers.delete(mainDoc);
+    for(const entry of entries.values()){
+      const saving=entry.id==='advanced'&&entry.state==='floating'&&entry.label;
+      if(saving)remember(entry,!entry.docking);
+      cleanup(entry);
+      if(!entry.label)continue;
+      const close=()=>action(entry.label,'close').catch(()=>{});
+      if(saving)(entry.inspection||inspectPlacement(entry)).then(()=>{
+        if(entries.get(entry.id)!==entry||byLabel.get(entry.label)!==entry)return;
+        remember(entry,!entry.docking);
+        close();
+      });
+      else close();
+    }
+    for(const id of frameJobs.keys())manager.cancelFrame(id);
+    modalObservers.get(mainDoc)?.disconnect();
+  },{once:true});
   // The inline web bootstrap runs before this module. Transfer its restored
   // panel back to its slot before opening the owned OS window.
   const grading=manager.panels.get('advanced');

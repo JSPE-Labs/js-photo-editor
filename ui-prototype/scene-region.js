@@ -15,6 +15,25 @@
   async function sample(image,region,width,height,options){
     return sampleRows(image,validate(image),region,width,height,options);
   }
+  function observeRange(observed,lease,y,bounds,half){
+    // GPU leases report pre-storage extrema. A plain RGB reader may only
+    // have samples, in which case exclude the surrounding halo here too.
+    let {min,max}=lease.range??lease;
+    if(min===undefined||max===undefined){
+      min=Infinity;max=-Infinity;
+      const first=Math.floor(bounds.x),last=Math.ceil(bounds.x+bounds.width);
+      const end=Math.min(lease.end,Math.ceil(bounds.y+bounds.height));
+      for(;y<end;y++){
+        const start=((y-lease.top)*lease.width+first-lease.left)*3;
+        for(let i=start,stop=start+(last-first)*3;i<stop;i++){
+          const v=half?HALF_LUT[lease.data[i]]:lease.data[i];
+          min=Math.min(min,v);max=Math.max(max,v);
+        }
+      }
+    }
+    observed.min=Math.min(observed.min,min);
+    observed.max=Math.max(observed.max,max);
+  }
   // A row lease contains interleaved RGB, in original pixel coordinates. Read
   // monotonically so an area footprint can cross any number of leases.
   async function sampleRows(image,color,region,width,height,{contentRegion,cancelled=()=>false}={},readRows){
@@ -22,12 +41,20 @@
     check();
     const w=image.width,h=image.height,geometry=R.validateRegion(w,h,region,width,height,contentRegion);
     const sx=region.width/width,sy=region.height/height,half=color.storage==='f16';
-    let src=image.data,left=0,top=0,stride=w,end=readRows?0:h;
+    const bounds=geometry.clampedRegion;
+    const whole=bounds.x===0&&bounds.y===0&&bounds.width===w&&bounds.height===h;
+    let src=image.data,left=0,top=0,stride=w,end=readRows?0:h,observed;
     async function acquire(y){
       const lease=await readRows(y,geometry.clampedRegion);
       check();
-      ({data:src,left,top,width:stride,end}=lease);
+      ({data:src,left,top,width:stride,end}=lease??{});
+      if(![left,top,stride,end].every(Number.isSafeInteger)||top<0||top>y||end<=y||end>h||
+          left<0||left>Math.floor(bounds.x)||stride<1||left+stride>w||
+          left+stride<Math.ceil(bounds.x+bounds.width)||!(src instanceof (half?Uint16Array:Float32Array))||
+          src.length<(end-top)*stride*3)throw Error('Invalid scene row lease coverage, stride or RGB buffer');
+      if(observed)observeRange(observed,lease,y,geometry.clampedRegion,half);
     }
+    if(readRows&&whole&&!image.range)observed={min:Infinity,max:-Infinity};
     const data=new Float32Array(width*height*4);
     let deadline=performance.now()+24;
     const pause=async()=>{await new Promise(resolve=>setTimeout(resolve,0));check();deadline=performance.now()+24;};
@@ -58,6 +85,14 @@
       const compact=image.range?.min>=-64&&image.range.max<=64;
       const row=compact?new Float32Array(width*3):new Float64Array(width*3);
       const sum=new Float64Array(width*3);
+      // The last lease can change the precision for the very first row.
+      // Keep one extra RGB output and a vertical sum only for unknown ranges.
+      let compactSum,compactRGB;
+      // Partial reads without a whole-source range must stay wide.
+      if(observed){
+        compactSum=new Float64Array(width*3);
+        compactRGB=new Float32Array(width*height*3);
+      }
       // Keep the hot half row outside the async state machine. Only the
       // endpoints have fractional weights. Preserve accumulation order,
       // including the initial +0 and the one-pixel span's single weight.
@@ -82,6 +117,7 @@
       for(let y=0;y<height;y++){
         const yy=interval(region.y+y*sy,region.y+(y+1)*sy,h);
         sum.fill(0);
+        if(compactSum)compactSum.fill(0);
         for(let iy=yy.first;iy<=yy.last;iy++){
           if(iy!==cached){
             if(iy>=end)await acquire(iy);
@@ -102,15 +138,23 @@
           }
           const weight=coverage(yy,iy,h);
           for(let k=0;k<sum.length;k++)sum[k]+=row[k]*weight;
+          if(compactSum)for(let k=0;k<sum.length;k++)compactSum[k]+=Math.fround(row[k])*weight;
           if(performance.now()>=deadline)await pause();
         }
+        if(compactSum)for(let k=0,i=y*sum.length;k<sum.length;k++)compactRGB[i+k]=compactSum[k]/sy;
         for(let k=0;k<sum.length;k+=3,dst+=4){
           data[dst]=sum[k]/sy;data[dst+1]=sum[k+1]/sy;data[dst+2]=sum[k+2]/sy;data[dst+3]=1;
           if(!Number.isFinite(data[dst])||!Number.isFinite(data[dst+1])||!Number.isFinite(data[dst+2]))nonfinite(half);
         }
       }
+      if(observed&&observed.min>=-64&&observed.max<=64){
+        for(let i=0,j=0;i<compactRGB.length;i+=3,j+=4){
+          data[j]=compactRGB[i];data[j+1]=compactRGB[i+1];data[j+2]=compactRGB[i+2];
+        }
+      }
     }
     check();
+    if(observed)image.range=observed;
     return {width,height,data,colorContract:{...color,storage:'f32'},sourceStorage:color.storage,sourceKey:S.sourceKey(color),originalWidth:w,originalHeight:h,...geometry};
   }
   return {validate,sample,sampleRows};

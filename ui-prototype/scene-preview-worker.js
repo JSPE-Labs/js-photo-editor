@@ -7,7 +7,8 @@ function metrics(){
   };
   const draft=sources.get('draft');
   return {workerSourceBytes:count(sources.get('fit')?.frame)+count(sources.get('detail')?.frame)+count(sources.get('fit')?.prior?.frame),
-    workerDraftBytes:count(draft?.frame)+count(draft?.draft?.frame),
+    workerDraftBytes:count(draft?.frame)+count(draft?.draft?.frame)+count(draft?.prefix?.frame),
+    workerPrefixBytes:count(sources.get('fit')?.prefix?.frame),
     workerAnalysisBytes:count(analysisCache?.frame),analysisPixels:analysisCache?.frame.data.length/4||0};
 }
 // Pressure fallback uses the exact native-grid tile evaluator, never a
@@ -36,6 +37,23 @@ async function tiledReference(frame,settings,checkpoint,cancelled){
     throw error;
   }finally{renderer.clear();}
 }
+// Split only at an existing frame-card boundary before a pointwise tail.
+// The full evaluator already forces f32 across this entire chain.
+async function evaluate(source,job,options){
+  const {settings}=job,last=settings.at(-1);
+  if(job.allowPrefix&&SceneColor.needsFrame(settings.at(-2))&&!SceneColor.needsFrame(last)&&
+    settings.some(SceneColor.needsFloat)&&!settings.some(s=>s.lut||s.optics||s.crop)){
+    SceneWork.assertChain(settings);
+    const prefix=settings.slice(0,-1),key=JSON.stringify(prefix);
+    if(source.prefix?.key!==key){
+      const frame=await SceneWork.referenceAsync(source.frame,prefix,{...options,storage:'f32'});
+      source.prefix={key,frame};
+    }else options.trace('prefix-hit');
+    return SceneWork.referenceAsync(source.prefix.frame,[last],{...options,storage:'f32'});
+  }
+  return job.draft?SceneWork.evaluateDraft(source,settings,options):
+    SceneWork.referenceAsync(source.frame,settings,options);
+}
 const channel=new MessageChannel();let resume;
 channel.port1.onmessage=()=>{const callback=resume;resume=null;callback?.();};
 const yieldTask=()=>new Promise(resolve=>{resume=resolve;channel.port2.postMessage(null);});
@@ -51,7 +69,15 @@ self.onmessage=async({data:job})=>{
   }
   const state=active={id:job.id,cancelled:false},timings={origin:performance.timeOrigin,received:performance.now(),stages:[]};
   const trace=(stage,card)=>timings.stages.push({stage,card,at:performance.now()});let lastYield=performance.now();
-  const checkpoint=async()=>{if(performance.now()-lastYield>=8){await yieldTask();lastYield=performance.now();}if(state.cancelled)throw new DOMException('Scene CPU request superseded','AbortError');};
+  const cancelFlag=job.cancelFlag&&typeof SharedArrayBuffer==='function'&&typeof Atomics==='object'&&
+    typeof Atomics?.store==='function'&&typeof Atomics.load==='function' ? job.cancelFlag : null;
+  const checkpoint=async()=>{
+    if(cancelFlag&&Atomics.load(cancelFlag,0))state.cancelled=true;
+    if(!state.cancelled&&performance.now()-lastYield>=3){
+      await yieldTask();lastYield=performance.now();
+    }
+    if(state.cancelled)throw new DOMException('Scene CPU request superseded','AbortError');
+  };
   async function display(frame,preferences,analysis=false){
     const data=analysis?new Uint8ClampedArray(frame.data.length):new Float32Array(frame.data.length);let part,sceneData;
     for(let start=0;start<data.length;start+=8192){const end=Math.min(data.length,start+8192),slice={...frame,width:(end-start)/4,height:1,data:frame.data.subarray(start,end)};
@@ -86,13 +112,16 @@ self.onmessage=async({data:job})=>{
         return;
       }
       const options={storage:job.storage,selectionBand:job.selectionBand??-1,checkpoint,trace};
-      const evaluated=job.draft?await SceneWork.evaluateDraft(source,job.settings,options):
-        job.tiled?await tiledReference(source.frame,job.settings,checkpoint,()=>state.cancelled):
-        await SceneWork.referenceAsync(source.frame,job.settings,options);
+      const evaluated=job.tiled?await tiledReference(source.frame,job.settings,checkpoint,()=>state.cancelled):
+        await evaluate(source,job,options);
       if(job.tiled)timings.tiles=evaluated.stats;
       trace('display-start');copy=await display(evaluated,job.preferences);trace('display-end');
-      if(job.deferAnalysis){if(!job.draft&&job.slot==='fit'&&job.selectionBand===undefined){analysisCache={id:job.id,stamp:job.stamp,frame:evaluated,preferences:job.preferences};analysisToken=job.id;}}
-      else{analysis=await display(evaluated,job.preferences,true);trace('analysis-end');}
+      if(job.deferAnalysis){
+        if(!job.draft&&job.slot==='fit'&&job.selectionBand===undefined){
+          analysisCache={id:job.id,stamp:job.stamp,frame:evaluated,preferences:job.preferences};
+          analysisToken=job.id;
+        }
+      }else{analysis=await display(evaluated,job.preferences,true);trace('analysis-end');}
     }
     if(job.requests?.length){const prepared=await PreviewAnalysis.prepare(AdvancedColorEngine,analysis,job.requests,()=>state.cancelled,checkpoint);if(!prepared)throw new DOMException('Scene analysis superseded','AbortError');analysis={...prepared,analysisOf:analysis.analysisOf};}
     await checkpoint();timings.posted=performance.now();

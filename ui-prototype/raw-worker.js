@@ -9,7 +9,7 @@ const warming=self.name==='scene-open'?import('./scene-raw-gpu.js').then(async({
     return {developer,compileMs:performance.now()-start};
   }catch{developer.dispose();return null;}
 }).catch(()=>null):null;
-self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,sourceId,generation,rawBackend='auto',storage='f16',sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}})=>{
+self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,retentionPolicy,sourceId,generation,rawBackend='auto',storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}})=>{
   let raw, gpuSession;
   try {
     const start=performance.now(), wasmMemory=new WebAssembly.Memory({initial:4096,maximum:32768,shared:true});
@@ -24,7 +24,9 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,s
     const bytes=new Uint8Array(await file.arrayBuffer()), read=performance.now();
     if(mode==='scene'||legacyDevelop){
       const produce=legacyDevelop?(await import('./legacy-raw-nr-producer.mjs')).produceLegacyNR:(await scene).produceScene;
-      const result=await produce(raw,bytes,{regionSource,sourceId,generation,storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming});
+      const onMosaic=retentionPolicy==='exact-bayer-on-demand'?undefined:
+        ()=>self.postMessage({type:'warm-mosaic',sourceId,generation});
+      const result=await produce(raw,bytes,{regionSource,retentionPolicy,onMosaic,sourceId,generation,storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming});
       self.postMessage({type:'decoded',sourceId,generation,...result,metrics:{...result.metrics,fileBytes:file.size,initMs:ready-start,readMs:read-ready,wasmHeapBytes:wasmMemory.buffer.byteLength,totalWorkerMs:performance.now()-start}},[result.image.data.buffer]);return;
     }
     const settings={outputBps:16,outputColor:1,gamm:[1,1,0,0,0,0],useCameraWb:true,useAutoWb:false,noAutoBright:true,halfSize:mode==='rgb16'?false:halfSize,userQual:3,noInterpolation:false,userFlip:-1};

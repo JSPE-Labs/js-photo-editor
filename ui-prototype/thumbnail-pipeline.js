@@ -5,12 +5,21 @@
     const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
     return String(base).replace(/\{([\w]+)\}/g, (m, k) => (params && Object.hasOwn(params, k) ? params[k] ?? m : m));
   };
+  // Live edits can mutate nested fields without replacing the work object.
+  // Only exact equality of the original hash input permits skipping the hash.
+  const recipeKeys=new WeakMap();
   function recipeKey(work){
     if(!work)return '';
-    const text=JSON.stringify(work);
+    let text;
+    try{text=JSON.stringify(work);}catch{return 'unserializable';}
+    if(typeof text!=='string')return 'unserializable';
+    const cached=recipeKeys.get(work);
+    if(cached && cached.text===text)return cached.key;
     let a=2166136261,b=5381;
     for(let i=0;i<text.length;i++){const c=text.charCodeAt(i);a=Math.imul(a^c,16777619);b=Math.imul(b,33)^c;}
-    return [a>>>0,b>>>0,text.length].join('-');
+    const key=[a>>>0,b>>>0,text.length].join('-');
+    if(typeof work==='object')recipeKeys.set(work,{text,key});
+    return key;
   }
   async function grade(input,{work,photoId,file,metadata}){
     const node=typeof module==='object'&&module.exports;

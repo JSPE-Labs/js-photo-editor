@@ -307,6 +307,7 @@
   "liveView.ratio.invalidValue": "Cannot parse the saved preview ratio value; keeping existing value.",
   "liveView.raw.changed": "RAW selection changed.",
   "liveView.raw.stale": "Stale RAW preview.",
+  "liveView.scene.cameraPreview": "Camera preview · Developing RAW",
   "liveView.scene.analysis": "Displaying · Analyzing curve & scopes",
   "liveView.scene.sourceChanged": "Source superseded",
   "liveView.scene.superseded": "Scene preview superseded",

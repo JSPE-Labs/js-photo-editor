@@ -305,6 +305,7 @@
   "liveView.ratio.invalidValue": "저장된 미리보기 비율을 해석할 수 없어 덮어쓰지 않습니다.",
   "liveView.raw.changed": "RAW 선택이 변경됐습니다.",
   "liveView.raw.stale": "이전 RAW 미리보기입니다.",
+  "liveView.scene.cameraPreview": "카메라 미리보기 · RAW 현상 중",
   "liveView.scene.analysis": "화면 표시 · 커브·스코프 분석",
   "liveView.scene.sourceChanged": "Source superseded",
   "liveView.scene.superseded": "Scene preview superseded",

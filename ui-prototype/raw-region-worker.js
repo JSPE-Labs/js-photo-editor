@@ -3,6 +3,14 @@ import './raw-frame.js';
 let source = null;
 let running = null;
 let initializing = false;
+let warming;
+async function warmMosaic(){
+  // The GPU module statically imports the ordered color dependencies.
+  const {SceneRawDeveloper}=await import('./scene-raw-gpu.js');
+  const developer=new SceneRawDeveloper();
+  try{await developer.initialize();return developer;}
+  catch(error){developer.dispose();throw error;}
+}
 async function loadScene(){
   await import('./color-engine.js');
   await import('./scene-tone.js');
@@ -24,11 +32,15 @@ async function loadScene(){
 const loading=self.name==='scene-region'?loadScene():null;
 loading?.catch(()=>{}); // Report failures through the init response below.
 const matches = message => source && message.sourceId === source.sourceId && message.generation === source.generation;
-const fail = (message,error) => self.postMessage({type:'error',sourceId:message.sourceId,generation:message.generation,
+const fail = (message,error) => self.postMessage({type:'error',sourceKey:message.sourceKey,sourceId:message.sourceId,generation:message.generation,
   jobId:message.jobId,requestId:message.requestId,error:{name:error.name||'Error',code:error.code||'SAMPLE_FAILED',
     message:String(error.message||error),maxOutputPixels:error.maxOutputPixels}});
 
 self.onmessage = async ({data:message}) => {
+  if(message.type==='warm-mosaic'&&!source&&!initializing){
+    warming??=warmMosaic().catch(()=>null);
+    return;
+  }
   if(message.type==='cancel') {
     if(matches(message) && running?.jobId===message.jobId) running.cancelled=true;
     return;
@@ -40,10 +52,13 @@ self.onmessage = async ({data:message}) => {
       const image=message.image;
       const scene=image?.colorContract?.processingModel==='scene-dwg-v1';
       if(scene){await (loading||loadScene());}
-      let sample;
+      let sample,developer;
       if(scene && image.mosaic){
-        sample=(await import('./scene-raw-gpu.js')).mosaicSampler(image);
+        const {mosaicSampler,SceneRawDeveloper}=await import('./scene-raw-gpu.js');
+        developer=await warming||new SceneRawDeveloper();
+        sample=mosaicSampler(image,developer);
       }else{
+        warming?.then(dev=>dev?.dispose());
         if(scene)SceneRegion.validate(image);
         if((!scene&&(!(image?.data instanceof Uint16Array)||image.bits!==16)) || image.colors!==3 ||
           !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) || image.width<1 || image.height<1 ||
@@ -51,7 +66,7 @@ self.onmessage = async ({data:message}) => {
           throw Error('Invalid retained RGB16 source');
         sample=(scene?SceneRegion.sample:RawFrame.sampleRegion).bind(null,image);
       }
-      source={sourceId:message.sourceId,generation:message.generation,image,scene,sample};
+      source={sourceId:message.sourceId,generation:message.generation,image,scene,sample,developer};
       self.postMessage({type:'ready',sourceId:source.sourceId,generation:source.generation,retainedBytes:image.data.byteLength,...(scene?{sourceKey:SceneColor.sourceKey(image.colorContract)}:{})});
     }catch(error){fail(message,error);}finally{initializing=false;}
     return;
@@ -62,12 +77,28 @@ self.onmessage = async ({data:message}) => {
   const task={jobId:message.jobId,cancelled:false};running=task;
   try {
     const start=performance.now();
-    const frame=await source.sample(message.region,message.width,message.height,
+    const read=()=>source.sample(message.region,message.width,message.height,
       {contentRegion:message.contentRegion,cancelled:()=>task.cancelled});
+    let frame;
+    try{frame=await read();}
+    catch(error){
+      const {image,developer}=source;
+      if(error.code!=='SCENE_HALF_RANGE_OVERFLOW'||!developer||image.storage!=='f16')throw error;
+      // Discard every half row. Keep the promoted contract for subsequent reads.
+      image.storage='f32';
+      delete image.range;
+      image.colorContract={...image.colorContract,storage:'f32'};
+      source.sample=(await import('./scene-raw-gpu.js')).mosaicSampler(image,developer);
+      frame=await read();
+    }
     if(task.cancelled) {const error=new Error('Region request cancelled');error.name='AbortError';error.code='ABORTED';throw error;}
     frame.metrics={...frame.metrics,sampleMs:performance.now()-start,outputBytes:frame.data.byteLength,retainedBytes:source.image.data.byteLength,
       persistentScratchBytes:source.scene?0:RawFrame.regionScratchBytes()};
     self.postMessage({type:'sampled',sourceId:message.sourceId,generation:message.generation,
       jobId:message.jobId,requestId:message.requestId,frame},[frame.data.buffer]);
-  }catch(error){fail(message,error);}finally{running=null;}
+  }catch(error){
+    // Even a cancelled retry may already have permanently promoted the sampler.
+    if(source.developer&&source.image.storage==='f32')message.sourceKey=SceneColor.sourceKey(source.image.colorContract);
+    fail(message,error);
+  }finally{running=null;}
 };

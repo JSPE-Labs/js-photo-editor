@@ -305,6 +305,7 @@
   "liveView.ratio.invalidValue": "保存されたプレビュー比率を解釈できないため、上書きしません。",
   "liveView.raw.changed": "RAW の選択が変更されました。",
   "liveView.raw.stale": "古い RAW プレビューです。",
+  "liveView.scene.cameraPreview": "カメラプレビュー · RAW現像中",
   "liveView.scene.analysis": "画面表示 · カーブ・スコープ解析",
   "liveView.scene.sourceChanged": "ソース変更により中断",
   "liveView.scene.superseded": "新しいシーンプレビューに置換",
