@@ -2175,7 +2175,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       return {width,height,color,metadata,sourceRange:source.metrics.sourceRange,grid:fitGrid(width,height),
         geometry:{requestedRegion,region,clampedRegion,targetSize,contentRegion,boundaryMode,pixelToOriginal}};
     }
-    function openRawProvider(provider,request,signal,{parentLease,priority=2,warm=false,warmFit=false}={}){
+    function openRawProvider(provider,request,signal,{parentLease,priority=2,warm=false,warmFit=false,onPromotion=promoteRawStorage}={}){
       return window.jspeExecutionCoordinator.runExclusive({
         owner:'raw',label:'decode',priority,signal,parentLease
       },async lease=>{
@@ -2183,7 +2183,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if(warm)provider.warmScene(lease.signal);
         try{
           const source=await provider.open(request,{signal:lease.signal,
-            coordinator:window.jspeExecutionCoordinator,onPromotion:promoteRawStorage});
+            coordinator:window.jspeExecutionCoordinator,onPromotion});
           // Compilation submits no command buffers. Only its admission is
           // coordinated, so optional shader readiness cannot fence the first Fit.
           if(warmFit&&window.requestIdleCallback)window.requestIdleCallback(()=>{
@@ -2300,6 +2300,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       }),aborter=new AbortController();
       let provider=raster?null:atomic?createProvider():rawRegionProvider,lazyAttempted=false;
       openingRaw?.aborter?.abort();if(!atomic){retainedRaw?.dispose?.();retainedRaw=null;}
+      nrCompare?.invalidate();
       const generation=++rawGeneration;workProfileReloads.delete(id);let candidateSource,openedFile,adopted=false;
       const revision=window.PhotoPreviewCache?.revision;
       const warm=scene&&!raster&&scenePreview.canUseGpu()&&!rawSources.get(id)?.file&&!sourceDevelop?.rawDelta;
@@ -2359,23 +2360,27 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     window.addEventListener('pagehide',closeNRCompare);
     window.addEventListener('pageshow',event=>{if(event.persisted&&activeTool==='ai')renderTools(true);});
     function mountNRCompare(section,id,file){
-      const read=()=>{
+      const read=({render=false}={})=>{
         const source=retainedRaw,work=selectedSample&&previewWorkFor(selectedSample);
         if(!work||rawSources.get(id)?.file!==file||selectedSample?.dataset.photoKey!==id||rawExportLock||activeTool!=='ai')return null;
-        if(source?.id!==id||!source.metrics.retainedBytes||source!==presentedRaw||
+        if(source?.id!==id||!source.metrics.retainedBytes||sourceWBJob||
+           (source.file??rawRegionProvider?.current?.file)!==file||
+           ColorEngine.processing.modelOf(work)!==source.processingModel||
+           SceneSourceWB.key(work.sourceDevelop)!==SceneSourceWB.key({whiteBalance:source.sourceDevelop?.whiteBalance})||
            RawDeltaWork.effective(work)?.payload.sha256!==source.sourceDevelop?.rawDelta?.payload.sha256)
           return {restoring:true};
+        // Only this adopted generation may keep its original until presentation.
+        if(source!==presentedRaw)return {restoring:true,replacement:source.generation===rawGeneration?source:null};
+        if(!render)return {source,epoch:rawGeneration};
         const scene=isSceneWork(work),chain=scene?SceneWork.chain(work):ColorEngine.settingsChain(work.steps,work.activeId);
         const display=getDisplayPreferences();
         const preferences={...display,mode:'sdr',previewRange:'sdr',colorSpace:'srgb',displaySpace:'srgb',
           mappingParameters:{...display.mappingParameters,range:'sdr',colorSpace:'srgb'}};
         // Inspect the whole sensor independently of the output crop and rotation.
         const settings=chain.map(s=>s.crop?{...s,crop:null}:s);
-        return {source,scene,settings,preferences};
+        return {source,scene,settings,preferences,epoch:rawGeneration};
       };
-      const lookup=async recipe=>catalogStore.findAINR(await workSourceRecord(id),RawDeltaWork.cards(imageWork.get(id))[0],
-        candidate=>candidate.payload.sha256===recipe.payload.sha256);
-      nrCompare ||= new AINRCompareView(id,file,read,lookup,(canvas,copy)=>displayOutput.paint(canvas,copy));
+      nrCompare ||= new AINRCompareView(id,file,read,openRawProvider,(canvas,copy)=>displayOutput.paint(canvas,copy));
       section.querySelector('h3').after(nrCompare.element);
       nrCompare.update();
       return nrCompare;
@@ -2461,6 +2466,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
           }
           validateWork(next);RawDeltaWork.assertSource(next,basisSource);
           const input={sourceDevelop:RawDeltaWork.project(next),rawDeltaIdentity:structuredClone(basisSource.identity),rawDeltaPayload:hit?.blob||encoded.blob};
+          nrCompare?.invalidate();
           const generation=++rawGeneration;
           progress(hit?t('ai.apply.cached', null, '저장된 AINR 결과 RAW 적용'):t('ai.apply.processing', null, 'AINR 결과 RAW 적용'),null);
           source=await openRawProvider(provider,{sourceId:id,generation,file,processingModel,storage:'f16',...input},gpuLease.signal,{parentLease:gpuLease});guard();
@@ -2468,7 +2474,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         });
         if(source.id!==id||source.generation!==generation||source.processingModel!==processingModel||RawDeltaWork.key(source.sourceDevelop)!==RawDeltaWork.key(input.sourceDevelop)||SceneSourceWB.key(source.sourceDevelop)!==SceneSourceWB.key(input.sourceDevelop)||!(source.metrics?.retainedBytes>0))throw RawDeltaWork.fail('RAW_DELTA_CONSUMER',t('ai.apply.developMismatch', null, '현상 결과가 노이즈 감소 또는 화이트 밸런스 설정과 다릅니다.'));
         ColorEngine.processing.colorContract(processingModel,source.colorContract);const saved=savedWorkRecords.get(id);if(saved)WorkRecipes.verifyProcessing(saved,source.colorContract);
-        if(encoded){await V5Settings.checkDelta(encoded);guard();await catalogStore.saveRawDelta(encoded,recipe,basisSource);}
+        if(encoded){guard();await catalogStore.saveRawDelta(encoded,recipe,basisSource,V5Settings.deltaLimitBytes,aborter.signal);}
         guard();settingsHistory.changeStructure({photoId:id,work},next);rawDeltaJob=null;
         const previous=rawRegionProvider,before=retainedRaw;
         openingRaw?.aborter?.abort();openingRaw=null;rawRegionProvider=provider;retainedRaw=source;adopted=true;
@@ -6007,6 +6013,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         retireTemporary('selection');
         if(importingCamera?.file!==rawSources.get(photo.id)?.file)cancelCameraImport();
         requestedPhotoId=photo.id;
+        if(nrCompare&&nrCompare.id!==photo.id)closeNRCompare();
         const placeholder=document.createElement('img');
         cancelAnalysisGesture();cancelPendingPreview();clearTimeout(gpuAuxTimer);
         clearDetailPreview();liveProgress.invalidateView(null,null);

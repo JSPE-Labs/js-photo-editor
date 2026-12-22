@@ -26,8 +26,8 @@
   const clamp=(v,lo,hi)=>Math.min(hi,Math.max(lo,v));
   const positions=new WeakMap();
   class CompareView {
-    constructor(id,file,read,lookup,paintLegacy){
-      this.id=id;this.file=file;this.read=read;this.lookup=lookup;this.paintLegacy=paintLegacy;
+    constructor(id,file,read,openRawProvider,paintLegacy){
+      this.id=id;this.file=file;this.read=read;this.openRawProvider=openRawProvider;this.paintLegacy=paintLegacy;
       this.generation=0;this.serial=0;
       file ||= {};
       if(!positions.has(file))positions.set(file,{x:.5,y:.5,zoom:1,split:50,mode:'split'});
@@ -118,49 +118,67 @@
     }
     density(){return this.viewport.ownerDocument.defaultView.devicePixelRatio||1;}
     release(){
-      this.aux?.provider.dispose();this.aux=null;
+      const aux=this.aux;this.aux=null;
+      aux?.aborter?.abort();aux?.provider.dispose();
+    }
+    invalidate(){
+      this.generation++;this.abort?.abort();this.dirty=false;
+      cancelAnimationFrame(this.scheduled);this.scheduled=0;this.release();
+      this.paired=false;this.layout();this.viewport.hidden=true;this.empty.hidden=false;
+      delete this.element.dataset.payload;
     }
     // The editor hands off ownership only after adopting a replacement.
     retain(provider,source,replacement){
-      if(!provider||!source||source.id!==this.id||provider.current?.file!==this.file||
-        source.processingModel!==replacement.processingModel||!source.sourceDevelop||!source.metrics.retainedBytes||
-        !!source.sourceDevelop?.rawDelta===!!replacement.sourceDevelop?.rawDelta||
-        SceneSourceWB.key(source.sourceDevelop)!==SceneSourceWB.key(replacement.sourceDevelop))return false;
-      this.release();
-      this.aux={provider,source,key:this.key(source,source.sourceDevelop?.rawDelta)};
+      if(this.disposed)return false;
+      this.invalidate();
+      // A Fit wrapper alone owns no original pixels. Transfer only its opened handle.
+      const original=provider?.current?.handle;
+      if(!original||provider.current.file!==this.file||original.id!==this.id||source?.id!==this.id||
+        original.generation!==source.generation||replacement?.id!==this.id||!replacement.metrics.retainedBytes||
+        (replacement.file&&replacement.file!==this.file)||
+        original.processingModel!==replacement.processingModel||!original.sourceDevelop||!original.metrics.retainedBytes||
+        original.width!==replacement.width||original.height!==replacement.height||
+        original.sourceDevelop.rawDelta||!replacement.sourceDevelop?.rawDelta?.payload.sha256||
+        SceneSourceWB.key(original.sourceDevelop)!==SceneSourceWB.key(replacement.sourceDevelop))return false;
+      this.aux={provider,source:original,replacement,key:this.key(replacement),epoch:replacement.generation,pending:true};
       return true;
     }
-    key(source,recipe){
-      return JSON.stringify([source.processingModel,SceneSourceWB.key(source.sourceDevelop),recipe?.payload.sha256]);
+    key(source){
+      return JSON.stringify([source.id,source.generation,source.processingModel,source.width,source.height,
+        SceneSourceWB.key({whiteBalance:source.sourceDevelop?.whiteBalance}),source.sourceDevelop?.rawDelta?.payload.sha256]);
+    }
+    matches(state){
+      const source=state?.restoring?state.replacement:state?.source;
+      return !!source&&this.aux?.replacement===source&&this.aux.key===this.key(source)&&
+        (state.restoring?this.aux.pending:this.aux.epoch===state.epoch)&&
+        (!this.aux.source||this.aux.source.metrics.retainedBytes>0);
     }
     select(recipe){
       if(this.disposed||this.recipe?.payload.sha256===recipe?.payload.sha256)return;
       this.recipe=recipe;this.update();
     }
-    prepareAux(source,recipe){
-      const active=source.sourceDevelop?.rawDelta,key=this.key(source,active?null:recipe);
-      if(!active&&!recipe){this.release();return;}
-      if(this.aux?.key===key)return;
+    prepareAux(state){
+      if(this.matches(state))return;
       this.release();
-      const aux=this.aux={key,provider:new RawRegionProvider()};
+      const {source}=state,aborter=new AbortController();
+      const aux=this.aux={key:this.key(source),replacement:source,epoch:state.epoch,provider:new RawRegionProvider(),aborter};
       const open=async()=>{
-        const hit=active?null:await this.lookup(recipe);
-        if(this.aux!==aux)return;
-        if(!active&&!hit){this.release();return;}
         const {whiteBalance}=SceneSourceWB.normalize(source.sourceDevelop);
-        const input=hit?{rawDeltaIdentity:hit.recipe.basis.source,rawDeltaPayload:hit.blob,
-          sourceDevelop:{whiteBalance,rawDelta:hit.recipe}}:{sourceDevelop:{whiteBalance}};
-        const other=await aux.provider.open({sourceId:this.id,generation:++this.serial,file:this.file,
-          processingModel:source.processingModel,storage:'f16',...input});
+        // Finish the decode lease before either background Bayer read requests its own.
+        const other=await this.openRawProvider(aux.provider,{sourceId:this.id,generation:++this.serial,file:this.file,
+          processingModel:source.processingModel,storage:'f16',sourceDevelop:{whiteBalance}},
+          aborter.signal,{priority:4,onPromotion:null});
         if(this.aux!==aux)return;
+        if(!this.element.isConnected||!this.matches(this.read())){this.invalidate();return;}
         if(other.width!==source.width||other.height!==source.height)throw Error(t('ainr.compare.regionError', null, 'RAW 비교 영역이 다릅니다.'));
         aux.source=other;this.update();
       };
-      open().catch(error=>{if(this.aux===aux){this.release();this.error(error);}});
+      open().catch(error=>{if(this.aux===aux)this.error(error);});
     }
     error(error){
+      this.invalidate();
       if(error.name==='AbortError')return;
-      this.paired=false;this.layout();delete this.element.dataset.payload;this.element.dataset.state='error';this.element.dataset.error=error.message;this.viewport.hidden=true;this.empty.hidden=false;
+      this.element.dataset.state='error';this.element.dataset.error=error.message;
       this.empty.firstElementChild.firstChild.nodeValue=t('ainr.compare.failed', null, '비교 실패');this.empty.lastElementChild.hidden=false;
       this.empty.lastElementChild.firstChild.nodeValue=error.message;
     }
@@ -176,13 +194,15 @@
       // Cached recipes are not evidence of an applied RAW edit.
       const state=this.read(),active=state?.source?.sourceDevelop?.rawDelta;
       const restoring=state?.restoring;
-      if(!active||active.payload.sha256!==this.element.dataset.payload){
+      if(!this.matches(state))this.release();
+      else if(active)this.aux.pending=false;
+      if(!active||!this.aux||active.payload.sha256!==this.element.dataset.payload){
         this.paired=false;this.layout();this.viewport.hidden=true;this.empty.hidden=false;
         this.element.dataset.state=active||restoring?'loading':'empty';
         this.loadingLabel(restoring,active);
         this.empty.lastElementChild.hidden=!!active||!!restoring;this.empty.lastElementChild.firstChild.nodeValue=this.emptyHint;
         delete this.element.dataset.payload;
-        if(!active){this.release();this.dirty=false;return;}
+        if(!active){cancelAnimationFrame(this.scheduled);this.scheduled=0;this.dirty=false;return;}
       }
       this.dirty=true;
       if(!this.scheduled&&!this.running)this.scheduled=requestAnimationFrame(()=>this.draw());
@@ -193,13 +213,13 @@
       try{
         const box=this.element.getBoundingClientRect();
         if(!box.width||!box.height||!current()){this.release();return;}
-        const state=this.read();if(!state)return;
+        const state=this.read({render:true});if(!state?.source?.sourceDevelop?.rawDelta){this.update();return;}
         const {source,settings,scene,preferences}=state;
         this.source=source;
-        const active=source.sourceDevelop?.rawDelta,recipe=active;if(!active)return;
-        this.prepareAux(source,recipe);
-        const before=active?this.aux?.source:source,after=active?source:this.aux?.source;
-        if(!before||!after)return;
+        const recipe=source.sourceDevelop.rawDelta;
+        this.prepareAux(state);
+        const before=this.aux.source,after=source;
+        if(!before)return;
         this.viewport.hidden=false;this.viewport.style.visibility=this.paired?'':'hidden';this.empty.hidden=true;
         const p=this.position,scale=this.density()/p.zoom;
         const width=Math.min(source.width,Math.ceil(this.viewport.clientWidth*scale));
@@ -210,11 +230,13 @@
         const halo=settings.reduce((sum,s)=>sum+SceneColor.halo(s),0);
         const region={x:x-halo,y:y-halo,width:width+halo*2,height:height+halo*2};
         const {signal}=this.abort=new AbortController();
-        const frames=await Promise.all([before,after].filter(Boolean).map(handle=>
+        const frames=await Promise.all([before,after].map(handle=>
           handle.readRegion(region,region.width,region.height,{contentRegion,signal,background:true})));
         if(!current())return;
+        if(!this.matches(this.read())){this.invalidate();return;}
         const copies=await this.process({frames,settings,scene,preferences});
         if(!copies||!current())return;
+        if(!this.matches(this.read())){this.invalidate();return;}
         copies.forEach((copy,index)=>{
           const canvas=this.canvases[index];
           // The last magnified pixel can be clipped at an odd viewport edge.
@@ -222,12 +244,12 @@
           canvas.style.width=width/scale+'px';canvas.style.height=height/scale+'px';
           if(scene)ScenePresentation.paint(canvas,copy);else this.paintLegacy(canvas,copy);
         });
-        this.viewport.style.visibility='';this.paired=!!after;this.layout();
-        this.strength=after?recipe.strength:null;
+        this.viewport.style.visibility='';this.paired=true;this.layout();
+        this.strength=recipe.strength;
         this.refreshStrength();
         delete this.element.dataset.error;
         Object.assign(this.element.dataset,{region:JSON.stringify(contentRegion),zoom:String(p.zoom),
-          state:after?'paired':'before',payload:after?recipe.payload.sha256:'',generation:String(version)});
+          state:'paired',payload:recipe.payload.sha256,generation:String(version)});
       }catch(error){if(current())this.error(error);}
       finally{this.running=false;if(this.dirty)this.update();}
     }

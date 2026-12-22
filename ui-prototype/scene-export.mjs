@@ -47,25 +47,32 @@ export function sceneConverter(color={mode:'sdr',gamut:'srgb'},bits,{scenePolicy
 // display preferences never enter this original-resolution path.
 export async function renderScenePixels(source,settings,{bits,color,format,file=source.file,scenePolicy='clip',mappingVersion,progress=()=>{},cancelled=()=>false}){
   SceneWork.assertChain(settings);
+  const generation=source.generation;
   await SceneOptics.resolve(settings,file,source.metadata,{hosted:!source.file});
-  const {width,height}=geometry.dimensions(source.width,source.height,settings).at(-1);
   if(source.colorContract?.processingModel!==SceneColor.model||source.colorContract.storage!=='f32')throw Error(t('scene.export.sourcePrecision.error', null, 'Scene export requires a newly developed f32 source'));
-  const linear=color?.mode==='linear';
-  if(!(linear?[16,32]:[8,16]).includes(bits)||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||width*height>limits.maxPixels||width>limits.maxAxis||height>limits.maxAxis)throw Error(t('scene.export.limits.error', null, '출력 제한은 PNG8/16 또는 선형 EXR/DNG16/32, 40MP, 한 변 16384px입니다.'));
-  const convert=sceneConverter(color,bits,{scenePolicy,mappingVersion,format}),pixels=linear?new Float32Array(width*height*4):bits===16?new Uint16Array(width*height*4):new Uint8Array(width*height*4);
   const complex=settings.some(SceneColor.needsFrame),renderer=complex?new tiles.TileRenderer(SceneWork.tileEngine(source),geometry,{budget:24*1024*1024}):null;
-  let processed=0,opaque=true;try{
-  for(let y=0;y<height;y+=256)for(let x=0;x<width;x+=256){
-    const columns=Math.min(256,width-x),rows=Math.min(256,height-y);
-    if(cancelled())throw new DOMException(t('scene.export.abort.error', null, '내보내기를 취소했습니다.'),'AbortError');
-    let frame=renderer?await renderer.render(source,settings,{region:{x,y,width:columns,height:rows},width:columns,height:rows},cancelled):await source.readRegion({x,y,width:columns,height:rows},columns,rows);
-    if(renderer)frame={...frame,colorContract:{...source.colorContract,storage:'f32'}};
-    SceneColor.assertFrame(frame);
-    if(frame.colorContract.storage!=='f32'||frame.width!==columns||frame.height!==rows)throw Error(t('scene.export.regionLayout.error', null, 'Scene export region layout/precision changed'));
-    if(!renderer)for(const setting of settings)frame=SceneColor.evaluate(frame,setting,{storage:'f32'});
-    for(let row=0;row<rows;row++)for(let column=0;column<columns;column++){const at=(row*columns+column)*4;if(frame.data[at+3]!==1)opaque=false;convert(frame.data,at,pixels,((y+row)*width+x+column)*4);}
-    processed+=columns*rows;progress(processed/(width*height));
-  }
-  return {pixels,width,height,bits,opaque};
-  }finally{renderer?.clear();}
+  try{
+    const plan=renderer?.compilePlan(source,settings);
+    const {width,height}=plan??geometry.dimensions(source.width,source.height,settings).at(-1);
+    const linear=color?.mode==='linear';
+    if(!(linear?[16,32]:[8,16]).includes(bits)||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||width*height>limits.maxPixels||width>limits.maxAxis||height>limits.maxAxis)throw Error(t('scene.export.limits.error', null, '출력 제한은 PNG8/16 또는 선형 EXR/DNG16/32, 40MP, 한 변 16384px입니다.'));
+    const convert=sceneConverter(color,bits,{scenePolicy,mappingVersion,format}),pixels=linear?new Float32Array(width*height*4):bits===16?new Uint16Array(width*height*4):new Uint8Array(width*height*4);
+    let processed=0,opaque=true;
+    for(let y=0;y<height;y+=256)for(let x=0;x<width;x+=256){
+      const columns=Math.min(256,width-x),rows=Math.min(256,height-y);
+      if(cancelled())throw new DOMException(t('scene.export.abort.error', null, '내보내기를 취소했습니다.'),'AbortError');
+      let frame=renderer?await renderer.renderPrepared(plan,{region:{x,y,width:columns,height:rows},width:columns,height:rows},cancelled):await source.readRegion({x,y,width:columns,height:rows},columns,rows);
+      if(renderer)frame={...frame,colorContract:{...source.colorContract,storage:'f32'}};
+      else{
+        if(cancelled())throw new DOMException(t('scene.export.abort.error', null, '내보내기를 취소했습니다.'),'AbortError');
+        if(source.generation!==generation)throw Object.assign(Error('Export source changed'),{code:'STALE_SOURCE'});
+      }
+      SceneColor.assertFrame(frame);
+      if(frame.colorContract.storage!=='f32'||frame.width!==columns||frame.height!==rows)throw Error(t('scene.export.regionLayout.error', null, 'Scene export region layout/precision changed'));
+      if(!renderer)for(const setting of settings)frame=SceneColor.evaluate(frame,setting,{storage:'f32'});
+      for(let row=0;row<rows;row++)for(let column=0;column<columns;column++){const at=(row*columns+column)*4;if(frame.data[at+3]!==1)opaque=false;convert(frame.data,at,pixels,((y+row)*width+x+column)*4);}
+      processed+=columns*rows;progress(processed/(width*height));
+    }
+    return {pixels,width,height,bits,opaque};
+  }finally{renderer?.dispose();}
 }

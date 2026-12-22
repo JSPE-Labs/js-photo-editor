@@ -1585,9 +1585,13 @@ const V5Settings=(()=>{
       tx.onabort=()=>reject(tx.error);
     });
   }
+  function deltaLimitBytes(){
+    return Math.floor(Math.max(0,Math.min(1,v5Prefs.rawNrDeltaLimitGiB))*2**30);
+  }
+  // Advisory only. Saves enforce the limit inside the documents write transaction.
   async function checkDelta(encoded){
     const {bytes}=await deltaUsage(false,encoded.reference.id);
-    if(bytes+encoded.blob.size>v5Prefs.rawNrDeltaLimitGiB*2**30)throw Error(t('settings.delta.error', null, 'RAW 차분 저장 설정 한도를 초과했습니다.'));
+    if(bytes+encoded.blob.size>deltaLimitBytes())throw Error(t('settings.delta.error', null, 'RAW 차분 저장 설정 한도를 초과했습니다.'));
   }
   function build(dialog){
     const page=id=>dialog.querySelector('#settings-page-'+id),controls=new Map();
@@ -1661,7 +1665,7 @@ const V5Settings=(()=>{
     ]).append(note(()=>t('settings.resources.note', null, '자원 예산은 해당 설정을 지원하는 실행기에 적용됩니다.')));
     const nr=add('performance',()=>t('settings.ainr.heading', null, 'AINR · RAW 노이즈 감소'),()=>[
       ['ainrProvider',[t('settings.ainrProvider.label', null, '실행기'), t('settings.ainrProvider.aria', null, '실행기')],{auto:t('settings.ainrProvider.auto', null, '자동'),web:t('settings.ainrProvider.web', null, 'Web'),native:t('settings.ainrProvider.native', null, 'Native')}],['ainrStrength',[t('settings.ainrStrength.label', null, '기본 강도 (%)'), t('settings.ainrStrength.aria', null, '기본 강도 (%)')],null,0,200],
-      ['ainrCpuFallback',[t('settings.ainrCpuFallback.label', null, 'GPU 실패 시 CPU 전환 허용'), t('settings.ainrCpuFallback.aria', null, 'GPU 실패 시 CPU 전환 허용')]],['rawNrDeltaLimitGiB',[t('settings.rawNrDeltaLimitGiB.label', null, '차분 저장 상한 (GiB)'), t('settings.rawNrDeltaLimitGiB.aria', null, '차분 저장 상한 (GiB)')],null,0,1024,.125]
+      ['ainrCpuFallback',[t('settings.ainrCpuFallback.label', null, 'GPU 실패 시 CPU 전환 허용'), t('settings.ainrCpuFallback.aria', null, 'GPU 실패 시 CPU 전환 허용')]],['rawNrDeltaLimitGiB',[t('settings.rawNrDeltaLimitGiB.label', null, '차분 저장 상한 (GiB)'), t('settings.rawNrDeltaLimitGiB.aria', null, '차분 저장 상한 (GiB)')],null,0,1,.125]
     ]);
     const cache=add('performance',()=>t('settings.cache.heading', null, '영구 디스크 캐시'),()=>[['diskCachePath',[t('settings.diskCachePath.label', null, '캐시 폴더'), t('settings.diskCachePath.aria', null, '캐시 폴더')]],['diskCacheMaxGB',[t('settings.diskCacheMaxGB.label', null, '최대 용량 (GB)'), t('settings.diskCacheMaxGB.aria', null, '최대 용량 (GB)')],null,.4,100,.1]]);
     const storage=node('p','settings-note'),delta=node('p','settings-note'),models=node('p','settings-note');
@@ -1691,7 +1695,7 @@ const V5Settings=(()=>{
       }catch(e){storage.textContent=e.message;}
       try{
         const {bytes,count}=await deltaUsage();
-        delta.textContent=t('settings.delta.summary', { size: (bytes/2**20).toFixed(1), count }, '{size} MiB · 재사용 색인 {count}건 · 저장소 한도 512 MiB. 작업과 이력의 차분 원본은 유지됩니다.');
+        delta.textContent=t('settings.delta.summary', { size: (bytes/2**20).toFixed(1), count }, '{size} MiB · 재사용 색인 {count}건 · 저장소 한도 512 MiB. 작업과 이력의 차분 원본은 유지됩니다.').replace(/512 MiB/, (deltaLimitBytes()/2**20)+' MiB');
       }catch(e){delta.textContent=e.message;}
     }
     add('library',()=>t('settings.import.heading', null, '가져오기 · 원본'),()=>[
@@ -1717,6 +1721,7 @@ const V5Settings=(()=>{
     function fill(p){
       for(const [key,el] of controls){
         const value=p.v5?.[key]??v5Prefs[key];
+        if(key==='rawNrDeltaLimitGiB'){el.value=Math.min(1,value);continue;}
         if(el.type==='checkbox')el.checked=value;else el.value=key==='shiftSensitivity'?String(value).slice(1):value;
       }
       keys.fill(p.shortcuts);theme(p.v5||v5Prefs);
@@ -1728,5 +1733,5 @@ const V5Settings=(()=>{
     dialog.addEventListener('close',()=>theme(v5Prefs));
     return {refreshI18n,read,fill,stats,validate:keys.validate};
   }
-  return {get pages(){return pages();},theme,build,activate,gradeDefaults,defaults,checkDelta,executionBudget};
+  return {get pages(){return pages();},theme,build,activate,gradeDefaults,defaults,checkDelta,get deltaLimitBytes(){return deltaLimitBytes();},executionBudget};
 })();

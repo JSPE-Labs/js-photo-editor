@@ -1,4 +1,4 @@
-import {zlibSync,zipSync} from './vendor/export-codecs/fflate/esm/browser.js';
+import {Zlib,zlibSync,zipSync} from './vendor/export-codecs/fflate/esm/browser.js';
 import {concat,utf8,tag,tiffDocument,pngChunk} from './export-binary.mjs';
 import {jpegMetadata,webpMetadata} from './export-metadata.mjs';
 import './export-color.js';
@@ -12,16 +12,91 @@ const t = (key, params, fallback) => {
 export const limits={maxPixels:40000000,maxAxis:16384,maxBytes:512*1024*1024};
 export function quantize(data,bits){const out=bits===16?new Uint16Array(data.length):new Uint8Array(data.length),factor=bits===16?257:1;for(let i=0;i<data.length;i++)out[i]=Math.round(Math.max(0,Math.min(255,Number.isFinite(data[i])?data[i]:0))*factor);return out;}
 const level=effort=>Math.round(effort*.9);
+const littleEndian=new Uint8Array(Uint16Array.of(1).buffer)[0]===1;
+function pngData(chunks,pixels,width,height,bits,effort){
+  const bpp=bits===16?8:4,stride=width*bpp;
+  // Borrow the current scanline from the typed input. Only the previous
+  // scanline needs writable storage, leaving at least 384 KiB for filtering.
+  const prev=new Uint8Array(stride);
+  const compression=level(effort),windowBytes=32*1024;
+  // Crossing a 32 KiB fflate window by one byte keeps the short tail
+  // buffered instead of emitting extra blocks when space permits.
+  // At level 0 avoid a final 65535-byte stored block: this fflate version
+  // appends another final block in that case, invalidating the checksum.
+  const room=512*1024-stride;
+  const batch=compression===0||(stride+1)*height<=windowBytes
+    ?windowBytes:Math.min(room,Math.floor(room/windowBytes)*windowBytes+1);
+  const slab=new Uint8Array(batch);
+  // Highly compressible slabs can produce just a few hundred bytes each.
+  // Group small output fragments to amortize the 12-byte chunk framing.
+  const pending=[];
+  let pendingBytes=0,first=true;
+  const stream=new Zlib({level:compression,mem:6},(data,final)=>{
+    if(data.length){pending.push(data);pendingBytes+=data.length;}
+    if(pendingBytes&&(first||final||pendingBytes>=8192)){
+      chunks.push(pngChunk('IDAT',pending.length===1?pending[0]:concat(pending)));
+      pending.length=0;pendingBytes=0;first=false;
+    }
+  });
+  let used=0;
+  for(let y=0;y<height;y++){
+    const row=new Uint8Array(pixels.buffer,pixels.byteOffset+y*stride,stride);
+    let filter=effort>0?(y?2:1):0;
+    if(effort>=5){
+      let sub=0,up=0;
+      for(let x=0;x<stride;x++){
+        // Absolute signed-byte residual equals min(d mod 256, -d mod 256).
+        sub+=Math.abs((row[x]-(x>=bpp?row[x-bpp]:0))<<24>>24);
+        up+=Math.abs((row[x]-prev[x])<<24>>24);
+      }
+      filter=sub<up?1:2;
+    }
+    // The previous row can be overwritten once the predictor is chosen.
+    if(filter===1){
+      for(let x=0;x<bpp;x++)prev[x]=row[x];
+      for(let x=bpp;x<stride;x++)prev[x]=row[x]-row[x-bpp];
+    }else if(filter===2){
+      for(let x=0;x<stride;x++)prev[x]=row[x]-prev[x];
+    }else prev.set(row);
+    // Sub/Up operate bytewise, so swapping each pair after filtering
+    // preserves both predictor scores and the PNG16 big-endian residuals.
+    if(bits===16&&littleEndian){
+      for(let x=0;x<stride;x+=2){
+        const low=prev[x];prev[x]=prev[x+1];prev[x+1]=low;
+      }
+    }
+    const filtered=prev;
+    if(used===batch){stream.push(slab,false);used=0;}
+    slab[used++]=filter;
+    let offset=0;
+    while(used+stride-offset>batch){
+      const take=batch-used;
+      slab.set(filtered.subarray(offset,offset+take),used);
+      stream.push(slab,false);
+      offset+=take;used=0;
+    }
+    slab.set(offset?filtered.subarray(offset):filtered,used);
+    used+=stride-offset;
+    if(effort>0)prev.set(row);
+  }
+  stream.push(slab.subarray(0,used),true);
+}
 export function png(pixels,width,height,bits,effort,metadata,icc){
-  const stride=width*4*(bits/8),rows=new Uint8Array((stride+1)*height),raw=new Uint8Array(stride*height);
-  if(bits===8)raw.set(pixels);else{const v=new DataView(raw.buffer);pixels.forEach((n,i)=>v.setUint16(i*2,n));}
-  const bpp=4*bits/8;for(let y=0;y<height;y++){const at=y*stride,target=y*(stride+1);let filter=0;if(effort>0)filter=y?2:1;if(effort>=5){let sub=0,up=0;for(let x=0;x<stride;x++){const a=(raw[at+x]-(x>=bpp?raw[at+x-bpp]:0))&255,b=(raw[at+x]-(y?raw[at+x-stride]:0))&255;sub+=Math.min(a,256-a);up+=Math.min(b,256-b);}filter=sub<up?1:2;}rows[target]=filter;for(let x=0;x<stride;x++)rows[target+1+x]=(raw[at+x]-(filter===1?(x>=bpp?raw[at+x-bpp]:0):filter===2?(y?raw[at+x-stride]:0):0))&255;}
+  if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||
+     width>limits.maxAxis||height>limits.maxAxis||width*height>limits.maxPixels)
+    throw new RangeError('PNG dimensions must be positive integers within export limits');
+  if(bits!==8&&bits!==16)throw new RangeError('PNG requires 8 or 16 bits per channel');
+  if(bits===16?!(pixels instanceof Uint16Array):!(pixels instanceof Uint8Array||pixels instanceof Uint8ClampedArray))
+    throw new TypeError('PNG pixel array type must match the bit depth');
+  if(pixels.length!==width*height*4)throw new RangeError('PNG pixel view must contain exactly width * height * 4 RGBA samples');
   const header=new Uint8Array(13),v=new DataView(header.buffer);v.setUint32(0,width);v.setUint32(4,height);header[8]=bits;header[9]=6;
   const chunks=[Uint8Array.of(137,80,78,71,13,10,26,10),pngChunk('IHDR',header)];
   if(metadata.cicp)chunks.push(pngChunk('cICP',Uint8Array.from(metadata.cicp)));
   if(icc)chunks.push(pngChunk('iCCP',concat([utf8((metadata.profileName||'sRGB')+'\0'),Uint8Array.of(0),zlibSync(icc,{level:6})])));
   if(metadata.exifBytes)chunks.push(pngChunk('eXIf',metadata.exifBytes));if(metadata.xmp)chunks.push(pngChunk('iTXt',concat([utf8('XML:com.adobe.xmp\0'),new Uint8Array(4),metadata.xmp])));
-  if(metadata.iptc)metadata.warnings.push(t('export.codecs.pngWarning', null, 'PNG 출력에서는 IPTC 원문을 제외했습니다.'));chunks.push(pngChunk('IDAT',zlibSync(rows,{level:level(effort)})),pngChunk('IEND',new Uint8Array()));return concat(chunks);
+  if(metadata.iptc)metadata.warnings.push(t('export.codecs.pngWarning', null, 'PNG 출력에서는 IPTC 원문을 제외했습니다.'));
+  pngData(chunks,pixels,width,height,bits,effort);
+  chunks.push(pngChunk('IEND',new Uint8Array()));return concat(chunks);
 }
 // TIFF permits frequent clear codes. Keeping 9bit dictionaries avoids ambiguous
 // TIFF/GIF early-change variants and bounds the encoder's dictionary memory.

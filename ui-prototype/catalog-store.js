@@ -98,11 +98,74 @@
         read.onerror=()=>reject(read.error);
       });
     }
-    async putRawDelta(ref,blob,recipe){const db=await this.open();return new Promise((resolve,reject)=>{const tx=db.transaction('documents','readwrite'),store=tx.objectStore('documents'),request=store.get('raw-delta:'+ref.id);let error;
-      if(recipe)store.put({version:1,recipe,savedAt:Date.now()},ainrKey(recipe));
-      request.onsuccess=()=>{if(request.result){if(request.result.reference.sha256!==ref.sha256||request.result.blob.size!==ref.byteLength){error=Error(t('catalog.store.collision', null, 'Immutable RAW delta collision'));tx.abort();}return;}let bytes=blob.size;const scan=store.openCursor(IDBKeyRange.bound('raw-delta:','raw-delta:\uffff'));scan.onsuccess=()=>{const cursor=scan.result;if(cursor){bytes+=cursor.value.blob.size;if(bytes>512*1024*1024){error=Object.assign(Error(t('catalog.store.budgetError', null, 'RAW delta 저장 한도512MiB를 넘습니다. 이전 undo payload는 자동 삭제하지 않습니다.')),{code:'RAW_DELTA_BUDGET'});tx.abort();return;}cursor.continue();}else store.add({reference:structuredClone(ref),blob},'raw-delta:'+ref.id);};};
-      tx.oncomplete=()=>resolve();tx.onabort=()=>reject(error||tx.error||Error(t('catalog.store.deltaCancelled', null, 'RAW delta 저장을 취소했습니다.')));tx.onerror=()=>{error ||= tx.error;};
-    });}
+    async putRawDelta(ref,blob,recipe,limitBytes=2**30,signal){
+      signal?.throwIfAborted();
+      const limit=Math.min(limitBytes,2**30),db=await this.open();
+      const write=async verified=>{
+        signal?.throwIfAborted();
+        let cancel;
+        return new Promise((resolve,reject)=>{
+          const tx=db.transaction('documents','readwrite'),store=tx.objectStore('documents');
+          let error,duplicate;
+          cancel=()=>{
+            error ||= signal.reason;
+            try{tx.abort();}catch{/* Already committing. Completion decides the outcome. */}
+          };
+          signal?.addEventListener('abort',cancel,{once:true});
+          tx.oncomplete=()=>resolve(duplicate);
+          tx.onabort=()=>reject(error||tx.error||Error(t('catalog.store.deltaCancelled', null, 'RAW delta 저장을 취소했습니다.')));
+          tx.onerror=event=>{error ||= event.target.error;};
+          // Keep every request in the active transaction, including the optional lookup.
+          const guarded=fn=>()=>{try{signal?.throwIfAborted();fn();}catch(e){error=e;tx.abort();}};
+          const checkBudget=bytes=>{
+            if(!(bytes<=limit))throw Object.assign(Error(t('catalog.store.budgetError', null, 'RAW delta 저장 한도512MiB를 넘습니다. 이전 undo payload는 자동 삭제하지 않습니다.').replace(/512\s*MiB/, (limit/2**20)+' MiB')),{code:'RAW_DELTA_BUDGET'});
+          };
+          const validate=(key,row)=>{
+            const stored=root.RawDeltaWork.assertReference(row?.reference);
+            if(key!=='raw-delta:'+stored.id||!(row.blob instanceof Blob)||row.blob.size!==stored.byteLength)
+              throw Error(t('catalog.store.collision', null, 'Immutable RAW delta collision'));
+            return stored;
+          };
+          const index=()=>{if(recipe)store.put({version:1,recipe,savedAt:Date.now()},ainrKey(recipe));};
+          guarded(()=>{
+            const key='raw-delta:'+ref.id;
+            checkBudget(blob.size);
+            validate(key,{reference:ref,blob});
+            const request=store.get(key);
+            request.onsuccess=guarded(()=>{
+              if(request.result!==undefined){
+                const stored=validate(key,request.result);
+                if(stored.sha256!==ref.sha256||stored.byteLength!==ref.byteLength)
+                  throw Error(t('catalog.store.collision', null, 'Immutable RAW delta collision'));
+                if(!verified){duplicate=request.result.blob;return;}
+                return index();
+              }
+              let bytes=blob.size;
+              const scan=store.openCursor(IDBKeyRange.bound('raw-delta:','raw-delta:\uffff'));
+              scan.onsuccess=guarded(()=>{
+                const cursor=scan.result;
+                if(!cursor){
+                  store.add({reference:ref,blob},key);
+                  return index();
+                }
+                validate(cursor.key,cursor.value);
+                bytes+=cursor.value.blob.size;
+                checkBudget(bytes);
+                cursor.continue();
+              });
+            });
+          })();
+        }).finally(()=>signal?.removeEventListener('abort',cancel));
+      };
+      const duplicate=await write(false);
+      if(duplicate){
+        // Blob reads and hashing outlive an IDB transaction. Recheck the immutable
+        // key in a fresh write transaction before publishing its recipe.
+        await root.RawDeltaWork.verify(ref,duplicate);
+        signal?.throwIfAborted();
+        if(recipe)await write(true);
+      }
+    }
     close(){this.db?.close();}
   }
   class CatalogStore {
@@ -280,8 +343,9 @@
       if(!this.savedDocument||this.readOnly||!['weekly','exit'].includes(cadence))return;
       return this.adapter.backup(this.savedDocument,cadence,count,exiting);
     }
-    async putRawDelta(data){return this.saveRawDelta(await root.RawDeltaWork.encode(data));}
-    async saveRawDelta(encoded,recipe,source){
+    async putRawDelta(data,limitBytes,signal){return this.saveRawDelta(await root.RawDeltaWork.encode(data,{signal}),null,null,limitBytes,signal);}
+    async saveRawDelta(encoded,recipe,source,limitBytes,signal){
+      signal?.throwIfAborted();
       if(this.readOnly||this.pending)throw this.error||Error(t('catalog.store.pendingError', null, '먼저 카탈로그 저장 오류를 해결하세요.'));
       if(recipe){
         recipe=structuredClone(recipe);
@@ -290,7 +354,9 @@
       }
       await root.RawDeltaWork.verify(encoded.reference,encoded.blob);
       if(!this.adapter.putRawDelta)throw Object.assign(Error(t('catalog.store.writeUnsupported', null, '현재 저장 adapter가 RAW delta payload를 지원하지 않습니다.')),{code:'RAW_DELTA_STORAGE_UNSUPPORTED'});
-      await this.adapter.putRawDelta(encoded.reference,encoded.blob,recipe);
+      signal?.throwIfAborted();
+      await this.adapter.putRawDelta(encoded.reference,encoded.blob,recipe,limitBytes,signal);
+      // Past commit, finish invalidation and readback even if the caller cancels.
       if(recipe)this.invalidateAINR(recipe.basis.source);
       await this.rawDelta(encoded.reference);
       return encoded.reference;

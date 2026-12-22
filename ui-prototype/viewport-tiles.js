@@ -9,12 +9,36 @@
     const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
     return String(base).replace(/\{([\w]+)\}/g, (m, k) => (params && Object.hasOwn(params, k) ? params[k] ?? m : m));
   };
+  function freezeRecipe(value) {
+    // Typed LUT storage belongs to the private clone. Nonempty views cannot
+    // be frozen. Never walk the evaluator contexts (e.g. optics scratch).
+    if(!value || typeof value!=='object' || ArrayBuffer.isView(value) || Object.isFrozen(value))return;
+    Object.freeze(value);
+    for(const child of Object.values(value))freezeRecipe(child);
+  }
+  function exportSnapshot(settings) {
+    // SceneLut.prepare freezes the validated table and caches its evaluator
+    // by object identity. Keep that identity while isolating mutable LUTs.
+    const shared=new Map();
+    const snapshot=structuredClone(settings.map((setting,i)=>{
+      const lut=setting.lut;
+      if(!lut?.colorContract || !Array.isArray(lut.data) ||
+         ![lut,lut.data,lut.min,lut.max,lut.colorContract,lut.colorContract.input,lut.colorContract.output].every(Object.isFrozen))
+        return setting;
+      shared.set(i,lut);
+      return {...setting,lut:null};
+    }));
+    for(const [i,lut] of shared)snapshot[i].lut=lut;
+    return snapshot;
+  }
   class TileRenderer {
+    #plan = null;
     constructor(engine, geometry, {tileSize = 256, budget = 64 * 1024 * 1024} = {}) {
       this.engine = engine; this.geometry = geometry; this.tileSize = tileSize; this.budget = budget;
       this.cache = new Map(); this.bytes = 0;this.lastSettings=[];this.stageIds=[];this.nextVersion=0;this.visibleKeys=new Set();this.speculativeKeys=new Set();
     }
-    clear() { this.cache.clear(); this.bytes = 0;this.lastSettings=[];this.stageIds=[];this.visibleKeys.clear();this.speculativeKeys.clear(); }
+    clear() { this.#plan=null;this.cache.clear(); this.bytes = 0;this.lastSettings=[];this.stageIds=[];this.visibleKeys.clear();this.speculativeKeys.clear(); }
+    dispose() { this.clear(); this.colorKey=null; this.engine=null; }
     remember(key, frame, protectedKeys = new Set(), budget = this.budget, speculative = false) {
       this.cache.set(key, frame); this.bytes += frame.data.byteLength;
       if(speculative)this.speculativeKeys.add(key);else this.speculativeKeys.delete(key);
@@ -31,36 +55,71 @@
       }
       return frame;
     }
-    async render(source, settings, request, cancelled = () => false, prefetch = false) {
-      const colorKey=this.engine.processing.sourceKey(source);for(const setting of settings)this.engine.processing.assertExecutable(setting);
+    #validateSource(source,settings) {
+      const colorKey=this.engine.processing.sourceKey(source);
+      for(const setting of settings)this.engine.processing.assertExecutable(setting);
+      return colorKey;
+    }
+    #validateRequest(request) {
       if(!Number.isSafeInteger(request.width)||!Number.isSafeInteger(request.height)||request.width<1||request.height<1)throw Error(t('viewport.tiles.invalidViewportOutputDimensions.error', null, 'Invalid viewport output dimensions'));
       if(request.width*request.height>8388608){const error=Error(t('viewport.tiles.budget.error', null, '미리보기 출력 예산을 초과했습니다. 설정에서 미리보기 해상도를 낮춰 주세요.'));error.code='OUTPUT_BUDGET';throw error;}
-      const started = performance.now(), stats = {computed:0, reused:0, sourceReads:0, finalTiles:0};
-      // Speculation may replace older speculative work, never foreground history.
-      const usedKeys=new Set(), protectedKeys=prefetch?new Set([...this.cache.keys()].filter(key=>!this.speculativeKeys.has(key))):new Set();
-      const bytesFor=keys=>[...keys].reduce((sum,key)=>sum+(this.cache.get(key)?.data.byteLength||0),0);
-      const visibleBytes=bytesFor(this.visibleKeys),protectedBytes=bytesFor(protectedKeys);
-      const cacheLimit=prefetch?Math.min(this.budget,protectedBytes+16*1024*1024):this.budget;
-      let lastYield = started;
-      const check = () => { if (cancelled()) throw new Error(t('viewport.tiles.viewportRequestSuperseded.error', null, 'Viewport request superseded')); };
-      const nativeSizes = this.geometry.dimensions(source.width, source.height, settings), native = nativeSizes.at(-1);
+    }
+    // Export callers resolve lens profiles before compilation. Only the
+    // opaque dimensions handle escapes, so disposal also releases the LUT.
+    compilePlan(source, settings) {
+      const snapshot=exportSnapshot(settings);
+      const colorKey=this.#validateSource(source,snapshot);
+      freezeRecipe(snapshot);
+      this.clear();
+      const stages=this.#prepare(source,snapshot,colorKey,{level:1,exporting:true});
+      const handle=Object.freeze({...stages.native});
+      const {id,generation,width,height}=source;
+      this.#plan=Object.freeze({...stages,handle,id,generation,width,height,colorKey});
+      return handle;
+    }
+    #assertCurrent(plan) {
+      const {source}=plan;
+      if(source.id!==plan.id || source.generation!==plan.generation || source.width!==plan.width ||
+         source.height!==plan.height || plan.engine.processing.sourceKey(source)!==plan.colorKey)
+        throw Object.assign(Error('Export source changed'),{code:'STALE_SOURCE'});
+    }
+    async renderPrepared(handle, request, cancelled = () => false) {
+      const plan=this.#plan;
+      if(!plan || plan.handle!==handle)throw Object.assign(Error('Invalid or expired export plan'),{code:'INVALID_EXPORT_PLAN'});
+      this.#assertCurrent(plan);
+      this.#validateRequest(request);
+      const {x,y,width,height}=request.region;
+      if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||x<0||y<0||width!==request.width||height!==request.height||
+         x+width>handle.width||y+height>handle.height)throw new RangeError('Expected a native export region');
+      return this.#renderRegion(plan,request,cancelled,false,performance.now());
+    }
+    async render(source, settings, request, cancelled = () => false, prefetch = false) {
+      const colorKey=this.#validateSource(source,settings);
+      this.#validateRequest(request);
+      const started=performance.now();
       const requestedScale = Math.max(request.width / request.region.width, request.height / request.region.height);
       const level = this.engine.nativeGrid?1:Math.min(1, 2 ** Math.ceil(Math.log2(requestedScale)));
-      const sizes = this.geometry.dimensions(Math.max(1, Math.round(source.width * level)), Math.max(1, Math.round(source.height * level)), settings);
+      const stages=this.#prepare(source,settings,colorKey,{level,prefetch});
+      return this.#renderRegion(stages,request,cancelled,prefetch,started);
+    }
+    #prepare(source,settings,colorKey,{level,prefetch=false,exporting=false}) {
+      const nativeSizes = this.geometry.dimensions(source.width, source.height, settings), native = nativeSizes.at(-1);
+      const sizes = exporting?nativeSizes:this.geometry.dimensions(Math.max(1, Math.round(source.width * level)), Math.max(1, Math.round(source.height * level)), settings);
       const maskSpaces = this.engine.maskGeometryChain(sizes[0].width,sizes[0].height,settings);
       if(this.colorKey!==colorKey){this.colorKey=colorKey;this.colorEpoch=(this.colorEpoch || 0)+1;}
       const sourceKey=String(source.id)+':'+(source.generation||0)+':c'+this.colorEpoch+':'+sizes[0].width+'x'+sizes[0].height;
-      let common=0;while(common<settings.length&&common<this.lastSettings.length&&equal(settings[common],this.lastSettings[common]))common++;
-      this.stageIds=this.stageIds.slice(0,common);
-      for(let i=common;i<settings.length;i++)this.stageIds.push(++this.nextVersion);
-      this.lastSettings=structuredClone(settings);
-      // Large LUT contents are compared once, never embedded into every tile key.
-      const prefixes=[sourceKey+':input',...this.stageIds.map(id=>sourceKey+':'+id)];
+      let common=0;
+      if(!exporting)while(common<settings.length&&common<this.lastSettings.length&&equal(settings[common],this.lastSettings[common]))common++;
+      const stageIds=this.stageIds.slice(0,common);
+      while(stageIds.length<settings.length)stageIds.push(++this.nextVersion);
+      if(!exporting){
+        this.stageIds=stageIds;
+        this.lastSettings=structuredClone(settings);
+      }
+      const prefixes=[sourceKey+':input',...stageIds.map(id=>sourceKey+':'+id)];
       const tileSize = this.tileSize, engine = this.engine;
       const optics=settings.map((s,i)=>s.optics&&engine.optics?.prepare(s.optics,sizes[i].width,sizes[i].height,source.metadata));
       const effects=settings.map((s,i)=>engine.fx?.prepare(s,sizes[i+1].width,sizes[i+1].height,source.colorContract?.sourceId||source.id));
-      const references=new Map();
-      const r=request.region,nativeCopy=level===1&&request.width===r.width&&request.height===r.height;
       // In a disposable native ROI the final tiles are consumed once, and
       // a pointwise first stage maps 1:1 to its source tiles. Keep the LRU
       // for the intermediate halo dependencies shared by adjacent outputs.
@@ -77,6 +136,28 @@
         const scale = cropScales[stage - 1];
         return {x:Math.floor(((Math.cos(a) / scale) * px + (Math.sin(a) / scale) * py) * (crop.flipX ? -1 : 1) + input.width / 2), y:Math.floor((-Math.sin(a) / scale) * px + (Math.cos(a) / scale) * py + input.height / 2)};
       };
+      return {source,settings,native,level,sizes,maskSpaces,prefixes,tileSize,engine,optics,effects,singleUse,pointInput,map};
+    }
+    async #renderRegion(plan,request,cancelled,prefetch,started) {
+      const {source,settings,native,level,sizes,maskSpaces,prefixes,tileSize,engine,effects,singleUse,pointInput,map}=plan;
+      // The legacy row adapter temporarily attaches its linear input to ctx.
+      const optics=plan.handle&&!engine.nativeGrid?plan.optics.map(ctx=>ctx&&{...ctx}):plan.optics;
+      const stats = {computed:0, reused:0, sourceReads:0, finalTiles:0};
+      // Speculation may replace older speculative work, never foreground history.
+      const usedKeys=new Set(), protectedKeys=prefetch?new Set([...this.cache.keys()].filter(key=>!this.speculativeKeys.has(key))):new Set();
+      const bytesFor=keys=>[...keys].reduce((sum,key)=>sum+(this.cache.get(key)?.data.byteLength||0),0);
+      const visibleBytes=bytesFor(this.visibleKeys),protectedBytes=bytesFor(protectedKeys);
+      const cacheLimit=prefetch?Math.min(this.budget,protectedBytes+16*1024*1024):this.budget;
+      let lastYield = started;
+      const check = () => {
+        if(plan.handle && this.#plan!==plan)throw Object.assign(Error('Expired export plan'),{code:'INVALID_EXPORT_PLAN'});
+        if(cancelled()){
+          if(plan.handle)throw new DOMException(t('export.render.cancelled', null, '내보내기를 취소했습니다.'),'AbortError');
+          throw new Error(t('viewport.tiles.viewportRequestSuperseded.error', null, 'Viewport request superseded'));
+        }
+      };
+      const references=new Map();
+      const r=request.region,nativeCopy=level===1&&request.width===r.width&&request.height===r.height;
       const rect = async (stage, box) => {
         check();
         const result = {width:box.width, height:box.height, data:new Float32Array(box.width * box.height * 4)};
@@ -112,6 +193,7 @@
           stats.sourceReads++;
           output = await source.readRegion({x:x * source.width / size.width, y:y * source.height / size.height,
             width:width * source.width / size.width, height:height * source.height / size.height}, width, height);
+          if(plan.handle)this.#assertCurrent(plan); // Do not cache a stale asynchronous read.
           output=engine.stampSource?engine.stampSource(output,source):engine.processing.stampLegacy(output,{...engine.processing.frameColor(source),storage:output.data.BYTES_PER_ELEMENT===4?'f32':output.data.BYTES_PER_ELEMENT===2?'f16':'u8'});
         } else if(optics[stage-1]){
           const ctx=optics[stage-1],box=engine.optics.bounds(ctx,{x,y,width,height});
@@ -214,7 +296,8 @@
         // just to copy the next scanline of the same final tile.
         const result = await rect(settings.length,r);
         check();
-        this.visibleKeys=usedKeys;
+        if(plan.handle)this.#assertCurrent(plan);
+        else this.visibleKeys=usedKeys;
         return {...result,stats:{...stats,cacheBytes:this.bytes,cacheBudget:this.budget,level,elapsedMs:performance.now()-started}};
       }
       // Resizing retains the original per-sample accumulation order.

@@ -78,20 +78,40 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
   const syncTheme=entry=>{
     for(const name of ['data-theme','data-canvas-bg','data-ui-scale']){
       const value=mainDoc.documentElement.getAttribute(name);
+      if(entry.doc.documentElement.getAttribute(name)===value)continue;
       if(value===null)entry.doc.documentElement.removeAttribute(name);
       else entry.doc.documentElement.setAttribute(name,value);
     }
   };
   const themes=new mainView.MutationObserver(()=>{
-    for(const entry of entries.values())if(entry.state==='floating')syncTheme(entry);
+    for(const entry of entries.values())if(entry.state==='floating')syncStyles(entry);
   });
   themes.observe(mainDoc.documentElement,{attributes:true,attributeFilter:['data-theme','data-canvas-bg','data-ui-scale']});
+  const setDisabled=(sheet,disabled)=>{
+    if(sheet&&sheet.disabled!==disabled)sheet.disabled=disabled;
+  };
   const syncStyles=entry=>{
     syncTheme(entry);
-    for(const [source,copy]of entry.styleCopies||[]){if(source.tagName==='STYLE')copy.textContent=source.textContent;if(copy.sheet)copy.sheet.disabled=!!source.sheet?.disabled;}
-    if(entry.hostStyle?.sheet&&entry.hostScaled){const scale=Number(mainDoc.documentElement.dataset.uiScale)||100;
-      entry.hostScaled.textContent=mainView.UIScale?mainView.UIScale.scaleCSS(entry.hostCss,scale):entry.hostCss;
-      entry.hostStyle.sheet.disabled=scale!==100;entry.hostScaled.sheet.disabled=scale===100;}
+    for(const [source,copy] of entry.styleCopies||[]){
+      if(source.tagName==='STYLE'){
+        const text=source.textContent;
+        if(copy.textContent!==text)copy.textContent=text;
+      }
+      // Replacing style text can create a fresh sheet.
+      setDisabled(copy.sheet,!!source.sheet?.disabled);
+    }
+    const sheet=entry.hostStyle?.sheet, scaled=entry.hostScaled;
+    if(!sheet||!scaled)return;
+    const scale=Number(mainDoc.documentElement.dataset.uiScale)||100;
+    const css=[...sheet.cssRules].map(rule=>rule.cssText).join('\n');
+    if(entry.hostScale!==scale||entry.hostCss!==css){
+      entry.scaledCss=mainView.UIScale?mainView.UIScale.scaleCSS(css,scale):css;
+      entry.hostScale=scale;
+      entry.hostCss=css;
+    }
+    if(scaled.textContent!==entry.scaledCss)scaled.textContent=entry.scaledCss;
+    setDisabled(sheet,scale!==100);
+    setDisabled(scaled.sheet,scale===100);
   };
   mainView.addEventListener('resize',()=>{for(const entry of entries.values())if(entry.state==='floating')syncStyles(entry);},{signal:rootEvents.signal});
   const report=error=>{mainDoc.documentElement.dataset.desktopToolError=String(error);console.error('Desktop tool:',error);
@@ -202,6 +222,7 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
       const styles=[];
       for(const source of mainDoc.querySelectorAll('head style,head link[rel="stylesheet"],body style[data-ui-module]')){
         if(source.tagName==='LINK'&&source.href.endsWith('/desktop-titlebar.css'))continue;
+        if(source.tagName==='STYLE')themes.observe(source,{childList:true,characterData:true,subtree:true});
         const copy=source.cloneNode(true);
         if(copy.tagName==='LINK')styles.push(new Promise((resolve,reject)=>{copy.addEventListener('load',resolve,{once:true,signal:entry.opening.signal});copy.addEventListener('error',()=>reject(Error(t('desktop.tools.sharedStyle.error', null, '도구 창 스타일을 불러오지 못했습니다.'))),{once:true,signal:entry.opening.signal});}));
         doc.head.append(copy);(entry.styleCopies ||= []).push([source,copy]);
@@ -210,7 +231,7 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
       styles.push(new Promise((resolve,reject)=>{hostStyle.addEventListener('load',resolve,{once:true,signal:entry.opening.signal});hostStyle.addEventListener('error',()=>reject(Error(t('desktop.tools.hostStyle.error', null, '도구 창 스타일을 불러오지 못했습니다.'))),{once:true,signal:entry.opening.signal});}));doc.head.append(hostStyle);
       await openingWait(entry,Promise.all(styles));
       if(entries.get(entry.id)!==entry||entry.state!=='opening')return;
-      entry.hostStyle=hostStyle;entry.hostCss=[...hostStyle.sheet.cssRules].map(rule=>rule.cssText).join('\n');entry.hostScaled=doc.createElement('style');doc.head.append(entry.hostScaled);syncStyles(entry);
+      entry.hostStyle=hostStyle;entry.hostScaled=doc.createElement('style');doc.head.append(entry.hostScaled);syncStyles(entry);
       entry.events=new view.AbortController();const signal=entry.events.signal;
       trackPointers(doc,signal);cancelPointers(entry.node.ownerDocument,entry.node);
       entry.unbindPanel=manager.bindDocument(doc);entry.unbindSliders=ui.attachDocument(doc);
@@ -227,6 +248,7 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
       mainView.JSPEi18n?.registerDocument(entry.doc);
       doc.querySelector('title')?.removeAttribute('data-i18n');
       entry.state='floating';
+      if(frameRace)joinFrame(frameRace,view);
       const refreshTitle=()=>{
         if(entry.state!=='floating')return;
         entry.name=entry.kind==='tool'?toolName(entry.id):manager.panels.get(entry.id)?.name??entry.name;
@@ -276,12 +298,52 @@ export function installNativeTools(manager, ui, shell, {invoke,openingTimeoutMs=
     const clientOrigin=view=>({x:view.screenX+(view.outerWidth-view.innerWidth)/2,y:view.screenY+view.outerHeight-view.innerHeight-(view.outerWidth-view.innerWidth)/2});
     const a=clientOrigin(source),b=clientOrigin(destination);return {clientX:event.clientX+a.x-b.x,clientY:event.clientY+a.y-b.y};
   };
+  let frameRace=null,dispatching=false;
+  function stopFrame(race){
+    frameRace=null;
+    for(const [view,handle] of race.handles)try{view.cancelAnimationFrame(handle);}catch{}
+  }
+  function joinFrame(race,view){
+    try{race.handles.push([view,view.requestAnimationFrame(race.run)]);}
+    catch{/* A closing window must not block other documents. */}
+  }
+  function startFrame(previousTime){
+    if(dispatching||frameRace||!frameJobs.size)return;
+    const race=frameRace={ids:new Set(frameJobs.keys()),handles:[],run(time){
+      if(frameRace!==race)return;
+      stopFrame(race);
+      // A second document may still deliver the same rendering timestamp.
+      if(time===previousTime)return startFrame(previousTime);
+      dispatching=true;
+      try{
+        for(const job of race.ids){
+          const fn=frameJobs.get(job);
+          if(!frameJobs.delete(job))continue;
+          try{fn(time);}catch(error){
+            if(mainView.reportError)mainView.reportError(error);
+            else console.error(error);
+          }
+        }
+      }finally{
+        dispatching=false;
+        startFrame(time);
+      }
+    }};
+    for(const doc of documents())joinFrame(race,doc.defaultView);
+    if(!race.handles.length)frameRace=null;
+  }
   manager.requestFrame=callback=>{
-    const id=--frameSerial, pending=[];frameJobs.set(id,pending);
-    const done=time=>{if(!frameJobs.has(id))return;manager.cancelFrame(id);callback(time);};
-    for(const doc of documents()){const view=doc.defaultView;pending.push([view,view.requestAnimationFrame(done)]);}return id;
+    const id=--frameSerial;
+    frameJobs.set(id,callback);
+    if(frameRace)frameRace.ids.add(id);
+    else startFrame();
+    return id;
   };
-  manager.cancelFrame=id=>{const pending=frameJobs.get(id);if(!pending){if(id>=0)return original.cancel(id);return;}frameJobs.delete(id);for(const [view,handle]of pending)try{view.cancelAnimationFrame(handle);}catch{}};
+  manager.cancelFrame=id=>{
+    if(id>=0)return original.cancel(id);
+    frameJobs.delete(id);
+    if(frameRace?.ids.delete(id)&&!frameRace.ids.size)stopFrame(frameRace);
+  };
   const originalClamp=shell.clampSettingsPosition;shell.clampSettingsPosition=()=>{if(shell.dialog.ownerDocument===mainDoc)originalClamp();};
   for(const [id,node]of tools)node.addEventListener('close',()=>{if(['opening','floating'].includes(entries.get(id)?.state))restore(id);});
   mainView.__DesktopTools={entries,
