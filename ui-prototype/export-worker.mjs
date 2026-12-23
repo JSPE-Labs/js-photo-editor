@@ -100,7 +100,7 @@ self.onmessage=async({data:{source:descriptor,settings,processingModel,request,h
         source=fitRaster(source,request.resize);
       }
       else if(sourcePort)source=connectSourcePort(hostedSource,sourcePort);
-      else{if(descriptor.sourceDevelop?.rawDelta)await RawDeltaWork.verify(descriptor.sourceDevelop.rawDelta.payload,descriptor.rawDeltaPayload);provider=new RawRegionProvider();
+      else{if(descriptor.sourceDevelop?.rawDelta)await RawDeltaWork.verify(descriptor.sourceDevelop.rawDelta.payload,descriptor.rawDeltaPayload);provider=new RawRegionProvider({allowIdleReuse:false});
       source=await provider.open({sourceId:descriptor.id,generation:1,file:descriptor.file,processingModel,storage:'f32',sourceDevelop:descriptor.sourceDevelop,rawDeltaPayload:descriptor.rawDeltaPayload,rawDeltaIdentity:descriptor.rawDeltaIdentity});}
       if(descriptor.profile&&JSON.stringify(descriptor.profile)!==JSON.stringify(source.colorContract.profile)||descriptor.decoder&&JSON.stringify(descriptor.decoder)!==JSON.stringify(source.colorContract.decoder))throw Error(t('export.worker.decoderError', null, 'RAW profile/decoder version changed after snapshot'));
       const color=ExportColor.normalize(request.color);
@@ -119,7 +119,7 @@ self.onmessage=async({data:{source:descriptor,settings,processingModel,request,h
     AdvancedColorEngine.processing.assertFrame(descriptor);
     const color=ExportColor.normalize(request.color),errors=ExportColor.validate(request.color,request.format,request.options.bitDepth);if(errors.length)throw Error(errors[0]);
     progress(t('export.worker.openPhase', null, '원본 열기'),0);
-    if(descriptor.kind==='raw'){if(sourcePort)source=connectSourcePort(hostedSource,sourcePort);else{provider=new RawRegionProvider();source=await provider.open({sourceId:descriptor.id,generation:1,file:descriptor.file,processingModel:AdvancedColorEngine.processing.legacyModel,sourceDevelop:descriptor.sourceDevelop,rawDeltaPayload:descriptor.rawDeltaPayload,rawDeltaIdentity:descriptor.rawDeltaIdentity});}source={...source,metadata:extractMetadata(new Uint8Array(await descriptor.file.slice(0,4*1024*1024).arrayBuffer()))};}
+    if(descriptor.kind==='raw'){if(sourcePort)source=connectSourcePort(hostedSource,sourcePort);else{provider=new RawRegionProvider({allowIdleReuse:false});source=await provider.open({sourceId:descriptor.id,generation:1,file:descriptor.file,processingModel:AdvancedColorEngine.processing.legacyModel,sourceDevelop:descriptor.sourceDevelop,rawDeltaPayload:descriptor.rawDeltaPayload,rawDeltaIdentity:descriptor.rawDeltaIdentity});}source={...source,metadata:extractMetadata(new Uint8Array(await descriptor.file.slice(0,4*1024*1024).arrayBuffer()))};}
     else {
       source=await jpegSource(descriptor,color.mode!=='sdr'||color.gamut!=='srgb',request.resize);
       source=fitRaster(source,request.resize);

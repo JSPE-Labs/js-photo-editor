@@ -149,7 +149,7 @@ export function verifyLegacyNRSource(descriptor,source,model){
 }
 export async function hostRawSource(snapshot,{signal,onError=()=>{}}={}){
   if(typeof globalThis.RawRegionProvider!=='function')throw Error(t('export.engine.hostError', null, 'RAW 원본 host가 연결되지 않았습니다.'));
-  const provider=new globalThis.RawRegionProvider(),reads=new Map();let source,port,closed=false,hostRegionTransferBytes=0;
+  const provider=new globalThis.RawRegionProvider({allowIdleReuse:false}),reads=new Map();let source,port,closed=false,hostRegionTransferBytes=0;
   const dispose=()=>{if(closed)return;closed=true;for(const control of reads.values())control.abort();reads.clear();provider.dispose();port?.close();signal?.removeEventListener('abort',dispose);};
   if(signal?.aborted){dispose();throw sourceAbort();}signal?.addEventListener('abort',dispose,{once:true});
   try{

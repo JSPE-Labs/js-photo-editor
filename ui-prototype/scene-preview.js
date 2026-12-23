@@ -10,6 +10,7 @@
       this.gpu.previewHostBytes=add=>{
         const w=this.workerMetrics;
         this.rawFits?.account(add);
+        options.accountFits?.(add);
         for(const f of this.frames.values())add(f.data);
         for(const identity of this.frameIdentities.values())add(identity.frameDataRef);
         for(const t of this.tokens.values())add(t.identity.frameDataRef);
@@ -512,33 +513,53 @@
       if(!this.options.forceCpu)try{this.selectionCanvas ||= document.createElement('canvas');this.selectionBack ||= document.createElement('canvas');const target=this.selectionBack,job=await this.gpu.render(frame,settings,{slot:'fit',canvases:[target],preferences,current,overlayBand:band});if(!job)return null;await job.done;if(!current())return null;this.selectionBack=this.selectionCanvas;this.selectionCanvas=target;return target;}catch(error){if(error.code&&!['SCENE_OKLAB_GPU_UNSUPPORTED','SCENE_CPU_REQUIRED','SCENE_PREVIEW_BUDGET'].includes(error.code))throw error;}
       const result=await this.cpu({type:'cpu',slot:'fit',frame,settings,preferences,storage:'f16',selectionBand:band,deferAnalysis:true});return result&&current()?ScenePresentation.paint(document.createElement('canvas'),result.display):null;
     }
-    async analyze(result,requests,current=()=>true){
+    analysisCurrent(result,current){
       const owner=this.resultOwners.get(result);
-      const valid=()=>current()&&(!owner||owner.epoch===this.epoch&&
+      return current()&&(!owner||owner.epoch===this.epoch&&
         this.frameIdentities.get(owner.slot)===owner.identity&&SceneWork.matchesFrame(owner.identity,owner.frame));
-      if(!valid())return null;
-      try{return await this.analyzeFrame(result,requests,valid);}
-      catch(error){
-        if(!owner||!result.job||error.code!=='SCENE_PREVIEW_BUDGET')throw error;
-        if(!valid())return null;
-        // A concurrent lease can consume readback space after presentation.
-        // Recompute from the original recipe, never from a displayed canvas.
-        const output=await this.cpu({type:'cpu',slot:owner.slot,frame:owner.frame,settings:owner.settings,
-          preferences:result.job.effective,storage:'f32',version:result.version,stamp:result.stamp,requests,tiled:true});
-        if(!output||!valid())return null;
-        this.tiledFallbacks++;return output.analysis;
+    }
+    // Only this phase needs the caller's GPU lease.
+    async readAnalysis(result,current=()=>true){
+      if(!this.analysisCurrent(result,current))return null;
+      if(result.analysisToken!==undefined)return {analysisToken:result.analysisToken};
+      if(result.analysis)return {frame:result.analysis};
+      const preferences=result.job.effective;
+      try{
+        const hdr=preferences.previewRange==='extended';
+        const frame=hdr?await this.gpu.analyze(result.job,true):await this.gpu.analyze(result.job);
+        if(!frame||!this.analysisCurrent(result,current))return null;
+        return hdr?{sceneFrame:frame,preferences}:{frame};
+      }catch(error){
+        if(error.code!=='SCENE_PREVIEW_BUDGET'||!this.resultOwners.has(result))throw error;
+        return this.analysisCurrent(result,current)?{needsCpuFallback:true}:null;
       }
     }
-    async analyzeFrame(result,requests,current){
-      if(result.analysisToken!==undefined){const prepared=await this.cpu({type:'analysis',analysisToken:result.analysisToken,requests,version:result.version,stamp:result.stamp});return current()?prepared?.analysis:null;}
-      if(!result.analysis&&result.job.effective.previewRange==='extended'){
-        const sceneFrame=await this.gpu.analyze(result.job,true);
-        if(!sceneFrame||!current())return null;
-        const prepared=await this.cpu({type:'analysis',sceneFrame,preferences:result.job.effective,requests,version:result.version,stamp:result.stamp},[sceneFrame.data.buffer]);
-        return current()?prepared?.analysis:null;
+    async finishAnalysis(input,result,requests,current=()=>true){
+      const valid=()=>this.analysisCurrent(result,current);
+      if(!input||!valid())return null;
+      const {version,stamp}=result,owner=this.resultOwners.get(result);
+      if(!input.needsCpuFallback){
+        const {frame,sceneFrame}=input,transfer=[];
+        if(sceneFrame)transfer.push(sceneFrame.data.buffer);
+        if(frame)transfer.push(frame.data.buffer);
+        if(frame?.sceneAnalysis)transfer.push(frame.sceneAnalysis.data.buffer);
+        try{
+          const prepared=await this.cpu({type:'analysis',...input,requests,version,stamp},transfer);
+          return valid()?prepared?.analysis:null;
+        }catch(error){
+          if(!owner||!result.job||error.code!=='SCENE_PREVIEW_BUDGET')throw error;
+        }
       }
-      let frame=result.analysis;if(!frame)frame=await this.gpu.analyze(result.job);if(!frame||!current())return null;
-      const prepared=await this.cpu({type:'analysis',frame,requests,version:result.version,stamp:result.stamp},[frame.data.buffer,...(frame.sceneAnalysis?[frame.sceneAnalysis.data.buffer]:[])]);return current()?prepared?.analysis:null;
+      if(!valid())return null;
+      // Readback or worker admission ran out of space. Replay the original recipe.
+      const output=await this.cpu({type:'cpu',slot:owner.slot,frame:owner.frame,settings:owner.settings,
+        preferences:result.job.effective,storage:'f32',version,stamp,requests,tiled:true});
+      if(!output||!valid())return null;
+      this.tiledFallbacks++;return output.analysis;
+    }
+    async analyze(result,requests,current=()=>true){
+      const input=await this.readAnalysis(result,current);
+      return this.finishAnalysis(input,result,requests,current);
     }
     metrics(){
       const cached=this.prefix?.inputs;

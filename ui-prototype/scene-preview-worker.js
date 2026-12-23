@@ -79,11 +79,14 @@ self.onmessage=async({data:job})=>{
     if(state.cancelled)throw new DOMException('Scene CPU request superseded','AbortError');
   };
   async function display(frame,preferences,analysis=false){
-    const data=analysis?new Uint8ClampedArray(frame.data.length):new Float32Array(frame.data.length);let part,sceneData;
+    // Only transferred readbacks can be detached when posting results.
+    // Cached tokens and evaluated CPU frames may still own these pixels.
+    if(analysis&&preferences?.previewRange==='extended')return ScenePresentation.workerAnalysis(frame,preferences,checkpoint,frame===job.sceneFrame);
+    const data=analysis?new Uint8ClampedArray(frame.data.length):new Float32Array(frame.data.length);let part;
     for(let start=0;start<data.length;start+=8192){const end=Math.min(data.length,start+8192),slice={...frame,width:(end-start)/4,height:1,data:frame.data.subarray(start,end)};
-      part=analysis?ScenePresentation.analysis(slice,preferences):ScenePresentation.display(slice,preferences);data.set(part.data,start);if(part.sceneAnalysis){sceneData ||= new Float32Array(frame.data.length);sceneData.set(part.sceneAnalysis.data,start);}await checkpoint();
+      part=analysis?ScenePresentation.analysis(slice,preferences):ScenePresentation.display(slice,preferences);data.set(part.data,start);await checkpoint();
     }
-    return {...part,width:frame.width,height:frame.height,data,...(sceneData?{sceneAnalysis:{...part.sceneAnalysis,data:sceneData}}:{})};
+    return {...part,width:frame.width,height:frame.height,data};
   }
   try{
     let analysis,copy,analysisToken;

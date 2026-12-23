@@ -60,8 +60,48 @@ fn serve(request: Request<Vec<u8>>, data_dir: &PathBuf, self_test: bool, gpu_pro
             Err(_) => response(400, "text/plain", b"Invalid diagnostics".to_vec()),
         };
     }
-    if request.method() != "GET" {
+    let head = request.method() == tauri::http::Method::HEAD;
+    if !head && request.method() != "GET" {
         return response(405, "text/plain", vec![]);
+    }
+    static INPUTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_slice(FRONTEND.get_file("local-inputs.json").unwrap().contents()).unwrap()
+    });
+    let inputs = &*INPUTS;
+    if let Some(entry) = inputs["routes"].get(route) {
+        let path = entry["path"].as_str().unwrap_or("");
+        let meta = match fs::metadata(path) {
+            Ok(meta) if meta.is_file() => meta,
+            _ => return response(404, "text/plain", Vec::new()),
+        };
+        let size = meta.len();
+        let mtime_ns = meta.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        let body = if head {
+            Vec::new()
+        } else {
+            match fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(_) => return response(404, "text/plain", b"Local original unavailable".to_vec()),
+            }
+        };
+        let mut reply = response(200, entry["mime"].as_str().unwrap(), body);
+        let headers = reply.headers_mut();
+        if head {
+            headers.insert("Content-Length", size.into());
+        }
+        headers.insert("X-JSPE-File-Size", size.into());
+        if let Some(ns) = mtime_ns {
+            headers.insert("X-JSPE-File-Mtime", ns.to_string().parse().unwrap());
+        }
+        headers.insert("Access-Control-Expose-Headers", tauri::http::HeaderValue::from_static(
+            "X-JSPE-File-Size, X-JSPE-File-Mtime, Content-Length",
+        ));
+        return reply;
+    }
+    if head {
+        return response(405, "text/plain", Vec::new());
     }
     if route == "/updates" {
         return response(204, "text/event-stream", vec![]);
@@ -88,14 +128,6 @@ fn serve(request: Request<Vec<u8>>, data_dir: &PathBuf, self_test: bool, gpu_pro
         return match model_path.and_then(|p| fs::read(p).ok()) {
             Some(bytes) => response(200, "application/octet-stream", bytes),
             None => response(404, "text/plain", b"Web NR model unavailable".to_vec()),
-        };
-    }
-    let inputs: Value =
-        serde_json::from_slice(FRONTEND.get_file("local-inputs.json").unwrap().contents()).unwrap();
-    if let Some(entry) = inputs["routes"].get(route) {
-        return match fs::read(entry["path"].as_str().unwrap_or("")) {
-            Ok(bytes) => response(200, entry["mime"].as_str().unwrap(), bytes),
-            Err(_) => response(404, "text/plain", b"Local original unavailable".to_vec()),
         };
     }
     if route == "/originals/manifest.json" {

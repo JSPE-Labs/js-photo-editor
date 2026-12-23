@@ -172,10 +172,51 @@
     usage.buckets[entry.bucket]+=sign*entry.bytes;
     usage.entries+=sign;
   }
+  // One channel per database per realm. Local peers are notified synchronously
+  // on commit, including in hosts without BroadcastChannel.
+  const instancesByDbName=PersistentCache.instancesByDbName??=new Map();
+  let group=instancesByDbName.get(name);
+  if(!group){
+    group={listeners:new Set()};
+    instancesByDbName.set(name,group);
+    if(typeof BroadcastChannel==='function')try{
+      const channel=group.channel=new BroadcastChannel('jspe-preview-cache-v1');
+      channel.unref?.();
+      channel.onmessage=({data})=>{
+        if(data?.type==='invalidate'&&data.name===name)
+          for(const receive of group.listeners)receive(data);
+      };
+    }catch{}
+  }
+  let revision=0,evictGen=0;
+  function invalidate({bucket,prefix,reset}){
+    evictGen++;
+    if(bucket&&bucket!=='preview')return;
+    if(reset)revision++;
+    if(prefix)fits.delete(prefix);
+    else fits.clear();
+  }
+  group.listeners.add(invalidate);
+  function publish(change,includeSelf=true){
+    const message={type:'invalidate',name,...change};
+    for(const receive of group.listeners)if(includeSelf||receive!==invalidate)receive(message);
+    try{group.channel?.postMessage(message);}catch{/* The owner may have closed during commit. */}
+  }
+  function dispose(){
+    if(!group.listeners.delete(invalidate))return;
+    invalidate({reset:true});
+    if(!group.listeners.size){
+      group.channel?.close();
+      instancesByDbName.delete(name);
+    }
+    database?.then(db=>db?.close?.());
+  }
   async function evict(store,clear=false,bucket){
+    evictGen++;
     const {usage}=store,before=usage.totalBytes;
     const needed=()=>clear?usage.entries>0:usage.totalBytes>usage.maxBytes;
     if(needed())await store.sweep(bucket,entry=>{
+      forgetFit(entry.key);
       store.remove(entry.key);
       charge(usage,entry,-1);
       return needed();
@@ -183,14 +224,17 @@
     return before-usage.totalBytes;
   }
   const stats=()=>run(({usage:{serial,fitEpoch,...stats},type})=>({...structuredClone(stats),storageType:type}),true);
-  const setMaxBytes=bytes=>run(async store=>{
-    if(!Number.isFinite(bytes))throw new RangeError('Invalid cache budget');
-    // Decimal GB, matching v5 diskCacheMaxGB (0.4 to 100).
-    store.usage.maxBytes=Math.max(400e6,Math.min(100e9,Math.floor(bytes)));
-    await evict(store);
-    return store.usage.maxBytes;
-  });
-  let revision=0;
+  async function setMaxBytes(bytes){
+    fits.clear();
+    const {limit,removed}=await run(async store=>{
+      if(!Number.isFinite(bytes))throw new RangeError('Invalid cache budget');
+      // Decimal GB, matching v5 diskCacheMaxGB (0.4 to 100).
+      store.usage.maxBytes=Math.max(400e6,Math.min(100e9,Math.floor(bytes)));
+      return {limit:store.usage.maxBytes,removed:await evict(store)};
+    });
+    if(removed)publish({bucket:'preview'});
+    return limit;
+  }
   const clearEntries=bucket=>run(store=>{
     if(!bucket||bucket==='preview')store.usage.fitEpoch=(store.usage.fitEpoch||0)+1;
     if(bucket===undefined){
@@ -203,26 +247,40 @@
     return evict(store,true,bucket);
   });
   async function clear(bucket) {
-    if(!bucket||bucket==='preview')revision++;
+    evictGen++;
+    if(!bucket||bucket==='preview'){
+      revision++;fits.clear();
+      if(!bucket)try{globalThis.localStorage?.removeItem('jspe-source-meta-v1');}catch{}
+    }
     const bytes=await clearEntries(bucket);
+    publish({bucket,reset:true},false);
     if(bucket===undefined)await onClear?.();
     return bytes;
   }
-  const put=(key,payload,{bucket='preview',bytes,lease}={})=>run(async store=>{
-    if(lease&&(store.type!=='indexeddb'||lease.revision!==revision||lease.epoch!==(store.usage.fitEpoch||0)))return false;
-    validBucket(bucket);
-    if(typeof key!=='string'||!key||payload===undefined)throw new TypeError('Cache key and payload required');
-    bytes??=cost(payload);
-    if(!Number.isSafeInteger(bytes)||bytes<0)throw new RangeError('Invalid cache size');
-    const {usage}=store;
-    if(bytes>usage.maxBytes||store.type==='memory'&&bucket==='rawDecode'&&bytes>16*1024*1024)return false;
-    const previous=await store.info(key),info={key,bucket,bytes,serial:++usage.serial};
-    store.write(key,info,payload);
-    if(previous)charge(usage,previous,-1);
-    charge(usage,info,1);
-    await evict(store);
-    return true;
-  });
+  async function put(key,payload,{bucket='preview',bytes,lease,token}={}){
+    let changed=false;
+    const saved=await run(async store=>{
+      if(lease&&(store.type!=='indexeddb'||lease.revision!==revision||lease.epoch!==(store.usage.fitEpoch||0)))return false;
+      validBucket(bucket);
+      if(typeof key!=='string'||!key||payload===undefined)throw new TypeError('Cache key and payload required');
+      bytes??=cost(payload);
+      if(!Number.isSafeInteger(bytes)||bytes<0)throw new RangeError('Invalid cache size');
+      const {usage}=store;
+      if(bytes>usage.maxBytes||store.type==='memory'&&bucket==='rawDecode'&&bytes>16*1024*1024)return false;
+      const previous=await store.info(key);
+      if(token?.valid===false||lease&&lease.revision!==revision)return false;
+      const info={key,bucket,bytes,serial:++usage.serial,writeSerial:usage.serial};
+      if(previous)evictGen++;
+      forgetFit(key);
+      store.write(key,info,payload);
+      if(previous)charge(usage,previous,-1);
+      charge(usage,info,1);
+      changed=!!(await evict(store))||!!previous&&key.startsWith('scene-fit-v1|');
+      return true;
+    });
+    if(saved&&changed)publish({bucket:'preview'},false);
+    return saved;
+  }
   const get=key=>run(async store=>{
     if(typeof key!=='string'||!key)return undefined;
     const entry=await store.info(key);
@@ -234,37 +292,97 @@
   // Content and recipe select a range. Verify the producer-derived grid,
   // camera contract and geometry against the suffix before using the pixels.
   const fitKey=(prefix,header)=>prefix+JSON.stringify(header);
+  // Fit pixels are shared read-only. Headers are rebound to each new generation.
+  const fits=new Map(),hashes=new WeakMap(),maxEntries=2,maxFitBytes=58*1024*1024;
+  async function invalidatePrefix(prefix){
+    if(typeof prefix!=='string'||!prefix.startsWith('scene-fit-v1|')||!prefix.endsWith('|'))throw new TypeError('Invalid Fit prefix');
+    invalidate({prefix});
+    await run(async store=>{
+      if(store.type!=='indexeddb')return;
+      for(let entry; (entry=await store.first(prefix)); ){
+        store.remove(entry.key);
+        charge(store.usage,entry,-1);
+      }
+    });
+    publish({bucket:'preview',prefix});
+  }
+  function forgetFit(key){
+    for(const prefix of fits.keys())if(key.startsWith(prefix))fits.delete(prefix);
+  }
+  function validFit(header,data){
+    return data instanceof Float32Array&&data.length>0&&data.length<=1600*1600*4&&
+      data.length===header?.grid?.width*header?.grid?.height*4;
+  }
+  function rememberFit(lease,key,header,data,hash){
+    if(lease.revision!==revision||!validFit(header,data))return;
+    hashes.set(data,hash);
+    const bytes=data.buffer.byteLength;
+    if(bytes>maxFitBytes)return;
+    fits.delete(lease.prefix);
+    let total=bytes;
+    for(const entry of fits.values())total+=entry.bytes;
+    while(fits.size>=maxEntries||total>maxFitBytes){
+      const oldest=fits.values().next().value;
+      total-=oldest.bytes;fits.delete(oldest.prefix);
+    }
+    fits.set(lease.prefix,{...lease,key,header:structuredClone(header),data,hash,bytes});
+  }
   async function lookupFit(identity,start=revision){
     const prefix='scene-fit-v1|'+JSON.stringify(identity)+'|';
     try{
+      if(start!==revision)return {};
+      const entry=fits.get(prefix);
+      if(entry){
+        fits.delete(prefix);
+        if(entry.revision===revision&&validFit(entry.header,entry.data)){
+          fits.set(prefix,entry);
+          return {lease:{prefix,epoch:entry.epoch,revision:start},header:structuredClone(entry.header),data:entry.data,hash:entry.hash};
+        }
+      }
       const record=await run(async store=>{
         if(store.type!=='indexeddb'||start!==revision)return;
         const lease={prefix,epoch:store.usage.fitEpoch||0,revision:start};
         const info=await store.first(prefix);
         if(!info)return {lease};
         store.write(info.key,{...info,serial:++store.usage.serial});
-        return {lease,key:info.key,value:await store.read(info.key)};
+        return {lease,key:info.key,writeSerial:info.writeSerial,value:await store.read(info.key)};
       });
       if(!record||start!==revision)return {};
-      const {lease,key,value}=record;
+      const {lease,key,value,writeSerial}=record;
       if(value){
         const {header,data,hash}=value;
-        if(header&&key===fitKey(prefix,header)&&data instanceof Float32Array&&
-          data.length===header.grid.width*header.grid.height*4&&data.length<=1600*1600*4&&
-          hash===await digest(data)&&start===revision&&
-          await run(store=>store.type==='indexeddb'&&(store.usage.fitEpoch||0)===lease.epoch,true)&&
-          start===revision)return {lease,header,data};
+        const beforeHash=evictGen;
+        if(header&&key===fitKey(prefix,header)&&validFit(header,data)&&
+          hash===await digest(data)&&start===revision){
+          // Check the actual write, even if another window's notification
+          // hasn't arrived. A recency touch only changes serial.
+          const checking=evictGen;
+          const current=await run(async store=>{
+            if(store.type!=='indexeddb'||(store.usage.fitEpoch||0)!==lease.epoch)return false;
+            const info=await store.info(key);
+            return !!info&&info.writeSerial===writeSerial;
+          },true);
+          if(!current||checking!==evictGen||start!==revision)return {};
+          if(beforeHash===evictGen)rememberFit(lease,key,header,data,hash);
+          return {lease,header,data,hash};
+        }
       }
       return {lease};
     }catch{return {};}
   }
-  async function saveFit(lease,header,data){
-    if(!lease||lease.revision!==revision)return false;
+  async function saveFit(lease,header,data,token){
+    if(!lease||lease.revision!==revision||token?.valid===false)return false;
     try{
       const key=fitKey(lease.prefix,header),hash=await digest(data);
-      return await put(key,{header,data,hash},{lease,bytes:data.byteLength+2*key.length});
+      if(token?.valid===false)return false;
+      const saved=await put(key,{header,data,hash},{lease,token,bytes:data.byteLength+2*key.length});
+      if(token?.valid===false)return false;
+      if(saved)rememberFit(lease,key,header,data,hash);
+      return saved;
     }catch{return false;}
   }
-  return {Cache,PersistentCache,name,equal,stats,setMaxBytes,clear,put,get,lookupFit,saveFit,get revision(){return revision;}};
+  return {Cache,PersistentCache,name,equal,stats,setMaxBytes,clear,dispose,invalidatePrefix,put,get,lookupFit,saveFit,
+    hashOf:data=>hashes.get(data),get revision(){return revision;},
+    accountFits(add){for(const entry of fits.values())add(entry.data);}};
 
 });

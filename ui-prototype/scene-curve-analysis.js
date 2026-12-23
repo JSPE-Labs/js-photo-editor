@@ -121,6 +121,24 @@
   // Only the plain, pointwise RAW look is separable. Each worker runs the
   // same f32 card boundary as the preview and curve reference. Spatial cards,
   // profile residuals and non-neutral curve inputs keep their normal paths.
+  // Fit pixels are immutable. Share even an in-flight digest across recipes.
+  const fitDigests=new WeakMap();
+  function fitDigest(frame){
+    const data=frame.data;
+    let pending=fitDigests.get(data);
+    if(pending)return pending;
+    const verified=frame.contentDigest||frame.dataHash;
+    if(typeof verified==='string'&&verified){
+      pending=Promise.resolve(verified);
+    }else{
+      pending=crypto.subtle.digest('SHA-256',data).then(buffer=>
+        Array.from(new Uint8Array(buffer),v=>v.toString(16).padStart(2,'0')).join('')
+      ).catch(error=>{fitDigests.delete(data);throw error;});
+    }
+    fitDigests.set(data,pending);
+    return pending;
+  }
+
   class RawFitProfiles {
     constructor(gpu){
       this.gpu=gpu;
@@ -195,10 +213,10 @@
     async prepare(base,card,key,mark,epoch){
       const release=this.gpu.reserveHost(base.data.byteLength*3);
       try{
-        const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',base.data));
+        const hash=await fitDigest(base);
         if(epoch!==this.epoch)return null;
         // Rebind only computed values, never a prior source or generation.
-        key=JSON.stringify([key,base.width,base.height,...hash]);
+        key=JSON.stringify([key,base.width,base.height,hash]);
         let item=this.cache.get(key);
         if(!item){
           mark('profile-start');

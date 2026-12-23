@@ -25,11 +25,95 @@
     const copy=S.presentation(frame,{...p,displayMatrix:matrix(p),displayEncode:M.encode,displayMapper:rgb=>M.map(rgb,p.mappingParameters,p.colorSpace)});Object.assign(copy.presentation,{selectedDisplaySpace:p.displaySpace,referenceColorSpace:p.referenceSpace,displayColorBridge:'reference RGB → Canvas → browser/OS monitor',previewRange:p.previewRange,displayMapping:p.mappingParameters.method,displayMappingReason:p.mappingParameters.reason});
     Object.defineProperty(copy,'retarget',{value:colorSpace=>{const next=display(frame,{...p,colorSpace});next.presentation.requestedColorSpace=copy.presentation.requestedColorSpace||p.colorSpace;return next;}});return copy;
   }
-  function analysis(frame,value={}){
-    const copy=display(frame,{...value,displaySpace:'srgb',displayProfile:null,colorSpace:'srgb',mode:'sdr',mapping:undefined,mappingParameters:M.parameters({brightness:100,previewRange:value.previewRange??'sdr',renderTransform:value.renderTransform??value.mappingParameters?.renderTransform})});
+  // DisplayMapping.inGamut specialized for the extended sRGB reference.
+  // Keep the same f32 rounding points, with one scratch triple per scan.
+  const f=Math.fround;
+  const product=(a,b)=>f(f(a)*f(b)),inverse=x=>f(1/x);
+  const sRGB=[.212639006,.715168679,.072192315];
+  // Below half the smallest binary16 subnormal there is room to ease
+  // into the face without changing representable positive shadow detail.
+  const face=2**-25,maxFloat=3.4028234663852886e38;
+  function mapReference(rgb){
+    const min=Math.min(rgb[0],rgb[1],rgb[2]),max=Math.max(rgb[0],rgb[1],rgb[2]);
+    if(max<=0)return rgb.fill(0);
+    if(min>=face||min===0)return rgb;
+    if(max<1e-30)return rgb; // clamped at encode
+    // Scale extreme signed inputs before adding the neutral offset.
+    const magnitude=Math.max(max,-min),scale=magnitude>1e30?Math.max(2**32,magnitude/maxFloat*2**32):1;
+    const low=f(min/scale),high=f(max/scale);
+    const l=sRGB;
+    const r=f(rgb[0]/scale),g=f(rgb[1]/scale),b=f(rgb[2]/scale);
+    const rg=f(product(r,l[0])+product(g,l[1]));
+    let y=Math.max(0,f(rg+product(b,l[2])));
+    // Ease the minimum onto the face with zero slope from both sides.
+    // Keep neutral shadows and the rest of the positive cube exact.
+    let offset;
+    if(low>0){
+      const width=Math.min(face,f(.125*y));
+      if(low>=width)return;
+      const t=f(1-f(low*inverse(width)));
+      offset=f(f(-low*t)*t);
+    }else{
+      const toe=Math.min(f(.00075/scale),high,-low);
+      if(y<2*toe)y=toe<1e-30?toe:f(toe+f(f(y*y)*inverse(4*toe)));
+      const t=f(-low*inverse(f(y-low)));
+      offset=f(-low+f(f(-.25*low)*t));
+    }
+    const k=f(y*inverse(f(y+offset)));
+    rgb[0]=Math.max(0,f(f(r+offset)*k))*scale;
+    rgb[1]=Math.max(0,f(f(g+offset)*k))*scale;
+    rgb[2]=Math.max(0,f(f(b+offset)*k))*scale;
+  }
+
+  function row(m,r,g,b){return f(f(f(m[0]*r)+f(m[1]*g))+f(m[2]*b));}
+  function referenceByte(v){
+    if(!Number.isFinite(v))throw Object.assign(Error('Nonfinite presentation'),{code:'NONFINITE_SCENE'});
+    return v<=0?0:v>=1?255:f(M.encode(v))*255;
+  }
+  function extendedAnalysis(frame,value,owned=false){
+    const mappingParameters=M.parameters({brightness:100,previewRange:'extended',renderTransform:value.renderTransform??value.mappingParameters?.renderTransform});
+    preferences({...value,displaySpace:'srgb',displayProfile:null,colorSpace:'srgb',mode:'sdr',mapping:undefined,mappingParameters});
+    const {storage}=S.assertFrame(frame),{width,height}=frame;
+    const data=new Uint8ClampedArray(frame.data.length),half=storage==='f16';
+    const pixels=half?new Float32Array(data.length):owned?frame.data:frame.data.slice();
     const sdrWhite=value.analysisReferenceWhite||1,hdrMaxMultiplier=value.hdrMaxMultiplier??S.curves.decodeDouble(1);
-    const sceneAnalysis=value.previewRange==='extended'?{data:Float32Array.from(frame.data,v=>frame.colorContract.storage==='f16'?S.fromHalf(v):v),sdrWhite,hdrMaxMultiplier,maximum:sdrWhite*hdrMaxMultiplier}:null;
-    return {width:copy.width,height:copy.height,data:Uint8ClampedArray.from(copy.data,v=>v*255),...(sceneAnalysis?{sceneAnalysis}:{}),analysisOf:{processingModel:S.model,sourceKey:copy.presentation.sourceKey,colorSpace:'srgb',transfer:'srgb',mode:sceneAnalysis?'hdr-tools':'sdr',brightness:100,workingSpace:sceneAnalysis?'scene-linear-dwg':'srgb',displayMapping:'excluded'}};
+    const sceneAnalysis={data:pixels,sdrWhite,hdrMaxMultiplier,maximum:sdrWhite*hdrMaxMultiplier};
+    const analysisOf={processingModel:S.model,sourceKey:frame.sourceKey||S.sourceKey(frame.colorContract),colorSpace:'srgb',transfer:'srgb',mode:'hdr-tools',brightness:100,workingSpace:'scene-linear-dwg',displayMapping:'excluded'};
+    const matrix=S.matrix('dwg','srgb').map(r=>r.map(f)),rgb=new Float64Array(3);
+    function convert(start,end){
+      for(let i=start;i<end;i+=4){
+        if(half)for(let j=i;j<i+4;j++)pixels[j]=S.fromHalf(frame.data[j]);
+        const r=pixels[i],g=pixels[i+1],b=pixels[i+2],alpha=pixels[i+3];
+        if(r===g&&g===b){rgb[0]=r;rgb[1]=g;rgb[2]=b;}
+        else{
+          rgb[0]=row(matrix[0],r,g,b);
+          rgb[1]=row(matrix[1],r,g,b);
+          rgb[2]=row(matrix[2],r,g,b);
+        }
+        if(mappingParameters.renderTransform!=='clip')mapReference(rgb);
+        data[i]=referenceByte(rgb[0]);data[i+1]=referenceByte(rgb[1]);data[i+2]=referenceByte(rgb[2]);
+        if(!(alpha>=0&&alpha<=1))throw Object.assign(Error('Invalid scene alpha'),{code:'NONFINITE_SCENE'});
+        data[i+3]=alpha*255;
+      }
+    }
+    return {convert,result:{width,height,data,sceneAnalysis,analysisOf}};
+  }
+  async function workerAnalysis(frame,value,checkpoint,owned=true){
+    const {convert,result}=extendedAnalysis(frame,value,owned);
+    for(let start=0;start<result.data.length;start+=8192){
+      convert(start,Math.min(start+8192,result.data.length));
+      await checkpoint();
+    }
+    return result;
+  }
+  function analysis(frame,value={}){
+    if(value.previewRange==='extended'){
+      const {convert,result}=extendedAnalysis(frame,value);
+      convert(0,result.data.length);
+      return result;
+    }
+    const copy=display(frame,{...value,displaySpace:'srgb',displayProfile:null,colorSpace:'srgb',mode:'sdr',mapping:undefined,mappingParameters:M.parameters({brightness:100,previewRange:value.previewRange??'sdr',renderTransform:value.renderTransform??value.mappingParameters?.renderTransform})});
+    return {width:copy.width,height:copy.height,data:Uint8ClampedArray.from(copy.data,v=>v*255),analysisOf:{processingModel:S.model,sourceKey:copy.presentation.sourceKey,colorSpace:'srgb',transfer:'srgb',mode:'sdr',brightness:100,workingSpace:'srgb',displayMapping:'excluded'}};
   }
   function assertCopy(copy){const p=copy?.presentation;if(copy?.processingModel!=='display-copy-v1'||p?.version!==1||p.rgbScale!==1||p.alphaScale!==1||p.transfer!=='srgb-signed'||!['srgb','display-p3'].includes(p.colorSpace)||!(copy.data instanceof Float32Array))throw failure(t('scene.presentation.scale.error', null, 'scale1 display copy가 필요합니다.'));return p;}
   function surface(canvas,value){
@@ -62,5 +146,5 @@
     for(let y=0;y<height;y++)for(let x=0;x<width;x++){const i=(Math.min(frame.height-1,Math.floor(y/ratio))*frame.width+Math.min(frame.width-1,Math.floor(x/ratio)))*4;for(let k=0;k<4;k++)data[(y*width+x)*4+k]=frame.colorContract.storage==='f16'?S.fromHalf(frame.data[i+k]):frame.data[i+k];}
     return display({...frame,width,height,data,colorContract:{...frame.colorContract,storage:'f32'}},{colorSpace:'srgb',mode:'sdr'});
   }
-  return {preferences,matrix,display,analysis,surface,paintFrame,paint,assertCopy,thumbnail};
+  return {preferences,matrix,display,analysis,workerAnalysis,surface,paintFrame,paint,assertCopy,thumbnail};
 });

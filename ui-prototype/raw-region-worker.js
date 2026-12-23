@@ -54,6 +54,12 @@ self.onmessage = async ({data:message}) => {
       if(scene){await (loading||loadScene());}
       let sample,developer;
       if(scene && image.mosaic){
+        // The retained plane is sensor-sized. The sampler alone inverts
+        // display ROIs and rotates the demosaiced leases.
+        if(image.storage!==image.colorContract.storage||
+           image.width!==(image.mosaic.displayWidth??image.width)||
+           image.height!==(image.mosaic.displayHeight??image.height))
+          throw Object.assign(Error('Invalid Bayer display or storage contract'),{code:'SCENE_RAW_UNSUPPORTED'});
         const {mosaicSampler,SceneRawDeveloper}=await import('./scene-raw-gpu.js');
         developer=await warming||new SceneRawDeveloper();
         sample=mosaicSampler(image,developer);
@@ -86,6 +92,7 @@ self.onmessage = async ({data:message}) => {
       if(error.code!=='SCENE_HALF_RANGE_OVERFLOW'||!developer||image.storage!=='f16')throw error;
       // Discard every half row. Keep the promoted contract for subsequent reads.
       image.storage='f32';
+      image.storageReason='half-range-promotion';
       delete image.range;
       image.colorContract={...image.colorContract,storage:'f32'};
       source.sample=(await import('./scene-raw-gpu.js')).mosaicSampler(image,developer);

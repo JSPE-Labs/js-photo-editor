@@ -1,33 +1,64 @@
 import LibRawModule from './vendor/libraw-wasm/libraw.js';
 import './raw-frame.js';
-// Start compiling during the demo fetch. Await the same pipeline only after
-// sensor unpack, so slow devices do not serialize the two stages.
-const warming=self.name==='scene-open'?import('./scene-raw-gpu.js').then(async({SceneRawDeveloper})=>{
-  const developer=new SceneRawDeveloper(),start=performance.now();
+// Only device/pipelines survive a job. Never capture a LibRaw instance,
+// its shared heap, the input File or unpacked pixels in this promise.
+let warming,cached;
+function warmDeveloper(){
+  if(cached?.lost||cached?.error){cached.dispose();cached=null;warming=null;}
+  if(cached)return {developer:cached,compileMs:0};
+  return warming??=import('./scene-raw-gpu.js').then(async({SceneRawDeveloper})=>{
+    const developer=new SceneRawDeveloper(),start=performance.now();
+    try{
+      await developer.initialize();cached=developer;
+      return {developer,compileMs:performance.now()-start};
+    }catch{developer.dispose();return null;}
+  }).catch(()=>null).then(value=>{if(!value)warming=null;return value;});
+}
+if(self.name==='scene-open')warmDeveloper();
+
+// The bundled Emscripten pthread mailbox otherwise leaves a waitAsync
+// promise rooted after raw.delete(), retaining the entire shared heap.
+// Select its built-in message fallback only during factory initialization
+// in this dedicated, single-job decoder. Restore before unpack/development.
+async function createDecoder(factory,wasmMemory,reusable){
+  const wait=Atomics.waitAsync;
+  if(!reusable||!wait)return factory({wasmMemory});
   try{
-    await developer.initialize();
-    return {developer,compileMs:performance.now()-start};
-  }catch{developer.dispose();return null;}
-}).catch(()=>null):null;
-self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,retentionPolicy,sourceId,generation,rawBackend='auto',storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}})=>{
+    Atomics.waitAsync=undefined;
+    return await factory({wasmMemory});
+  }finally{Atomics.waitAsync=wait;}
+}
+self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,retentionPolicy,fitGrid,sourceId,generation,rawBackend='auto',storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}})=>{
   let raw, gpuSession;
   try {
-    const start=performance.now(), wasmMemory=new WebAssembly.Memory({initial:4096,maximum:32768,shared:true});
+    const start=performance.now();
+    let wasmMemory=new WebAssembly.Memory({initial:4096,maximum:32768,shared:true});
     const legacyDevelop=mode==='rgb16'&&sourceDevelop!==undefined;
     // Fetch the scene module graph while LibRaw starts, keeping the WASM
     // heap owned by this single decode (and disposable on cancellation).
     const scene=mode==='scene'?import('./scene-raw-producer.js'):null;
     scene?.catch(()=>{});
+    const needsGPU=scene&&!sourceDevelop?.rawDelta&&(fitGrid!==undefined||retentionPolicy!=='exact-bayer-on-demand');
+    const warm=needsGPU?warmDeveloper():null;
     const factory=mode==='scene'||legacyDevelop?(await import('./vendor/libraw-scene/libraw.js')).default:LibRawModule;
-    const module=await factory({wasmMemory}), ready=performance.now();
+    let module=await createDecoder(factory,wasmMemory,scene&&regionSource&&!sourceDevelop?.rawDelta);
+    const ready=performance.now();
     raw=new module.LibRaw();
-    const bytes=new Uint8Array(await file.arrayBuffer()), read=performance.now();
+    let bytes=new Uint8Array(await file.arrayBuffer());
+    const read=performance.now();
     if(mode==='scene'||legacyDevelop){
       const produce=legacyDevelop?(await import('./legacy-raw-nr-producer.mjs')).produceLegacyNR:(await scene).produceScene;
       const onMosaic=retentionPolicy==='exact-bayer-on-demand'?undefined:
         ()=>self.postMessage({type:'warm-mosaic',sourceId,generation});
-      const result=await produce(raw,bytes,{regionSource,retentionPolicy,onMosaic,sourceId,generation,storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming});
-      self.postMessage({type:'decoded',sourceId,generation,...result,metrics:{...result.metrics,fileBytes:file.size,initMs:ready-start,readMs:read-ready,wasmHeapBytes:wasmMemory.buffer.byteLength,totalWorkerMs:performance.now()-start}},[result.image.data.buffer]);return;
+      const result=await produce(raw,bytes,{regionSource,retentionPolicy,fitGrid,onMosaic,sourceId,generation,
+        storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming:warm});
+      const wasmHeapBytes=wasmMemory.buffer.byteLength;
+      raw.delete();raw=null;module=null;wasmMemory=null;bytes=null;
+      const transfer=[result.image.data.buffer];
+      if(result.initialFit)transfer.push(result.initialFit.data.buffer);
+      self.postMessage({type:'decoded',sourceId,generation,...result,metrics:{...result.metrics,fileBytes:file.size,
+        initMs:ready-start,readMs:read-ready,wasmHeapBytes,totalWorkerMs:performance.now()-start}},transfer);
+      return;
     }
     const settings={outputBps:16,outputColor:1,gamm:[1,1,0,0,0,0],useCameraWb:true,useAutoWb:false,noAutoBright:true,halfSize:mode==='rgb16'?false:halfSize,userQual:3,noInterpolation:false,userFlip:-1};
     raw.open(bytes,settings);

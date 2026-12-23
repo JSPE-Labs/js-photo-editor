@@ -34,14 +34,14 @@ if (window.editorMode === 'demo') {
       throw Error(t('catalog.demo.pathError', null, '데모 사진 경로가 올바르지 않습니다.'));
     return url;
   }
-  async function read(path,signal) {
+  async function read(path,signal,onHeaders) {
     const url = assetURL(path);
     signal?.throwIfAborted();
     let cache;
     try {
       cache = await window.caches?.open(name);
       const hit = await cache?.match(url);
-      if (hit?.status === 200) return await hit.blob();
+      if (hit?.status === 200) { const blob=await hit.blob(); onHeaders?.(hit.headers); return blob; }
     } catch { /* Private browsing or unavailable storage. */ }
     signal?.throwIfAborted();
     const response = await fetch(url,{signal});
@@ -50,11 +50,22 @@ if (window.editorMode === 'demo') {
     signal?.throwIfAborted();
     if (!blob.size) throw Error(t('catalog.demo.emptyError', null, '데모 원본이 비어 있습니다.'));
     // Store the completed body, never a cancelled or partial response.
-    try { await cache?.put(url,new Response(blob)); } catch { /* Quota is optional. */ }
+    try {
+      if(cache){
+        const headers=new Headers({'X-JSPE-Asset-Version':crypto.randomUUID()});
+        await cache.put(url,new Response(blob,{headers}));
+        onHeaders?.(headers);
+      }
+    } catch { /* Quota is optional. */ }
     return blob;
   }
   window.demoAssets = {
     read,
+    async version(path) {
+      const cache=await window.caches?.open(name);
+      const hit=await cache?.match(assetURL(path));
+      return hit?.status===200?hit.headers.get('X-JSPE-Asset-Version'):null;
+    },
     async discard(paths) {
       try {
         const cache = await window.caches?.open(name);

@@ -4,8 +4,9 @@ function rawShader(normalized){
   return `
 struct Params {
   size:vec4u, // sensor width, height, halo start, halo rows
-  core:vec4u, // output start, output rows, four-site Bayer phase, reserved
-  camera:array<vec4f,3>, black:vec4f, white:vec4f, wb:vec4f
+  core:vec4u, // output start/rows (fit half: core width/height), Bayer phase, flip
+  camera:array<vec4f,3>, black:vec4f, white:vec4f, wb:vec4f,
+  tile:vec4u // mosaic pitch and base in samples, core left and top in tile
 };
 @group(0) @binding(0) var<storage,read> mosaic:array<${normalized?'f32':'u32'}>;
 @group(0) @binding(1) var<storage,read_write> greens:array<f32>;
@@ -23,7 +24,7 @@ fn mirror(t:vec2i)->vec2i {let end=vec2i(p.size.xy)-1;return end-abs(end-abs(t))
 fn sensor(t:vec2i)->f32 {
   let xy=mirror(t);
   let c=cfa4(xy);
-  let i=u32(xy.y)*p.size.x+u32(xy.x);
+  let i=p.tile.y+u32(xy.y)*p.tile.x+u32(xy.x);
   ${normalized?'let q=mosaic[i];':`
   let dn=f32((mosaic[i>>1u]>>((i&1u)*16u))&65535u);
   let q=(dn-p.black[c])/(p.white[c]-p.black[c]);`}
@@ -99,9 +100,8 @@ fn recover(q:vec3f,measured:vec3f)->vec3f {
  let donor=.5*(j+k+w.yzx*pos(k-j)+w.zxy*pos(j-k))-bias*(pos(dif)*(1.-w.zxy)+pos(-dif)*(1.-w.yzx));
  return soft+w*pos(donor-soft);
 }
-@compute @workgroup_size(128) fn colorPass(@builtin(global_invocation_id) id:vec3u){
- let n=id.x;if(n>=p.size.x*p.core.y){return;}
- let t=vec2i(i32(n%p.size.x),i32(n/p.size.x+p.core.x));let c=color(t);
+fn developColor(t:vec2i)->vec3f {
+ let c=color(t);
  var peak=sensor(t);
  for(var j=-1;j<=1;j++){for(var i=-1;i<=1;i++){peak=max(peak,sensor(t+vec2i(i,j)));}}
  let g=green(t);
@@ -128,10 +128,83 @@ fn recover(q:vec3f,measured:vec3f)->vec3f {
  q[c]=measured[c];
  }
  let v=recover(q,q*p.wb.xyz);
- outputRGB[n]=vec4f(dot(p.camera[0].xyz,v),dot(p.camera[1].xyz,v),dot(p.camera[2].xyz,v),1);
+ return vec3f(dot(p.camera[0].xyz,v),dot(p.camera[1].xyz,v),dot(p.camera[2].xyz,v));
 }
+@compute @workgroup_size(128) fn colorPass(@builtin(global_invocation_id) id:vec3u){
+ let n=id.x;if(n>=p.size.x*p.core.y){return;}
+ let t=vec2i(i32(n%p.size.x),i32(n/p.size.x+p.core.x));
+ outputRGB[n]=vec4f(developColor(t),1);
+}
+${normalized?'':fitHalfShader}
 `;
 }
+
+// Only colorFitHalfPass uses this view of binding 2. The first 16 bytes
+// are cleared per stripe and travel in the same copy/map as the pixels.
+const fitHalfShader=`
+struct FitOutput {
+  inverseMin:atomic<u32>, high:atomic<u32>, negative:atomic<u32>, aboveOne:atomic<u32>,
+  pixels:array<vec2u>
+};
+@group(0) @binding(2) var<storage,read_write> fitOut:FitOutput;
+var<workgroup> partials:array<vec4u,128>;
+
+// Integer RNE avoids implementation-dependent half conversion and flushing.
+// Out-of-range stripes are rejected using the original f32 keys below.
+fn f32ToHalfRne(v:f32)->u32 {
+ let bits=bitcast<u32>(v);
+ let sign=(bits>>16u)&0x8000u;
+ let a=bits&0x7fffffffu;
+ if(a<0x33000000u){return sign;}
+ if(a>0x477fe000u){return sign|0x7c00u;}
+ if(a>=0x38800000u){
+   return sign|((a-0x38000000u+0xfffu+((a>>13u)&1u))>>13u);
+ }
+ let shift=126u-(a>>23u);
+ let m=(a&0x7fffffu)|0x800000u;
+ let bias=(1u<<(shift-1u))-1u+((m>>shift)&1u);
+ return sign|((m+bias)>>shift);
+}
+fn ordered(v:f32)->u32 {
+ let b=bitcast<u32>(v);
+ return select(b^0x80000000u,~b,b>=0x80000000u);
+}
+@compute @workgroup_size(128) fn colorFitHalfPass(
+ @builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
+ let n=id.x;
+ let w=p.core.x;let h=p.core.y;let flip=p.core.w;
+ var stats=vec4u(0u);
+ if(n<w*h){
+   let x=n%w;let y=n/w;
+   let v=developColor(vec2i(p.tile.zw+vec2u(x,y)));
+   let dx=select(x,w-1u-x,(flip&1u)!=0u);
+   let dy=select(y,h-1u-y,(flip&2u)!=0u);
+   let dst=select(dy*w+dx,dx*h+dy,flip>=4u);
+   fitOut.pixels[dst]=vec2u(f32ToHalfRne(v.r)|(f32ToHalfRne(v.g)<<16u),f32ToHalfRne(v.b));
+
+   // NaNs and infinities sort outside the finite interval. Both signs of
+   // zero are distinct for extrema but neither increments the negative count.
+   let k=vec3u(ordered(v.r),ordered(v.g),ordered(v.b));
+   let neg=select(vec3u(0u),vec3u(1u),k<vec3u(0x7fffffffu));
+   let over=select(vec3u(0u),vec3u(1u),k>vec3u(0xbf800000u));
+   stats=vec4u(~min(k.x,min(k.y,k.z)),max(k.x,max(k.y,k.z)),
+               neg.x+neg.y+neg.z,over.x+over.y+over.z);
+ }
+ partials[lane]=stats;
+ for(var step=64u;step>0u;step=step>>1u){
+   workgroupBarrier();
+   if(lane<step){
+     let a=partials[lane];let b=partials[lane+step];
+     partials[lane]=vec4u(max(a.xy,b.xy),a.zw+b.zw);
+   }
+ }
+ if(lane==0u){
+   let s=partials[0];
+   atomicMax(&fitOut.inverseMin,s.x);atomicMax(&fitOut.high,s.y);
+   atomicAdd(&fitOut.negative,s.z);atomicAdd(&fitOut.aboveOne,s.w);
+ }
+}
+`;
 
 export const sceneRawShader=rawShader(false);
 export const sceneNormalizedRawShader=rawShader(true);

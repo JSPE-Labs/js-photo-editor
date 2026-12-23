@@ -5,34 +5,38 @@ import './ainr-execution.js';import './raw-delta-work.js';
 import './scene-source-wb.js';
 import './scene-raw-profile.js';
 import './scene-normalized-bayer.js';
+import './raw-frame.js';
+import './scene-region.js';
 
 // Scatter developed sensor rows directly into upright RGB without a second full frame.
 function copyStripe(values,data,{width:w,height:h,flip},top,count,lease){
   // LibRaw flips the sensor axes before the optional transpose.
   const swap=flip>=4,step=(flip&1?-1:1)*(swap?h:1);
   const xOrigin=flip&1?w-1:0,block=swap?32:w;
-  let min=Infinity,max=-Infinity;
+  let min=Infinity,max=-Infinity,negative=0,aboveOne=0;
   const core=lease?.core;
   for(let x0=0;x0<w;x0+=block){
     const end=Math.min(x0+block,w);
     for(let y=top;y<top+count;y++){
       const row=flip&2?h-1-y:y;
       const start=swap?xOrigin*h+row:row*w+xOrigin;
-      const coreRow=!core||(y>=core.top&&y<core.bottom);
-      let dst=(start+x0*step)*3,src=((y-top)*w+x0)*4;
-      for(let x=x0;x<end;x++,src+=4,dst+=step*3){
+      // Ignore halo output, including any artifacts at artificial tile edges.
+      if(core&&(y<core.top||y>=core.bottom))continue;
+      const first=core?Math.max(x0,core.left):x0,last=core?Math.min(end,core.right):end;
+      let dst=(start+first*step)*3,src=((y-top)*w+first)*4;
+      for(let x=first;x<last;x++,src+=4,dst+=step*3){
         const r=values[src],g=values[src+1],b=values[src+2];
         if(lease){
-          // Validate every RGB store, but only the requested core determines
-          // row precision. Demosaic halo pixels can differ at tile edges.
           if(!Number.isFinite(r)||!Number.isFinite(g)||!Number.isFinite(b))
             throw Object.assign(Error('Scene contains NaN/Infinity'),{code:'NONFINITE_SCENE'});
-          if(lease.half){
-            const maxAbs=Math.max(Math.abs(r),Math.abs(g),Math.abs(b));
-            if(maxAbs>65504)throw Object.assign(Error('Scene stripe exceeds binary16 range'),{code:'SCENE_HALF_RANGE_OVERFLOW',maxAbs});
-          }
-          if(coreRow&&(!core||(x>=core.left&&x<core.right))){
-            min=Math.min(min,r,g,b);max=Math.max(max,r,g,b);
+          if(r<min)min=r;if(g<min)min=g;if(b<min)min=b;
+          if(r>max)max=r;if(g>max)max=g;if(b>max)max=b;
+          // Match Math.min/max on ties between +0 and -0.
+          if(min===0&&(Object.is(r,-0)||Object.is(g,-0)||Object.is(b,-0)))min=-0;
+          if(max===0&&(Object.is(r,0)||Object.is(g,0)||Object.is(b,0)))max=0;
+          if(lease.half&&(min < -65504||max>65504))halfOverflow(min,max);
+          if(lease.counts){
+            negative+=(r<0)+(g<0)+(b<0);aboveOne+=(r>1)+(g>1)+(b>1);
           }
           if(lease.manualHalf){
             data[dst]=SceneColor.toHalf(r);data[dst+1]=SceneColor.toHalf(g);data[dst+2]=SceneColor.toHalf(b);
@@ -44,9 +48,28 @@ function copyStripe(values,data,{width:w,height:h,flip},top,count,lease){
     }
   }
   if(lease){
+    if(lease.counts){lease.range.negative+=negative;lease.range.aboveOne+=aboveOne;}
     lease.range.min=Math.min(lease.range.min,min);
     lease.range.max=Math.max(lease.range.max,max);
   }
+}
+
+function halfOverflow(min,max){
+  throw Object.assign(Error('Scene stripe exceeds binary16 range'),{code:'SCENE_HALF_RANGE_OVERFLOW',maxAbs:Math.max(-min,max)});
+}
+
+const FIT_HEADER_BYTES=16;
+function mergeFitRange(mapped,range){
+  const [inverseMin,high,negative,aboveOne]=new Uint32Array(mapped,0,4);
+  // Invert the shader's sortable keys. Even a single NaN/Inf becomes
+  // an endpoint, so the extrema also encode both rejection conditions.
+  const bits=key=>key<0x80000000?~key:key^0x80000000;
+  const [min,max]=new Float32Array(Uint32Array.of(bits(~inverseMin>>>0),bits(high)).buffer);
+  if(!Number.isFinite(min)||!Number.isFinite(max))
+    throw Object.assign(Error('Scene contains NaN/Infinity'),{code:'NONFINITE_SCENE'});
+  if(min < -65504||max>65504)halfOverflow(min,max);
+  range.min=Math.min(range.min,min);range.max=Math.max(range.max,max);
+  range.negative+=negative;range.aboveOne+=aboveOne;
 }
 
 // LibRaw may encode both greens as 1. Match the normalized Bayer contract
@@ -93,12 +116,14 @@ export class SceneRawDeveloper {
     }
     check();const d=this.device,module=d.createShaderModule({code:kind==='normalized'?sceneNormalizedRawShader:sceneRawShader}),info=await module.getCompilationInfo(),errors=info.messages.filter(m=>m.type==='error');if(errors.length)throw Error(errors.map(m=>m.message).join('\n'));
     check();const layout=d.createPipelineLayout({bindGroupLayouts:[this.layout]});
-    this.pipelines=await Promise.all(['greenPass','colorPass'].map(entryPoint=>d.createComputePipelineAsync({layout,compute:{module,entryPoint}})));check();this.pipelineCache.set(kind,this.pipelines);
+    const entries=['greenPass','colorPass'];
+    if(kind==='u16')entries.push('colorFitHalfPass');
+    this.pipelines=await Promise.all(entries.map(entryPoint=>d.createComputePipelineAsync({layout,compute:{module,entryPoint}})));check();this.pipelineCache.set(kind,this.pipelines);
   }
   buffer(size,usage){const b=this.device.createBuffer({size:Math.ceil(size/4)*4,usage});this.resources.push(b);return b;}
   async develop(packet,metadata,options={}){return this.run(packet,metadata,options);}
   async developNormalized(frame,packet,metadata,options={}){return this.run(packet,metadata,options,frame);}
-  async run(packet,metadata,{cancelled=()=>false,storage='f16',sourceDevelop,identity,byteBudget,regionRows=false,regionCore}={},normalizedFrame){
+  async run(packet,metadata,{cancelled=()=>false,storage='f16',sourceDevelop,identity,byteBudget,regionRows=false,regionCore,fit}={},normalizedFrame){
     if(this.busy)throw Object.assign(Error('Scene developer already owns an active input lease'),{code:'SCENE_BUSY'});
     this.busy=true;
     const check=()=>{if(cancelled()||this.disposed)throw Object.assign(Error('Scene RAW cancelled'),{name:'AbortError',code:'ABORTED'});if(this.lost||this.error)throw this.error||Object.assign(Error('Scene GPU lost'),{code:'SCENE_GPU_LOST'});};
@@ -108,25 +133,31 @@ export class SceneRawDeveloper {
     const preparedAt=performance.now();
     await this.initialize(normalized?'normalized':'u16',check);check();
     const d=this.device,initialized=performance.now();
-    const packed=normalized?normalized.data:SceneRawProfile.packActive(packet,profile);
-    // Keep the validated NR lease even on devices with smaller dispatch limits.
-    const halo=6,uniformBytes=128,limit=Math.min(d.limits.maxStorageBufferBindingSize,d.limits.maxBufferSize);
-    let stripe=512,rows,outputBytes,stages;
+    const swap=profile.flip>=4,displayWidth=swap?h:w,displayHeight=swap?w:h;
+    const packedFit=!!fit&&storage==='f16'&&!normalized;
+    const halo=fit?4:6,uniformBytes=144,limit=Math.min(d.limits.maxStorageBufferBindingSize,d.limits.maxBufferSize);
+    const planeBytes=normalized?normalized.data.byteLength:Math.ceil(w*h/2)*4;
+    const tiledUpload=fit&&planeBytes>limit&&!normalized;
+    // Cold tiles follow display rows even for rotations. Only the green
+    // scratch and the fallback input need space for CFA-aligned halos.
+    let stripe=512,greenPixels,outputBytes,rawBytes,stages;
     for(;;){
-      rows=Math.min(h,stripe+2*halo);
-      outputBytes=w*Math.min(h,stripe)*16;
-      stages=h>stripe?2:1;
-      const bytes=()=>packed.byteLength+w*rows*4+outputBytes*(1+stages)+uniformBytes;
+      greenPixels=fit?displayWidth*Math.min(displayHeight,stripe+10):w*Math.min(h,stripe+2*halo);
+      outputBytes=packedFit?FIT_HEADER_BYTES+displayWidth*Math.min(displayHeight,stripe)*8:
+        (fit?greenPixels:w*Math.min(h,stripe))*16;
+      rawBytes=tiledUpload?Math.ceil(greenPixels/2)*4:planeBytes;
+      stages=(fit?displayHeight:h)>stripe?2:1;
+      const bytes=()=>rawBytes+greenPixels*4+outputBytes*(1+stages)+uniformBytes;
       if(normalized&&bytes()>normalized.budget.gpuBytes)stages=1;
-      if(Math.max(packed.byteLength,w*rows*4,outputBytes)<=limit&&
-         w*rows<=128*d.limits.maxComputeWorkgroupsPerDimension&&
+      if(Math.max(rawBytes,greenPixels*4,outputBytes)<=limit&&
+         greenPixels<=128*d.limits.maxComputeWorkgroupsPerDimension&&
          (!normalized||bytes()<=normalized.budget.gpuBytes))break;
       if(stripe<=16)throw Object.assign(Error('Scene GPU binding budget'),{code:'SCENE_GPU_BUDGET'});
       stripe/=2;
     }
     const usage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST;
-    const raw=this.buffer(packed.byteLength,usage),green=this.buffer(w*rows*4,GPUBufferUsage.STORAGE);
-    const out=this.buffer(outputBytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC);
+    const raw=this.buffer(rawBytes,usage),green=this.buffer(greenPixels*4,GPUBufferUsage.STORAGE);
+    const out=this.buffer(outputBytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|(packedFit?GPUBufferUsage.COPY_DST:0));
     const uniform=this.buffer(uniformBytes,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);
     const staging=Array.from({length:stages},()=>this.buffer(outputBytes,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ));
     const group=d.createBindGroup({layout:this.layout,entries:[raw,green,out,uniform].map((buffer,binding)=>({binding,resource:{buffer}}))});
@@ -134,37 +165,69 @@ export class SceneRawDeveloper {
     for(let i=0;i<3;i++)f.set(profile.cameraToDWG[i],8+i*4);
     f.set(profile.black,20);f.set(profile.white,24);f.set(profile.wb,28);
     u[6]=bayerPhase(profile.filters);
-    d.queue.writeBuffer(raw,0,packed);
+    u[7]=profile.flip??0;
+    if(!tiledUpload)d.queue.writeBuffer(raw,0,normalized?normalized.data:SceneRawProfile.packActive(packet,profile));
+    const upload=tiledUpload?new Uint16Array(rawBytes/2):null;
+    const passes=packedFit?[this.pipelines[0],this.pipelines[2]]:this.pipelines.slice(0,2);
+    let readbackBytes=0,stripeStoreMs=0;
     // A lease cannot promote independently of the other stripes.
-    const halfRows=regionRows&&storage==='f16';
+    const halfRows=(fit||regionRows)&&storage==='f16';
     const manualHalf=halfRows&&typeof Float16Array!=='function';
-    const lease=regionRows&&(halfRows||storage==='f32')
-      ?{half:halfRows,manualHalf,core:regionCore,range:{min:Infinity,max:-Infinity}}:null;
+    const lease=(fit||regionRows)&&(halfRows||storage==='f32')
+      ?{half:halfRows,manualHalf,core:regionCore,counts:!!fit,range:{min:Infinity,max:-Infinity,...(fit?{negative:0,aboveOne:0}:{})}}:null;
     const ArrayType=halfRows?(manualHalf?Uint16Array:Float16Array):Float32Array;
-    const data=new ArrayType(w*h*3);
-    const submit=(top,buffer)=>{
-      check();const count=Math.min(stripe,h-top),startY=Math.max(0,top-halo),tileRows=Math.min(h,top+count+halo)-startY;
-      u.set([w,h,startY,tileRows,top,count]);d.queue.writeBuffer(uniform,0,params);
+    const data=packedFit?null:new ArrayType((fit?greenPixels:w*h)*3);
+    const rgb=data&&halfRows&&!manualHalf?new Uint16Array(data.buffer):data;
+    const submit=(offset,buffer)=>{
+      check();
+      const tile=fit?sensorTile(profile,0,offset,displayWidth,Math.min(displayHeight,offset+stripe)):null;
+      const {width:columns,height:lines}=tile||profile;
+      const top=tile?0:offset,count=tile?lines:Math.min(stripe,h-top);
+      const startY=Math.max(0,top-halo),tileRows=Math.min(lines,top+count+halo)-startY;
+      if(tiledUpload){
+        let src=(packet.top_margin+tile.y)*packet.raw_width+packet.left_margin+tile.x;
+        for(let y=0;y<lines;y++,src+=packet.raw_width)
+          upload.set(packet.data.subarray(src,src+columns),y*columns);
+        d.queue.writeBuffer(raw,0,upload,0,Math.ceil(columns*lines/2)*2);
+      }
+      const core=tile?.core;
+      const colorWidth=packedFit?core.right-core.left:columns;
+      const colorRows=packedFit?core.bottom-core.top:count;
+      u.set([columns,lines,startY,tileRows,packedFit?colorWidth:top,colorRows]);
+      // The tile origin is even on both axes. Preserve local CFA and mirror
+      // coordinates while addressing the full packed sensor, even at odd pitch.
+      u.set([tiledUpload?columns:w,tile&&!tiledUpload?tile.y*w+tile.x:0,core?.left??0,core?.top??0],32);
+      d.queue.writeBuffer(uniform,0,params);
       const encoder=d.createCommandEncoder();
-      for(const [i,pipeline] of this.pipelines.entries()){
+      if(packedFit)encoder.clearBuffer(out,0,FIT_HEADER_BYTES);
+      for(const [i,pipeline] of passes.entries()){
         const pass=encoder.beginComputePass();
         pass.setPipeline(pipeline);pass.setBindGroup(0,group);
-        pass.dispatchWorkgroups(Math.ceil(w*(i===0?tileRows:count)/128));pass.end();
+        pass.dispatchWorkgroups(Math.ceil((i===0?columns*tileRows:colorWidth*colorRows)/128));pass.end();
       }
-      const bytes=w*count*16;
+      const bytes=packedFit?FIT_HEADER_BYTES+colorWidth*colorRows*8:columns*count*16;
+      readbackBytes+=bytes;
       encoder.copyBufferToBuffer(out,0,buffer,0,bytes);d.queue.submit([encoder.finish()]);
       const mapped=buffer.mapAsync(GPUMapMode.READ,0,bytes);
       // A cancelled previous stripe may release this buffer before we await it.
       mapped.catch(()=>{});
-      return {top,count,bytes,buffer,mapped};
+      return {top,count,bytes,buffer,mapped,tile,offset};
     };
     // The queue orders uniform writes and scratch reuse. Only readback
     // buffers need separate ownership while the CPU processes the last copy.
     const pending=[];
-    for(let top=0;top<h||pending.length;){
-      while(top<h&&pending.length<staging.length){
-        pending.push(submit(top,staging[(top/stripe)%staging.length]));
-        top+=stripe;
+    const extent=fit?displayHeight:h;
+    let next=0,leasedBuffer;
+    const releaseRows=()=>{
+      if(leasedBuffer){leasedBuffer.unmap();leasedBuffer=null;}
+    };
+    const consume=async()=>{
+      // sampleRows has finished the previous lease before asking for more.
+      // Unmap before reusing that staging slot for the next GPU copy.
+      releaseRows();
+      while(next<extent&&pending.length<staging.length){
+        pending.push(submit(next,staging[(next/stripe)%staging.length]));
+        next+=stripe;
       }
       const job=pending.shift(),{buffer,bytes,count}=job;
       try{
@@ -179,20 +242,41 @@ export class SceneRawDeveloper {
         throw error;
       }
       try{
-        check();const values=new Float32Array(buffer.getMappedRange(0,bytes));
-        copyStripe(values,data,profile,job.top,count,lease);
-      }finally{try{buffer.unmap();}catch{}}
-    }
-    check();const storeAt=performance.now(),swap=profile.flip>=4;
-    const result=lease?{data:halfRows&&!manualHalf?new Uint16Array(data.buffer):data,storage,range:lease.range}:SceneColor.store(data,storage);
+        check();const mapped=buffer.getMappedRange(0,bytes);
+        if(packedFit){
+          mergeFitRange(mapped,lease.range);
+          const pixels=new Uint16Array(mapped,FIT_HEADER_BYTES);
+          leasedBuffer=buffer;
+          return {left:0,top:job.offset,width:displayWidth,end:job.tile.lease.end,
+            data:pixels,channels:4,range:lease.range};
+        }
+        const values=new Float32Array(mapped);
+        const startCopy=performance.now();
+        if(fit)lease.core=job.tile.core;
+        copyStripe(values,data,job.tile||profile,job.top,count,lease);
+        stripeStoreMs+=performance.now()-startCopy;
+      }finally{if(leasedBuffer!==buffer)buffer.unmap();}
+      if(fit)return {...job.tile.lease,data:rgb,range:lease.range};
+    };
+    let initialFit;
+    if(fit){
+      const size={width:displayWidth,height:displayHeight};
+      try{
+        initialFit=await SceneRegion.sampleRows(size,fit.color,{x:0,y:0,...size},
+          fit.width,fit.height,{cancelled},consume);
+      }finally{releaseRows();}
+      lease.range.samples=w*h*3;
+    }else while(next<extent||pending.length)await consume();
+    check();const storeAt=performance.now();
+    const result=lease?{data:rgb,storage,range:lease.range}:SceneColor.store(data,storage);
     const producer=normalized?'scene-webgpu-f32-normalized-gradient-c1-v1':'scene-webgpu-f32-gradient-c1-v1';
-    return {image:{width:swap?h:w,height:swap?w:h,colors:3,...result},profile,...(normalized?{sourceStage:normalized.sourceStage}:{}),metrics:{
+    return {...(fit?{initialFit}:{image:{width:displayWidth,height:displayHeight,colors:3,...result}}),profile,...(normalized?{sourceStage:normalized.sourceStage}:{}),metrics:{
       highlightRecovery:{version:'pointwise-c1-camera-v1',mode:'gpu-pointwise',pixels:w*h},
       highlightRecoveryBytes:0,recoveryMs:0,producer,stripeRows:stripe,haloRows:halo,
-      ...(normalized?{validationMs:preparedAt-start,normalizationPasses:0,whiteBalancePasses:1,inputBytes:packed.byteLength,budget:normalized.budget}:{}),
-      computePrecision:'f32',sourceRange:result.range,storeMs:performance.now()-storeAt,gpuInitMs:initialized-preparedAt,
+      ...(normalized?{validationMs:preparedAt-start,normalizationPasses:0,whiteBalancePasses:1,inputBytes:planeBytes,budget:normalized.budget}:{}),
+      computePrecision:'f32',sourceRange:result.range,storeMs:fit?stripeStoreMs:performance.now()-storeAt,gpuInitMs:initialized-preparedAt,
       developMs:performance.now()-initialized,totalMs:performance.now()-start,
-      gpuBytes:this.resources.reduce((n,b)=>n+b.size,0),readbackBytes:w*h*16,
+      gpuBytes:this.resources.reduce((n,b)=>n+b.size,0),readbackBytes,
       adapter:{vendor:this.adapter.info?.vendor,architecture:this.adapter.info?.architecture}
     }};
     }catch(error){
@@ -211,38 +295,54 @@ export class SceneRawDeveloper {
   dispose(){this.disposed=true;this.releaseBuffers();this.pipelineCache.clear();this.device?.destroy();}
 }
 
-// The largest sensor dependency is three pixels (interpolated green uses
-// one neighbour and two further taps). Keep four and align to the CFA.
+// Invert copyStripe on half-open display intervals, then align *sensor*
+// origins. Local copyStripe uses the same flip on the halo-expanded tile.
+function sensorTile({width:w,height:h,flip=0},x,y,right,end){
+  const swap=flip>=4;
+  const axis=(a,b,n,reverse)=>{
+    if(reverse)[a,b]=[n-b,n-a];
+    const start=Math.max(0,Math.min(n-16,a-4))&~1;
+    const stop=Math.min(n,Math.max(start+16,b+4));
+    return {start,size:stop-start,first:a-start,last:b-start,display:reverse?n-stop:start};
+  };
+  const u=axis(swap?y:x,swap?end:right,w,flip&1);
+  const v=axis(swap?x:y,swap?right:end,h,flip&2);
+  return {x:u.start,y:v.start,width:u.size,height:v.size,flip,
+    core:{left:u.first,right:u.last,top:v.first,bottom:v.last},
+    lease:{left:swap?v.display:u.display,top:swap?u.display:v.display,width:swap?v.size:u.size,end}};
+}
+
 export function mosaicSampler(image,developer=new SceneRawDeveloper()) {
   const {width:w,height:h,mosaic,data,colorContract}=image;
-  if(!mosaic||mosaic.flip!==0||!(mosaic.filters>1000)||mosaic.colors!==3||mosaic.is_foveon||mosaic.bridge||colorContract?.sourceDevelop?.rawDelta||
+  if(!mosaic||!Number.isInteger(mosaic.flip)||mosaic.flip<0||mosaic.flip>7||!(mosaic.filters>1000)||mosaic.colors!==3||mosaic.is_foveon||mosaic.bridge||colorContract?.sourceDevelop?.rawDelta||
      !(data instanceof Uint16Array)||data.length!==mosaic.raw_width*mosaic.raw_height||
-     data.length>250_000_000||w!==mosaic.width||h!==mosaic.height)
+     data.length>250_000_000||w!==(mosaic.flip>=4?mosaic.height:mosaic.width)||h!==(mosaic.flip>=4?mosaic.width:mosaic.height)||
+     w!==(mosaic.displayWidth??w)||h!==(mosaic.displayHeight??h)||
+     mosaic.width!==(mosaic.sensorWidth??mosaic.width)||mosaic.height!==(mosaic.sensorHeight??mosaic.height))
     throw Object.assign(Error('Invalid retained Bayer source'),{code:'SCENE_RAW_UNSUPPORTED'});
   const color=AdvancedColorEngine.processing.colorContract(SceneColor.model,colorContract);
-  const origin=(start,limit)=>Math.max(0,Math.min(limit-16,Math.floor(start)-4))&~1;
   return async (region,width,height,options={})=>{
     const pipelineReused=developer.pipelineCache.has('u16');
     let stripes=0,peakGpuBytes=0,developedPixels=0;
     const readRows=async (y,bounds)=>{
-      const left=origin(bounds.x,w),top=origin(y,h);
-      const right=Math.min(w,Math.max(left+16,Math.ceil(bounds.x+bounds.width)+4));
-      const stride=right-left;
-      const rows=Math.min(502,Math.floor(2097152/stride));
-      const end=Math.min(y+rows,Math.ceil(bounds.y+bounds.height));
-      const bottom=Math.min(h,Math.max(top+16,end+4));
-      // packActive gathers just this rectangle from the retained sensor.
-      const geometry={width:stride,height:bottom-top,raw_width:mosaic.raw_width,raw_height:mosaic.raw_height,
-        left_margin:mosaic.left_margin+left,top_margin:mosaic.top_margin+top};
-      const regionCore={left:Math.floor(bounds.x)-left,right:Math.ceil(bounds.x+bounds.width)-left,
-        top:y-top,bottom:end-top};
+      // Match sampleRows' actual last interval. For instance (29/7)*7
+      // can touch one extra boundary pixel despite integer crop bounds.
+      const left=Math.floor(bounds.x);
+      const right=Math.min(w,Math.ceil(Math.max(bounds.x+bounds.width,region.x+width*(region.width/width))));
+      const bottom=Math.min(h,Math.ceil(Math.max(bounds.y+bounds.height,region.y+height*(region.height/height))));
+      const rows=Math.max(1,Math.min(502,Math.floor(2097152/(right-left+10))));
+      const end=Math.min(y+rows,bottom);
+      const tile=sensorTile(mosaic,left,y,right,end);
+      const geometry={width:tile.width,height:tile.height,raw_width:mosaic.raw_width,raw_height:mosaic.raw_height,
+        left_margin:mosaic.left_margin+tile.x,top_margin:mosaic.top_margin+tile.y};
+      const regionCore=tile.core;
       const result=await developer.develop({...geometry,data},{...mosaic,...geometry},{
         regionRows:true,regionCore,storage:color.storage,sourceDevelop:color.sourceDevelop,cancelled:options.cancelled});
       if(result.image.storage!==color.storage)throw Error('Scene stripe exceeds requested precision');
       stripes++;
-      developedPixels+=stride*(bottom-top);
+      developedPixels+=tile.width*tile.height;
       peakGpuBytes=Math.max(peakGpuBytes,result.metrics.gpuBytes);
-      return {data:result.image.data,left,top,width:stride,end,range:result.image.range};
+      return {data:result.image.data,...tile.lease,range:result.image.range};
     };
     const frame=await SceneRegion.sampleRows(image,color,region,width,height,options,readRows);
     const {maxTextureDimension2D,maxBufferSize,maxStorageBufferBindingSize}=developer.device.limits;

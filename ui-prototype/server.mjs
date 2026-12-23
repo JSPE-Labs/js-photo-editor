@@ -110,11 +110,18 @@ const server = http.createServer((request, response) => {
     stream.on('error',()=>response.destroy());
     stream.pipe(response);return;
   }
-  if(defaultRawCatalog.routes.has(request.url)) {
-    const entry=defaultRawCatalog.routes.get(request.url);
+  const pathname=request.url.split('?')[0];
+  if(defaultRawCatalog.routes.has(pathname)) {
+    const entry=defaultRawCatalog.routes.get(pathname);
+    let st;
+    try{st=statSync(entry.path,{bigint:true});}catch{response.writeHead(404).end();return;}
+    const headers={'Content-Type':entry.type,'Cache-Control':'no-store','Content-Length':String(st.size),
+      'X-JSPE-File-Size':String(st.size),'X-JSPE-File-Mtime':st.mtimeNs.toString()};
+    if(request.method==='HEAD'){response.writeHead(200,headers).end();return;}
     readFile(entry.path,(error,content)=>{
       if(error){response.writeHead(404).end(t('host.http.sample.error', null, 'Local sample unavailable'));return;}
-      response.writeHead(200,{'Content-Type':entry.type,'Cache-Control':'no-store'});response.end(content);
+      if(BigInt(content.length)!==st.size){response.writeHead(409).end();return;}
+      response.writeHead(200,headers);response.end(content);
     });return;
   }
   if(request.url==='/originals/manifest.json') {

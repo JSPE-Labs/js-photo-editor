@@ -15,7 +15,35 @@
   const aborted=()=>failure('ABORTED',t('raw.region.rawRegionOperationCancelled.error', null, 'RAW region operation cancelled'),'AbortError');
   const tokenMatches=(state,message)=>message.sourceId===state.sourceId && message.generation===state.generation;
 
+  function validBayer(image,m){
+    const {width:w,height:h,flip,raw_width:rw,raw_height:rh,left_margin:left,top_margin:top}=m;
+    return [w,h,flip,rw,rh,left,top].every(Number.isSafeInteger)&&flip>=0&&flip<=7&&w>=16&&h>=16&&
+      left>=0&&top>=0&&left+w<=rw&&top+h<=rh&&rw*rh<=250_000_000&&
+      image.colors===1&&image.data instanceof Uint16Array&&image.data.length===rw*rh&&
+      w===(m.sensorWidth??w)&&h===(m.sensorHeight??h)&&
+      image.width===(flip>=4?h:w)&&image.height===(flip>=4?w:h)&&
+      image.width===(m.displayWidth??image.width)&&image.height===(m.displayHeight??image.height);
+  }
+
   class RawRegionProvider {
+    static takeIdle(){
+      const worker=this.idleDecoder;
+      if(worker){
+        this.idleDecoder=null;clearTimeout(this.idleTimer);
+        worker.onerror=worker.onmessageerror=null;
+      }
+      return worker;
+    }
+    static releaseIdle(){this.takeIdle()?.terminate();}
+    static park(worker){
+      this.releaseIdle();
+      this.idleDecoder=worker;
+      worker.onmessage=null;
+      const release=()=>{if(this.idleDecoder===worker)this.releaseIdle();};
+      worker.onerror=worker.onmessageerror=release;
+      this.idleTimer=setTimeout(release,30000);
+      this.idleTimer.unref?.();
+    }
     constructor(defaults={}) {
       this.defaults=defaults;
       this.disposed=false;this.current=null;this.generations=new Map();this.nextJob=0;
@@ -23,12 +51,13 @@
     // Speculative compilation owns no file or pixels. The next open either
     // adopts the worker or cancels it (cache hit, failed download, switch).
     warmScene(signal){
-      if(this.disposed||this.current||this.warming||signal.aborted||this.defaults.retentionPolicy==='exact-bayer-on-demand')return;
+      if(RawRegionProvider.idleDecoder||this.disposed||this.current||this.warming||signal.aborted||this.defaults.retentionPolicy==='exact-bayer-on-demand')return;
       try{
         const worker=new Worker(new URL('raw-worker.js',scriptURL),{type:'module',name:'scene-open'});
         const cancel=()=>this.finishWarmup(false);
         const timer=setTimeout(cancel,10000);
         this.warming={worker,signal,cancel,timer};
+        root.addEventListener?.('pagehide',cancel,{once:true});
         signal.addEventListener('abort',cancel,{once:true});
         worker.onerror=cancel;
       }catch{/* open() still handles required worker errors. */}
@@ -36,16 +65,24 @@
     finishWarmup(adopt=false){
       if(!this.warming)return;
       const {worker,signal,cancel,timer}=this.warming;
+      root.removeEventListener?.('pagehide',cancel);
       this.warming=null;clearTimeout(timer);signal.removeEventListener('abort',cancel);
       if(adopt)return worker;
       worker.terminate();
     }
-    open({sourceId,generation,file,processingModel='legacy-encoded-srgb-v1',storage='f16',storagePolicy=storage,sourceRange,retentionPolicy=this.defaults.retentionPolicy,sourceDevelop,rawDeltaPayload,rawDeltaIdentity,whiteBalancePick}, {signal,coordinator=root.jspeExecutionCoordinator,onPromotion}={}) {
+    open({sourceId,generation,file,processingModel='legacy-encoded-srgb-v1',storage='f16',storagePolicy=storage,sourceRange,fitGrid,retentionPolicy=this.defaults.retentionPolicy,sourceDevelop,rawDeltaPayload,rawDeltaIdentity,whiteBalancePick}, {signal,coordinator=root.jspeExecutionCoordinator,onPromotion}={}) {
       if(this.disposed)return Promise.reject(failure('DISPOSED',t('raw.region.providerIsDisposed.error', null, 'Provider is disposed')));
       if(signal?.aborted)return Promise.reject(aborted());
       const scene=processingModel==='scene-dwg-v1',develop=scene||sourceDevelop!==undefined;
-      if(retentionPolicy!==undefined&&!['existing','exact-bayer-on-demand'].includes(retentionPolicy))
+      if(retentionPolicy!==undefined&&!['existing','exact-bayer-on-demand','exact-bayer-cold-fit'].includes(retentionPolicy))
         return Promise.reject(failure('INVALID_SOURCE','Unknown RAW retention policy'));
+      if(!scene||sourceDevelop?.rawDelta||whiteBalancePick!==undefined)fitGrid=undefined;
+      else if(fitGrid!==undefined){
+        const fitWidth=fitGrid?.fitWidth??fitGrid?.width,fitHeight=fitGrid?.fitHeight??fitGrid?.height;
+        if(![fitWidth,fitHeight].every(n=>Number.isSafeInteger(n)&&n>0&&n<=16384)||fitWidth*fitHeight>MAX_OUTPUT_PIXELS)
+          return Promise.reject(failure('INVALID_TARGET','Invalid Fit grid'));
+        fitGrid={fitWidth,fitHeight};
+      }
       let developKey;
       try{
         if(!scene&&whiteBalancePick!==undefined)throw failure('SCENE_SOURCE_DEVELOP_UNSUPPORTED',t('raw.region.whiteBalance.error', null, '원본 WB는 scene RAW에서만 지원합니다.'));
@@ -61,21 +98,31 @@
       if(!root.crossOriginIsolated)return Promise.reject(failure('ISOLATION_REQUIRED',t('raw.region.rawWasmRequiresCrossOriginIsolation.error', null, 'RAW WASM requires cross-origin isolation')));
       const current=this.current;
       if(current && sourceId===current.sourceId && generation===current.generation) {
-        if(file!==current.file||processingModel!==current.processingModel||(develop||current.develop)&&(storage!==current.storage||storagePolicy!==current.storagePolicy||retentionPolicy!==current.retentionPolicy||developKey!==current.developKey))return Promise.reject(failure('SOURCE_CONFLICT',t('raw.region.tokenConflict.error', null, 'Different File/model/storage/WB for same source token')));
+        if(file!==current.file||processingModel!==current.processingModel||(develop||current.develop)&&(storage!==current.storage||storagePolicy!==current.storagePolicy||retentionPolicy!==current.retentionPolicy||fitGrid?.fitWidth!==current.fitGrid?.fitWidth||fitGrid?.fitHeight!==current.fitGrid?.fitHeight||developKey!==current.developKey))return Promise.reject(failure('SOURCE_CONFLICT',t('raw.region.tokenConflict.error', null, 'Different File/model/storage/WB for same source token')));
         this.watchOpenAbort(current,signal);return current.promise;
       }
       if(generation <= (this.generations.get(sourceId) ?? -1))return Promise.reject(failure('STALE_SOURCE',t('raw.region.reopeningRequiresANewerGeneration.error', null, 'Reopening requires a newer generation')));
       if(current)this.closeSource(current,aborted());
       this.generations.set(sourceId,generation);
-      const state={sourceId,generation,file,processingModel,storage,storagePolicy,sourceRange,coordinator,onPromotion,retentionPolicy,scene,develop,sourceDevelop,whiteBalancePick,developKey,decoder:null,sampler:null,active:null,pending:null,openListeners:[],
+      const state={sourceId,generation,file,processingModel,storage,storagePolicy,sourceRange,coordinator,onPromotion,retentionPolicy,fitGrid,scene,develop,sourceDevelop,whiteBalancePick,developKey,decoder:null,sampler:null,active:null,pending:null,openListeners:[],
         opened:false,start:performance.now(),metrics:{decodeCount:0,sampleCount:0,retainedBytes:0,transferredBytes:0}};
       state.exportLease=coordinator?.exportLeaseFor?.(signal);
       state.promise=new Promise((resolve,reject)=>{state.resolve=resolve;state.reject=reject;});
       this.current=state;
       this.watchOpenAbort(state,signal);
+      const hide=()=>this.closeSource(state,aborted());
+      root.addEventListener?.('pagehide',hide,{once:true});
+      state.openListeners.push(()=>root.removeEventListener?.('pagehide',hide));
       state.openTimer=setTimeout(()=>this.closeSource(state,failure('OPEN_TIMEOUT',t('raw.region.rawOpenExceeded120Seconds.error', null, 'RAW open exceeded 120 seconds'))),120000);
       try {
-        state.decoder=this.finishWarmup(scene&&!sourceDevelop?.rawDelta&&retentionPolicy!=='exact-bayer-on-demand')||new Worker(new URL('raw-worker.js',scriptURL),{type:'module'});
+        const reusable=this.defaults.allowIdleReuse!==false&&scene&&!sourceDevelop?.rawDelta;
+        const demandOnly=retentionPolicy==='exact-bayer-on-demand'&&!fitGrid;
+        const warm=this.finishWarmup(reusable&&!demandOnly);
+        const idle=reusable&&!warm&&RawRegionProvider.takeIdle();
+        state.metrics.decoderReused=!!idle;
+        state.reusable=reusable;
+        state.decoder=warm||idle||new Worker(new URL('raw-worker.js',scriptURL),
+          {type:'module',...(reusable&&!demandOnly?{name:'scene-open'}:{})});
         state.decoder.onmessage=({data})=>this.onDecoded(state,data);
         this.watchWorker(state,state.decoder);
         // Load the sampler's ordered scene dependencies during development.
@@ -84,10 +131,10 @@
           state.sampler=new Worker(new URL('raw-region-worker.js',scriptURL),{type:'module',name:'scene-region'});
           this.watchWorker(state,state.sampler);
           // Overlap pipeline compilation with worker startup and LibRaw unpack.
-          if(retentionPolicy==='exact-bayer-on-demand'&&!sourceDevelop.rawDelta)
+          if(demandOnly&&!sourceDevelop.rawDelta)
             state.sampler.postMessage({type:'warm-mosaic'});
         }
-        state.decoder.postMessage({mode:scene?'scene':'rgb16',regionSource:scene,storage,storagePolicy,retentionPolicy,file,sourceId,generation,...(develop?{sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}:{})});
+        state.decoder.postMessage({mode:scene?'scene':'rgb16',regionSource:scene,storage,storagePolicy,retentionPolicy,fitGrid,file,sourceId,generation,...(develop?{sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}:{})});
       }catch(error){this.closeSource(state,error);}
       return state.promise;
     }
@@ -108,16 +155,16 @@
         return;
       }
       if(message.type!=='decoded')return;
-      const image=message.image;
+      const {image,initialFit}=message;
       if(state.develop)try{if(root.RawDeltaWork.key(message.metadata?.sourceDevelop)!==root.RawDeltaWork.key(state.sourceDevelop))throw failure('SOURCE_CONFLICT',t('raw.region.decodedDeltaRecipeMismatch.error', null, 'Decoded delta recipe mismatch'));const wb=root.SceneSourceWB.normalize(message.metadata?.sourceDevelop),key=root.SceneSourceWB.key(wb),manual=wb.whiteBalance.mode==='camera-gains';if(!state.whiteBalancePick&&key!==root.SceneSourceWB.key(state.sourceDevelop)||state.scene&&(root.SceneSourceWB.key(image?.colorContract?.sourceDevelop)!==key||image.colorContract.sourceDevelopKey!==(manual?key:undefined)))throw failure('SOURCE_CONFLICT',t('raw.region.decodedSourceWbDoesNotMatchRequest.error', null, 'Decoded source WB does not match request'));}catch(error){this.closeSource(state,error);return;}
       const bayer=state.scene&&image?.mosaic;
       const color=image?.colorContract;
       const layoutValid=state.scene ? color?.processingModel==='scene-dwg-v1'&&color.sourceId===state.sourceId&&
-        color.sourceGeneration===state.generation&&(bayer ? color.storage===state.storage :
+        color.sourceGeneration===state.generation&&(bayer ? color.storage===image.storage&&(color.storage===state.storage||
+          state.storage==='f16'&&color.storage==='f32'&&!!initialFit&&image.storageReason==='half-range-promotion') :
           (color.storage==='f16'&&image.data instanceof Uint16Array)||(color.storage==='f32'&&image.data instanceof Float32Array)) :
         image?.data instanceof Uint16Array&&image.bits===16;
-      const validPixels=bayer ? image.colors===1&&image.data instanceof Uint16Array&&
-        image.width===bayer.width&&image.height===bayer.height&&image.data.length===bayer.raw_width*bayer.raw_height :
+      const validPixels=bayer ? validBayer(image,bayer) :
         image?.colors===3&&image.data?.length===image.width*image.height*3;
       if(!layoutValid || !validPixels ||
           !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) || image.width<1 || image.height<1 ||
@@ -128,12 +175,27 @@
       if(bayer){
         state.bayer=true;
         const range=state.sourceRange;
-        if(Number.isFinite(range?.min)&&Number.isFinite(range.max)&&range.min<=range.max)
+        if(!image.range&&Number.isFinite(range?.min)&&Number.isFinite(range.max)&&range.min<=range.max)
           image.range={min:range.min,max:range.max};
       }
-      state.decoder.terminate();state.decoder=null;
-      Object.assign(state.metrics,message.metrics,{sourceRange:image.range,storagePolicy:state.storagePolicy,sampleCount:0,decodeCount:1,decoderTerminated:true,
-        wasmRetainedBytes:0,transferredBytes:image.data.byteLength*2,relayCopiedBytes:0});
+      if(initialFit){
+        const {width,height,data}=initialFit;
+        const scale=Math.min(1,1600/Math.max(image.width,image.height));
+        if(!bayer||initialFit.sourceId!==state.sourceId||initialFit.generation!==state.generation||
+           initialFit.originalWidth!==image.width||initialFit.originalHeight!==image.height||
+           width!==(state.fitGrid?.fitWidth??Math.max(1,Math.round(image.width*scale)))||
+           height!==(state.fitGrid?.fitHeight??Math.max(1,Math.round(image.height*scale)))||
+           !(data instanceof Float32Array)||data.length!==width*height*4||data.buffer===image.data.buffer||
+           initialFit.sourceStorage!==color.storage||initialFit.colorContract?.storage!=='f32'||
+           !Number.isFinite(image.range?.min)||!Number.isFinite(image.range?.max)||image.range.min>image.range.max){
+          this.closeSource(state,failure('SOURCE_CONFLICT','Invalid initial RAW Fit'));return;
+        }
+        state.initialFit=initialFit;
+      }
+      // Hold the decoder until the sampler acknowledges the same source.
+      // Aborts and failed installs must never put a worker back in the pool.
+      Object.assign(state.metrics,message.metrics,{sourceRange:image.range,storagePolicy:state.storagePolicy,sampleCount:0,decodeCount:1,
+        decoderTerminated:!state.reusable,wasmRetainedBytes:0,transferredBytes:image.data.byteLength*2+(initialFit?.data.byteLength||0),relayCopiedBytes:0});
       state.width=image.width;state.height=image.height;state.metadata=message.metadata;state.colorContract=message.colorContract||image.colorContract;
       try {
         if(!state.sampler){
@@ -149,6 +211,12 @@
       if(!state.opened) {
         if(message.type==='error'){this.closeSource(state,failure('SOURCE_LOST',message.error.message));return;}
         if(message.type!=='ready')return;
+        if(state.initialFit&&state.initialFit.sourceKey!==message.sourceKey){
+          this.closeSource(state,failure('SOURCE_CONFLICT','Initial RAW Fit identity mismatch'));return;
+        }
+        if(state.reusable)RawRegionProvider.park(state.decoder);
+        else state.decoder.terminate();
+        state.decoder=null;
         state.opened=true;clearTimeout(state.openTimer);state.openListeners.splice(0).forEach(remove=>remove());
         Object.assign(state.metrics,{retainedBytes:message.retainedBytes,openMsTotal:performance.now()-state.start});
         state.sourceKey=message.sourceKey||JSON.stringify(state.colorContract);
@@ -156,6 +224,7 @@
         state.handle=Object.freeze({id:state.sourceId,sourceId:state.sourceId,generation:state.generation,
           width:state.width,height:state.height,originalWidth:state.width,originalHeight:state.height,metadata:state.metadata,
           processingModel:state.processingModel,...(state.develop?{sourceDevelop:root.SceneSourceWB.normalize(state.metadata?.sourceDevelop)}:{}),
+          get initialFit(){return state.initialFit;},
           get storage(){return state.colorContract?.storage;},
           get storagePolicy(){return state.colorContract?.storagePolicy??state.storagePolicy;},
           get colorContract(){return state.colorContract;},
@@ -172,6 +241,7 @@
       const promotedKey=message.type==='sampled'?
         (message.frame.sourceStorage==='f32'?message.frame.sourceKey:null):message.sourceKey;
       if(state.bayer&&state.colorContract.storage==='f16'&&promotedKey){
+        state.initialFit=null;
         const previous=state.sourceKey;
         state.colorContract={...state.colorContract,storage:'f32'};
         state.sourceKey=promotedKey;
@@ -209,6 +279,14 @@
       if(requestId!==undefined && (typeof requestId!=='string'||!requestId))return Promise.reject(failure('INVALID_REQUEST',t('raw.region.expectedRequestidString.error', null, 'Expected requestId string')));
       const jobId=++this.nextJob;requestId=requestId??`roi-${jobId}`;
       if([state.active,state.pending,state.background].some(job=>job?.requestId===requestId))return Promise.reject(failure('REQUEST_CONFLICT',t('raw.region.requestidIsAlreadyInFlight.error', null, 'requestId is already in flight')));
+      const fit=state.initialFit;
+      if(fit&&fit.data.byteLength&&fit.width===width&&fit.height===height&&
+         region?.x===0&&region.y===0&&region.width===state.width&&region.height===state.height&&
+         (contentRegion===undefined||contentRegion?.x===0&&contentRegion.y===0&&
+           contentRegion.width===state.width&&contentRegion.height===state.height)){
+        state.metrics.sampleCount++;state.metrics.lastOutputBytes=fit.data.byteLength;
+        return Promise.resolve({...fit,requestId,metrics:{...state.metrics,initialFitHit:true,requestMs:0,sampleMs:0,outputBytes:fit.data.byteLength}});
+      }
       parentLease??=state.exportLease;
       // A parent cannot wait for an earlier local reservation queued behind itself.
       if(parentLease&&state.active?.admission&&!state.active.retire)state.active.admission.abort();
@@ -282,10 +360,11 @@
       state.decoder?.terminate();state.decoder=null;state.sampler=null;
       if(!state.opened)state.reject(error);
       for(const job of [state.active,state.pending,state.background])if(job){clearTimeout(job.timer);job.admission?.abort();job.retire?.();this.settle(job,error);}
-      state.active=null;state.pending=null;state.background=null;state.file=null;state.metrics.retainedBytes=0;state.metrics.persistentScratchBytes=0;
+      state.active=null;state.pending=null;state.background=null;state.file=null;state.initialFit=null;state.metrics.retainedBytes=0;state.metrics.persistentScratchBytes=0;
     }
     dispose() {if(this.disposed)return;this.finishWarmup();this.disposed=true;if(this.current)this.closeSource(this.current,failure('DISPOSED',t('raw.region.disposeProviderIsDisposed.error', null, 'Provider is disposed')));}
   }
+  root.addEventListener?.('pagehide',()=>RawRegionProvider.releaseIdle());
   root.RawRegionProvider=RawRegionProvider;
   if(typeof module==='object')module.exports=RawRegionProvider;
 })(globalThis);
