@@ -44,7 +44,7 @@ for(const name of ['libraw.js','libraw.wasm','decoder-version.js'])assets.set('/
 for(const name of ['ai-runtime.js','ai-model-manifest.js','ai-culling.js','ai-mask.js','ai-healing.js','ai-upscale.js','ai-workspace-ui.js','export-settings.js','work-queue.js','export-manager.js','export-manager.css'])assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
 assets.set('/filmstrip-actions.js',fileURLToPath(new URL('./filmstrip-actions.js',import.meta.url)));
 for(const name of ['catalog-model.js','catalog-store.js','photo-markings.js','photo-markings.css'])assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
-for(const name of ['export-engine.mjs','export-worker.mjs','export-render.mjs','export-codecs.mjs','export-binary.mjs','export-metadata.mjs','export-srgb.icc'])assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
+for(const name of ['demo-prefit.mjs','export-engine.mjs','export-worker.mjs','export-render.mjs','export-codecs.mjs','export-binary.mjs','export-metadata.mjs','export-srgb.icc'])assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
 for(const name of ['export-color.js','export-exr.mjs','export-dng.mjs'])assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
 const exportVendor=JSON.parse(readFileSync(new URL('./vendor/export-codecs/manifest.json',import.meta.url),'utf8'));
 for(const item of exportVendor)for(const name of Object.keys(item.files)){const folder={'@jsquash/jpeg':'jpeg','@jsquash/webp':'webp',fflate:'fflate'}[item.package],route=`/vendor/export-codecs/${folder}/${name}`;assets.set(route,fileURLToPath(new URL('.'+route,import.meta.url)));}

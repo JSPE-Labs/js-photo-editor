@@ -1315,6 +1315,11 @@
   "settings.mouseWheelMode.zoom": "ホイールのみでズーム",
   "settings.shiftSensitivity.label": "Shift 微調整",
   "settings.shiftSensitivity.aria": "Shift 微調整",
+  "settings.fitProxyEdge.label": "Fit プロキシ解像度",
+  "settings.fitProxyEdge.fast": "1200px（高速・低スペック/モバイル推奨）",
+  "settings.fitProxyEdge.balanced": "1600px（標準・バランス）",
+  "settings.fitProxyEdge.high": "2400px（高解像度・4K/5Kモニター推奨）",
+  "settings.fitProxyEdge.note": "画面に合わせた編集用プロキシにのみ適用されます。100% 表示と書き出しには元の解像度を使用します。",
   "settings.resources.heading": "演算デバイス・リソース上限",
   "settings.webGPU.label": "WebGPU アクセラレーション",
   "settings.webGPU.aria": "WebGPU アクセラレーション",
@@ -2033,6 +2038,12 @@
   "filmstrip.collection.new": "新規コレクション…",
   "filmstrip.collection.count": {
     "other": "選択した写真 {count}枚"
+  },
+  "filmstrip.demoMore.aria": {
+    "other": "デモ写真をさらに読み込む（+{count}枚）"
+  },
+  "filmstrip.demoMore.count": {
+    "other": "+{count}枚"
   },
   "filmstrip.outside.label": {
     "other": "範囲外のチェック {count}枚を解除"

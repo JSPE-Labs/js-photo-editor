@@ -1350,6 +1350,11 @@
   "settings.mouseWheelMode.zoom": "Wheel to Zoom",
   "settings.shiftSensitivity.label": "Shift Fine-Tune",
   "settings.shiftSensitivity.aria": "Shift Fine-Tune",
+  "settings.fitProxyEdge.label": "Fit proxy resolution",
+  "settings.fitProxyEdge.fast": "1200px (Fast · low-spec/mobile)",
+  "settings.fitProxyEdge.balanced": "1600px (Default · balanced)",
+  "settings.fitProxyEdge.high": "2400px (High-res · 4K/5K displays)",
+  "settings.fitProxyEdge.note": "Only the screen-fit editing proxy changes. 100% zoom and export use the full-resolution original.",
   "settings.resources.heading": "Compute · Resource Budgets",
   "settings.webGPU.label": "WebGPU Acceleration",
   "settings.webGPU.aria": "WebGPU Acceleration",
@@ -2072,6 +2077,14 @@
   "filmstrip.collection.count": {
     "one": "{count} photo selected",
     "other": "{count} photos selected"
+  },
+  "filmstrip.demoMore.aria": {
+    "one": "Load another demo photo (+{count})",
+    "other": "Load more demo photos (+{count})"
+  },
+  "filmstrip.demoMore.count": {
+    "one": "+{count}",
+    "other": "+{count}"
   },
   "filmstrip.outside.label": {
     "one": "Uncheck {count} Out-of-View Photo",

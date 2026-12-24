@@ -161,11 +161,13 @@
     return {width,height,data,colorContract:{...color,storage:'f32'},sourceStorage:color.storage,sourceKey:S.sourceKey(color),originalWidth:w,originalHeight:h,...geometry};
   }
   // An explicit grid uses display axes. When dimensions are unknown at
-  // open, derive the area-1600-v1 grid once the prepared profile is known.
+  // open, derive the requested area grid once the prepared profile is known.
   function fitSize(w,h,grid={}){
     if(!grid||typeof grid!=='object')throw Object.assign(Error('Invalid Fit grid'),{code:'INVALID_TARGET'});
-    const scale=Math.min(1,1600/Math.max(w,h));
-    const automatic=Object.keys(grid).length===0;
+    const maxEdge=grid.maxEdge??1600;
+    if(![1200,1600,2400].includes(maxEdge))throw Object.assign(Error('Invalid Fit edge'),{code:'INVALID_TARGET'});
+    const scale=Math.min(1,maxEdge/Math.max(w,h));
+    const automatic=Object.keys(grid).every(key=>key==='maxEdge');
     const width=automatic?Math.max(1,Math.round(w*scale)):grid.fitWidth??grid.width;
     const height=automatic?Math.max(1,Math.round(h*scale)):grid.fitHeight??grid.height;
     R.validateRegion(w,h,{x:0,y:0,width:w,height:h},width,height);

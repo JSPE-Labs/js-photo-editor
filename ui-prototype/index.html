@@ -208,6 +208,17 @@
     .filmstrip-photo-check { position: absolute; left: 3px; top: 3px; z-index: 2; margin: 0; width: 13px; height: 13px; accent-color: #92bfea; cursor: pointer; box-shadow: 0 0 3px #000; }
     .filmstrip-item[data-batch-selected="true"] .sample { box-shadow: inset 0 0 0 2px #92bfea; }
     .filmstrip-item[hidden] { display: none; }
+    .filmstrip-load-more {
+      width: var(--thumbnail-width, 60px); min-height: 0; padding: 0; overflow: hidden;
+      display: grid; grid-template-rows: minmax(0, 1fr) auto; place-items: center;
+      background: var(--ui-bg-control); color: var(--ui-text-muted);
+      border: 1px dashed var(--ui-border-active); border-radius: 0; cursor: pointer;
+    }
+    :root[data-theme="light"] .filmstrip-load-more { background: #ebebeb; color: #595959; }
+    .filmstrip-load-more:is(:hover,:focus-visible) { border-color: currentColor; }
+    .filmstrip-load-more:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+    .filmstrip-load-more svg { width: 22px; height: 100%; max-height: 22px; }
+    .filmstrip-load-more span { width: 100%; padding: 3px; background: #0001; font: 9px system-ui; }
     .filmstrip-actions-menu { position: fixed; inset: auto; margin: 0; min-width: 185px; padding: 5px; border: 1px solid #555; border-radius: 4px; background: #292929; color: #ccc; box-shadow: 0 5px 20px #0008; }
     .filmstrip-actions-menu p { margin: 3px 7px 6px; color: #999; font: 10px system-ui; }
     .filmstrip-actions-menu button { display: block; width: 100%; padding: 7px; border: 0; border-radius: 2px; background: transparent; color: inherit; font: 11px system-ui; text-align: left; cursor: pointer; }
@@ -1512,6 +1523,7 @@ body:not([data-mobile-workspace=true]) {
   & .app-settings .settings-group h4 {margin:0 0 6px}
   & .settings-page .settings-field {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);align-items:center;min-height:29px;margin:0;font:12px system-ui}
   & .settings-field :is(input[type=text],input[type=number],select) {min-width:0;max-width:100%;font:12px system-ui;padding:3px 5px;border:1px solid var(--ui-border-strong);border-radius:3px}
+  & .settings-page .settings-field:has([name=fitProxyEdge]) {grid-template-columns:minmax(0,1fr);gap:4px}
   & .settings-field input[type=checkbox] {justify-self:start}
   & .app-settings[data-page=shortcuts] .settings-pages {padding:8px 16px}
 }
@@ -1637,7 +1649,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
   & .library-manager {--library-line:var(--ui-border-strong)}
   & :is(button,select) :is(option,optgroup,kbd,small) {color:inherit}
   & .style-metrics span, & .panel-window-close, & .nr-divider::after,
-  & button:not(.sample,.panel-window-handle,.panel-window-close,.group-reset,.ui-reset,.value-reset,.wheel-selector,
+  & button:not(.sample,.filmstrip-load-more,.panel-window-handle,.panel-window-close,.group-reset,.ui-reset,.value-reset,.wheel-selector,
     .stack-step,.folder-toggle,.dock-button,.scope-settings),
   & :is(select,textarea,input:not([type=range],[type=checkbox],[type=radio],[type=file],[type=color])),
   & #histogram-settings input[type=number], & .library-manager .library-search-box .library-search {
@@ -1742,10 +1754,15 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     window.PanelWindows = panelWindows;
     const queryUI = selector => panelWindows.query(selector), queryUIAll = selector => panelWindows.queryAll(selector);
     const samplePhotos = window.PhotoSamples;
+    const pendingDemoTiers = window.editorMode === 'demo' ? window.demoAssets.pendingDemoTiers : [];
     const catalogStore = new window.CatalogStore(window.editorMode==='demo'
       ? new window.IndexedCatalogAdapter('jspe-photo-catalog-demo-v1') : undefined);
     const rawDefaults=RawDefaultProfile.library(localStorage,StorageSchema,()=>presets);
-    const catalogReady = Promise.all([catalogStore.init(samplePhotos),rawDefaults.ready]).then(([result])=>result);
+    const catalogReady = Promise.all([catalogStore.init(samplePhotos),rawDefaults.ready]).then(async ([store])=>{
+      try { await window.demoAssets?.pruneCatalog(store); }
+      catch (error) { showProcessingError(error); }
+      return store;
+    });
     let photoMarkingUI = null;
     const generatedFolders = new Set();
     const localizedThumbnails = new WeakMap();
@@ -2044,8 +2061,10 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     const rawSources = new Map();
     const gallerySources = new Map();
     let presetStore=null,presetDirty=false;
-    for(const photo of samplePhotos) if(photo.defaultRaw && photo.rawUrl) {
-      rawSources.set(photo.id,{photo,file:null,filePromise:null,jpegURL:photo.jpegThumbnail?photo.thumbnail:null});
+    for (const photo of samplePhotos) registerDefaultRaw(photo);
+    function registerDefaultRaw(photo) {
+      if (!photo.defaultRaw || !photo.rawUrl) return;
+      rawSources.set(photo.id,{photo,file:null,get rawLoaded(){return !!this.file;},filePromise:null,jpegURL:photo.jpegThumbnail?photo.thumbnail:null});
     }
     // A preview owns its download only until another consumer (e.g. export)
     // joins. Never let an old cancellation evict a newer request for this id.
@@ -2100,6 +2119,13 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       const entry=rawSources.get(id),url=entry?.photo.rawUrl;
       if(!url||entry.file||entry.filePromise)return;
       const meta=sourceMeta().get(url);
+      const photo=entry.photo;
+      if(window.demoAssets&&photo.prefitUrl&&photo.prefitSha256){
+        const pinned=meta?.prefitSha256===photo.prefitSha256?meta:null;
+        const sha256=photo.sourceSha256??pinned?.sha256,size=photo.sourceBytes??pinned?.size;
+        if(/^[a-f0-9]{64}$/.test(sha256)&&Number.isSafeInteger(size)&&size>0)
+          return {filename:photo.filename,sha256,size,demoFit:true};
+      }
       if(!meta||meta.demo!==!!window.demoAssets||!/^[a-f0-9]{64}$/.test(meta.sha256)||
          !Number.isSafeInteger(meta.size)||meta.size<=0)return;
       const identity={filename:entry.photo.filename,size:meta.size,sha256:meta.sha256};
@@ -2122,7 +2148,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       if(entry.file)return verifyWorkSource(id,entry.file).then(()=>entry.file);
       if(!entry.photo.rawUrl)return Promise.reject(Object.assign(Error(t('work.source.reconnect', null, '원본 파일을 다시 연결하세요. 저장된 레시피는 유지됩니다.')),{code:'WORK_SOURCE_MISSING'}));
       return sourceDownload(entry,owner,async signal=>{
-        const url=entry.photo.rawUrl,demo=!!window.demoAssets,revision=PhotoPreviewCache.revision,expected=entry.pendingWorkIdentity||entry.lazyIdentity;
+        const url=entry.photo.rawUrl,demo=!!window.demoAssets,revision=PhotoPreviewCache.revision,expected=entry.pendingWorkIdentity||entry.lazyIdentity||entry.demoIdentity;
         let headers;
         const blob=await sourceBlob(url,signal,entry.photo.filename,h=>{headers=h;});
         const file=new File([blob],entry.photo.filename),size=file.size;
@@ -2133,7 +2159,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         });
         signal.throwIfAborted();
         try{
-          if(expected&&expected.sha256!==sha256)
+          if(expected&&(expected.sha256!==sha256||expected.demoFit&&expected.size!==size))
             throw Object.assign(Error(t('storage.recipe.fileMismatch.error',null,'선택한 파일이 저장된 원본과 다릅니다. 기존 레시피는 유지됩니다.')),{code:'WORK_SOURCE_MISMATCH'});
           await verifyWorkSource(id,file);
         }catch(error){
@@ -2275,8 +2301,11 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       return SceneSourceWB.normalize(RawDeltaWork.project(work));
     }
     const fitEntries=new WeakMap();
-    function fitGrid(width,height){
-      const scale=Math.min(1,1600/Math.max(width,height));
+    function getFitProxyEdge(){
+      return typeof v5Prefs==='undefined'?1600:v5Prefs.fitProxyEdge??1600;
+    }
+    function fitGrid(width,height,maxEdge=getFitProxyEdge()){
+      const scale=Math.min(1,maxEdge/Math.max(width,height));
       return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};
     }
     function bindFitColor(contract,sourceId,sourceGeneration){
@@ -2293,7 +2322,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       if(color.sourceStage)metadata.sourceStage=color.sourceStage;
       const {width,height}=source;
       const {requestedRegion,region,clampedRegion,targetSize,contentRegion,boundaryMode,pixelToOriginal}=frame;
-      return {width,height,color,metadata,sourceRange:source.metrics.sourceRange,grid:fitGrid(width,height),
+      return {width,height,color,metadata,sourceRange:source.metrics.sourceRange,grid:{width:frame.width,height:frame.height},
         geometry:{requestedRegion,region,clampedRegion,targetSize,contentRegion,boundaryMode,pixelToOriginal}};
     }
     function openRawProvider(provider,request,signal,{parentLease,priority=2,warm=false,warmFit=false,onPromotion=promoteRawStorage}={}){
@@ -2339,22 +2368,58 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if(!rawExportLock&&selectedSample?.dataset.photoKey===source.id)applyCurrentSettings();
       }
     }
-    async function openSceneSource({id,generation,file,fileIdentity,raster,sourceDevelop,decode,signal,revision}){
+    async function readDemoFit(photo,signal,maxEdge){
+      const timeout=AbortSignal.any([signal,AbortSignal.timeout(15000)]);
+      const [codec,blob]=await Promise.all([
+        import('./demo-prefit.mjs'),window.demoAssets.read(photo.prefitUrl,timeout),import('./raw-frame.js')
+      ]);
+      if(photo.prefitBytes!=null&&photo.prefitBytes!==blob.size)throw Error('Invalid demo Fit size');
+      const {header:h,rgba16}=await codec.decodeJspeFit1(await blob.arrayBuffer(),{expectedSha256:photo.prefitSha256});
+      timeout.throwIfAborted();
+      const {originalWidth:width,originalHeight:height,stats,exif}=h;
+      const native=fitGrid(width,height,h.maxEdge),grid=fitGrid(width,height,maxEdge);
+      if(native.width!==h.width||native.height!==h.height||
+         stats.coefficients!==SceneColor.coefficientVersion||stats.recovery!==SceneColor.rawRecoveryVersion||
+         stats.color?.storage!=='f16'||stats.color.sourceDevelop||stats.color.sourceStage||
+         stats.metadata?.width!==width||stats.metadata.height!==height||
+         stats.metadata.orientation!==h.orientation)throw Error('Invalid demo Fit contract');
+      const pixels=maxEdge===h.maxEdge?rgba16:
+        codec.downsampleFitRgba16(rgba16,h.width,h.height,maxEdge,grid).rgba16;
+      const metadata={...stats.metadata,...exif,aperture:exif.fNumber??stats.metadata.aperture,
+        iso_speed:exif.iso??stats.metadata.iso_speed,shutter:exif.exposureTime??stats.metadata.shutter};
+      const geometry=RawFrame.validateRegion(width,height,{x:0,y:0,width,height},grid.width,grid.height);
+      return {header:{width,height,grid,geometry,metadata,color:stats.color,sourceRange:h.range},
+        data:codec.expandFitRgba16(pixels),identity:{filename:photo.filename,sha256:h.sourceSha256,size:h.sourceBytes,demoFit:true}};
+    }
+    async function openSceneSource({id,generation,maxEdge,file,fileIdentity,raster,sourceDevelop,decode,signal,revision,prefit}){
+      let built=false;
       let hit;
       try{
+        let prepared;
+        if(prefit&&!fileIdentity){
+          prepared=await readDemoFit(prefit,signal,maxEdge);
+          fileIdentity=prepared.identity;
+        }
         const content=fileIdentity?.sha256??await catalogStore.fingerprint(file);
         if(!/^[a-f0-9]{64}$/.test(content))throw Error('Missing source digest');
         const decoder=raster?SceneRasterSource.version+':'+navigator.userAgent:
           (await import('/vendor/libraw-scene/decoder-version.js')).decoderVersion;
         const producer=raster?SceneRasterSource.version:sourceDevelop.rawDelta?
           'scene-webgpu-f32-normalized-gradient-c1-v1':'scene-webgpu-f32-gradient-c1-v1';
-        const release=scenePreview.gpu.reserveHost(1600*1600*16*2);
+        const release=scenePreview.gpu.reserveHost(maxEdge*maxEdge*16*2);
         try{
           hit=await PhotoPreviewCache.lookupFit({content,processingModel:SceneWork.model,decoder,producer,
             coefficients:SceneColor.coefficientVersion,recovery:SceneColor.rawRecoveryVersion,
             wb:SceneSourceWB.key(sourceDevelop),delta:RawDeltaWork.key(sourceDevelop),
-            sampling:'area-1600-v1',metadataVersion:2,dtype:'f32',storage:raster?'f32':'f16'},revision);
+            sampling:`area-${maxEdge}-v1`,metadataVersion:2,dtype:'f32',storage:raster?'f32':'f16'},revision);
         }finally{release();}
+        if(!hit.data&&prefit){
+          prepared??=await readDemoFit(prefit,signal,maxEdge);
+          if(prepared.identity.sha256!==content||prepared.identity.size!==fileIdentity.size)
+            throw Error('Demo Fit source mismatch');
+          hit={...hit,...prepared};
+          built=true;
+        }
         const {header,data}=hit;
         if(data&&revision===PhotoPreviewCache.revision&&!signal.aborted&&!rawExportLock&&generation===rawGeneration){
           const {width,height,grid,geometry}=header;
@@ -2364,7 +2429,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
           const frame={...geometry,...grid,data,contentDigest:hit.hash,sourceId:id,generation,sourceKey,originalWidth:width,originalHeight:height,
             sourceStorage:colorContract.storage,colorContract:{...colorContract,storage:'f32'}};
           SceneColor.assertFrame(frame);
-          if(!PreviewCache.equal(grid,fitGrid(width,height))||colorContract.decoder.version!==decoder||
+          if(!PreviewCache.equal(grid,fitGrid(width,height,maxEdge))||colorContract.decoder.version!==decoder||
              !raster&&metadata.developBackend!==producer||!!sourceDevelop.rawDelta!==!!colorContract.sourceStage||
              colorContract.sourceStage&&colorContract.sourceStage.sourceHash!==content)throw Error('Invalid Fit contract');
           // A cached Fit has no authority to satisfy a source/ROI read.
@@ -2375,7 +2440,11 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
             if(entry.file||entry.filePromise)return {};
             const saved=savedWorkRecords.get(id);
             if(saved)WorkRecipes.verifySource(saved,fileIdentity);
-            fileIdentity.prefix=hit.lease.prefix;
+            fileIdentity.prefix=hit.lease?.prefix;
+            if(fileIdentity.demoFit){
+              entry.demoIdentity=fileIdentity;
+              updateSourceMeta(entry.photo.rawUrl,{sha256:content,size:fileIdentity.size,demo:true,prefitSha256:entry.photo.prefitSha256});
+            }
             entry.lazyIdentity=fileIdentity;
           }
           async function ensureFile(owner){
@@ -2394,7 +2463,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
             get sourceKey(){return original?.sourceKey??sourceKey;},
             get storage(){return this.colorContract.storage;},
             get storagePolicy(){return this.colorContract.storagePolicy??this.storage;},
-            fitCache:'hit',
+            fitCache:built?'prefit':'hit',
             retentionPolicy:!raster&&!sourceDevelop.rawDelta
               ?'exact-bayer-on-demand':'existing',
             get metrics(){return original?.metrics||{retainedBytes:disposed?0:data.byteLength,decodeCount:0,
@@ -2419,7 +2488,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
               if(fileIdentity&&entry.lazyIdentity===fileIdentity)delete entry.lazyIdentity;
             }
           };
-          fitEntries.set(source,{frame,lease:hit.lease,scheduled:true});
+          fitEntries.set(source,{frame,lease:hit.lease,scheduled:!built});
           return {source};
         }
       }catch{/* A cache miss must never block normal development. */}
@@ -2449,6 +2518,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       nrCompare?.invalidate();
       const generation=++rawGeneration;workProfileReloads.delete(id);let candidateSource,openedFile,adopted=false;
       const revision=window.PhotoPreviewCache?.revision;
+      const maxEdge=getFitProxyEdge();
       const coldBayer=scene&&!raster&&!sourceDevelop?.rawDelta;
       const promise=(async()=>{
         const signal=aborter.signal;
@@ -2464,18 +2534,21 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
             rawRegionProvider=provider=createProvider();
           }
           if(precision)lazyAttempted=true;
-          const policy=coldBayer&&!precision?{retentionPolicy:'exact-bayer-cold-fit'}:{};
+          const policy=coldBayer&&!precision?{retentionPolicy:'exact-bayer-cold-fit',fitGrid:{maxEdge}}:{};
           return openRawProvider(provider,{sourceId:id,generation,file,processingModel,storage,...policy,...precision,...input},
             signal,{parentLease,warmFit:scene&&scenePreview.canUseGpu()});
         };
-        const options={id,generation,raster,sourceDevelop,decode,signal,revision};
+        const options={id,generation,maxEdge,raster,sourceDevelop,decode,signal,revision};
         const fileIdentity=scene&&!raster?await knownRawIdentity(id,signal):null;
         signal.throwIfAborted();
         let hit;
-        if(fileIdentity){
+        const photo=rawSources.get(id)?.photo;
+        const prefit=coldBayer&&window.demoAssets&&maxEdge<=1600&&photo?.prefitUrl&&photo.prefitSha256&&
+          !rawSources.get(id).file&&sourceDevelop.whiteBalance?.mode==='as-shot'?photo:null;
+        if(fileIdentity||prefit){
           if(scenePreview.canUseGpu())scenePreview.warmWorker();
           if(RawDeltaWork.has(work))input=await rawDeltaInput(id,work,sourceDevelop);
-          hit=await openSceneSource({...options,file:null,fileIdentity});
+          hit=await openSceneSource({...options,file:null,fileIdentity,prefit});
           if(hit.source){openedFile=null;return hit.source;}
         }
         signal.throwIfAborted();
@@ -2488,7 +2561,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if(!raster&&!fileIdentity&&scenePreview.canUseGpu())scenePreview.warmWorker();
         if(RawDeltaWork.has(work))input=await rawDeltaInput(id,work,sourceDevelop);
         // A metadata miss can reuse its lease only for the same verified bytes.
-        if(!hit?.lease||fileIdentity.sha256!==await catalogStore.fingerprint(file).catch(()=>null))
+        if(!hit?.lease||fileIdentity?.sha256!==await catalogStore.fingerprint(file).catch(()=>null))
           hit=await openSceneSource({...options,file});
         if(hit.source)return hit.source;
         signal.throwIfAborted();
@@ -2505,6 +2578,10 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         const profileCommitted=await confirmWorkProfile(id,source,openedFile,{aborter,provider,generation,sourceHashAtOpen});
         if(generation!==rawGeneration||aborter.signal.aborted&&!profileCommitted)throw new DOMException(t('develop.preview.commitChanged', null, 'RAW 선택이 변경됐습니다.'),'AbortError');
         retainedRaw=source;workProfileFailures.delete(id);if(atomic)rawRegionProvider=raster?null:provider;adopted=true;
+        const sourceEntry=rawSources.get(id)||gallerySources.get(id);
+        if(sourceEntry&&source.metadata)sourceEntry.metadata=source.metadata;
+        if(sourceEntry&&source.metrics)sourceEntry.metrics=source.metrics;
+        if(openingRaw?.generation===generation)openingRaw=null;
         if(!atomic||!nrCompare?.retain(heldProvider,held,source)){
           if(held&&held!==source)held.dispose?.();
           if(atomic&&heldProvider&&heldProvider!==provider)heldProvider.dispose();
@@ -2585,7 +2662,11 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       finally{signal.removeEventListener('abort',stop);}
     }
     async function applyRawDelta({strength,run,executionSelection,choice,cached},{signal,selectionCurrent,progress=()=>{},task}={}){
-      const sample=selectedSample,id=sample?.dataset.photoKey,work=imageWork.get(id),file=rawSources.get(id)?.file;
+      const sample=selectedSample,id=sample?.dataset.photoKey,work=imageWork.get(id);
+      let file=rawSources.get(id)?.file;
+      if(!file&&!rawExportLock&&strength>0&&retainedRaw?.id===id&&retainedRaw.provisionalIdentity)
+        file=await retainedRaw.ensureFile(signal);
+      if(selectedSample!==sample||work!==imageWork.get(id))throw new DOMException('Source changed','AbortError');
       if(workProfileJobs.has(id))throw Error(t('ai.apply.profileBusy', null, '원본 현상 정책 복구가 끝난 뒤 노이즈 감소를 변경하세요.'));
       if(strength===0&&work&&file&&!rawExportLock){cancelRawDelta();const card=RawDeltaWork.cards(work)[0];if(!card||card.enabled===false)return false;settingsHistory.changeStructure({photoId:id,work},RawDeltaWork.enabledCandidate(work,card.id,false));renderStack();renderTools();applyCurrentSettings();return true;}
       if(rawExportLock||!work||!file||typeof run!=='function'||!Number.isFinite(strength)||strength<=0||strength>200)throw RawDeltaWork.fail('RAW_DELTA_REQUEST',t('ai.apply.invalid', null, 'RAW 원본과 노이즈 감소 강도를 확인하세요.'));
@@ -3291,10 +3372,36 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       previewFinalOutput=!!enabled;V5Workshop.sync();
       applyCurrentSettings();
     }
+    function canUseDemoPrefit(id,work=imageWork.get(id)){
+      const entry=rawSources.get(id),photo=entry?.photo;
+      if(!window.demoAssets||!photo?.prefitUrl||!photo.prefitSha256||entry.file||entry.filePromise)return false;
+      if(getFitProxyEdge()>1600)return false;
+      if(!work)return true;
+      if(ColorEngine.processing.modelOf(work)!==SceneWork.model)return false;
+      const sourceDevelop=rawSourceDevelop(work,id);
+      return !sourceDevelop?.rawDelta&&sourceDevelop?.whiteBalance?.mode==='as-shot';
+    }
     async function resolveOptics(id,settings){
       const input=rawSources.get(id)||gallerySources.get(id);
-      if(!input?.file&&input?.photo.rawUrl&&settings.some(s=>s.optics?.lensfun))await rawFileFor(id);
-      return SceneOptics.resolve(settings,input?.file,input?.metadata);
+      const needsLensfun=settings.some(s=>s.optics?.lensfun);
+      if(needsLensfun&&!input?.file&&(!input?.demoIdentity||!input?.metadata)&&input?.photo?.rawUrl){
+        if(openingRaw?.id===id){
+          const active=openingRaw;
+          let aborted=false;
+          try{await active.promise;}
+          catch(error){aborted=error?.name==='AbortError'||active.aborter?.signal.aborted;}
+          if(aborted)return settings;
+        }else if(!input.demoIdentity&&canUseDemoPrefit(id)){
+          return settings;
+        }
+        if(!input.file&&!input.demoIdentity){
+          if(canUseDemoPrefit(id))return settings;
+          await rawFileFor(id);
+        }
+      }
+      const metadata=input?.metadata??(retainedRaw?.id===id?retainedRaw.metadata:undefined);
+      if(needsLensfun&&!input?.file&&!metadata&&(input?.demoIdentity||canUseDemoPrefit(id)))return settings;
+      return SceneOptics.resolve(settings,input?.file,metadata);
     }
     let previewRequest = null, pendingPreview = null;
     function cancelPendingPreview(){
@@ -4283,7 +4390,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         const develop=rawSourceDevelop(work,photoId),token=develop===undefined?'legacy-default':SceneSourceWB.key(develop)+'|'+RawDeltaWork.key(develop);
         if(baseFrames.has(key)&&rawBaseTokens.get(baseFrames.get(key))!==token)baseFrames.delete(key);
         if (!baseFrames.has(key)){const pending=retainedRawSource(photoId,work).then(async source => {
-          const scale = Math.min(1,1600/Math.max(source.width,source.height));
+          const scale = Math.min(1,getFitProxyEdge()/Math.max(source.width,source.height));
           const frame = await source.readRegion({x:0,y:0,width:source.width,height:source.height},Math.max(1,Math.round(source.width*scale)),Math.max(1,Math.round(source.height*scale)));
           return {frame,metadata:source.metadata,metrics:source.metrics};
         }).then(result => {
@@ -4387,7 +4494,9 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     }
     function deferFitSave(source,frame,cache){
       if(!cache?.lease||cache.scheduled||frame.sourceKey!==source.sourceKey)return;
-      const lease={...cache.lease},data=frame.data,limit=58*1024*1024;
+      const lease={...cache.lease},data=frame.data;
+      // A single 2400px Fit can exceed the two-frame 1600px queue budget.
+      const limit=Math.max(58*1024*1024,Math.min(data.byteLength,2400*2400*16));
       if(data.buffer.byteLength>limit)return;
       dropPendingFit(pendingFits.get(lease.prefix));
       let bytes=data.buffer.byteLength;
@@ -4557,10 +4666,12 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       // Compare the edited output grid against physical screen density, even
       // when the preview ratio caps the requested tile below that density.
       const image=liveImage.getBoundingClientRect(),dpr=devicePixelRatio||1;
-      const covered=request.scale<1&&!request.pixelExact&&surface?.width>=image.width*dpr&&surface.height>=image.height*dpr;
+      const lazyFit=source.provisionalIdentity&&source.fileIdentity.demoFit;
+      const covered=lazyFit?zoomWidth===null:
+        request.scale<1&&!request.pixelExact&&surface?.width>=image.width*dpr&&surface.height>=image.height*dpr;
       const exact=!settings.length&&full&&fit?.width===request.width&&fit.height===request.height&&
         surface?.width===request.width&&surface.height===request.height;
-      if((covered||exact)&&fit&&retainedRaw===source&&officialFit?.source===source&&officialFit.version===version&&
+      if((covered||exact)&&(fit||lazyFit)&&retainedRaw===source&&officialFit?.source===source&&officialFit.version===version&&
           officialFit.canvas===surface&&surface.dataset.renderVersion===String(version)&&PreviewCache.equal(officialFit.settings,settings)){
         sceneRegion?.aborter.abort();sceneRegion=null;
         liveImage.querySelector('.detail-preview')?.remove();
@@ -4958,11 +5069,15 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     async function workSourceRecord(id,sourceOverride=retainedRaw){
       const entry=rawSources.get(id);
       if(entry?.identityError)throw entry.identityError;
-      if(sourceOverride?.id===id&&sourceOverride.provisionalIdentity)await sourceOverride.ensureFile();
-      else if(entry&&!entry.file&&(entry.pendingWorkIdentity||entry.lazyIdentity))await rawFileFor(id);
+      const demoIdentity=entry?.demoIdentity;
+      // The verified demo header pins both the digest and byte count. Editing the
+      // proxy can persist that identity without consuming original pixels.
+      if(!demoIdentity&&sourceOverride?.id===id&&sourceOverride.provisionalIdentity)await sourceOverride.ensureFile();
+      else if(!demoIdentity&&entry&&!entry.file&&(entry.pendingWorkIdentity||entry.lazyIdentity))await rawFileFor(id);
       if(rawSources.get(id)!==entry)throw new DOMException('Source superseded','AbortError');
       const photo=samplePhotos.find(p=>p.id===id),assetId=photo?.isVirtualCopy?catalogStore.sourceAssetId(id):catalogStore.assetId(id),asset=catalogStore.document.assets.find(a=>a.assetId===assetId),old=savedWorkRecords.get(id)?.source;
       const file=rawSources.get(id)?.file || gallerySources.get(id)?.file || (retainedRaw?.id===id?retainedRaw.file:null),identity={...(old?.identity || {}),assetId,...(asset?.identity?.sha256?{sha256:asset.identity.sha256}:{})};
+      if(!file&&demoIdentity)Object.assign(identity,{size:demoIdentity.size,sha256:demoIdentity.sha256});
       if(file)Object.assign(identity,{size:file.size,lastModified:file.lastModified,sha256:await catalogStore.fingerprint(file)});
       const color=sourceOverride?.id===id?sourceOverride.colorContract:null;
       return {...old,version:1,photoId:id,kind:rawSources.has(id)?'raw':'jpeg',filename:photo.filename,folder:photo.folder || '',width:sourceOverride?.id===id?sourceOverride.width:old?.width || photo.originalWidth || photo.width,height:sourceOverride?.id===id?sourceOverride.height:old?.height || photo.originalHeight || photo.height,identity,...(color?{processing:{...old?.processing,...(color.rawNRConsumer?{legacyNRConsumer:structuredClone(color.rawNRConsumer)}:{}),profile:color.profile?{...old?.processing?.profile,id:color.profile.id,version:color.profile.version}:null,decoder:color.decoder?{...old?.processing?.decoder,id:color.decoder.id,version:color.decoder.version}:null}}:{})};
@@ -4985,7 +5100,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       // until the download finishes, even if the lazy handle is disposed.
       const entry=rawSources.get(id);
       if(!imageWork.has(id))return;
-      if(entry?.lazyIdentity)entry.pendingWorkIdentity??=entry.lazyIdentity;
+      if(entry?.lazyIdentity&&!entry.demoIdentity)entry.pendingWorkIdentity??=entry.lazyIdentity;
       if(edited){cancelWorkProfile(id);editedWorkPhotos.add(id);WorkRecipes.markEdited(imageWork.get(id));cancelPristineRawReopen(id);clearPristineRawError(id);}
       workEditRevisions.set(id,(workEditRevisions.get(id)||0)+1);dirtyWorks.add(id);clearTimeout(workSaveTimers.get(id));
       workSaveTimers.set(id,setTimeout(()=>{workSaveTimers.delete(id);thumbnailManager?.refresh();const revision=workEditRevisions.get(id);workSaves=workSaves.then(()=>persistWork(id)).catch(error=>{if(workEditRevisions.get(id)===revision)workSaveErrors.set(id,error);refreshWorkStatus();});},350));
@@ -5014,13 +5129,16 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       // Keep raw backup available when an unknown stored version cannot be opened.
       updatePreviewInfo();
     }
-    function restoreWorkPhotos(){
+    function restoreWorkPhotos(onlyAssets){
       let store;try{store=WorkRecipes.store(catalogStore.document);}catch(error){showProcessingError(error);return;}if(!store)return;
       for(const [assetId,raw]of Object.entries(store.items)){
+        if(onlyAssets && !onlyAssets.has(assetId))continue;
         const asset=catalogStore.document.assets.find(a=>a.assetId===assetId);if(!asset)continue;
         let record;try{record=WorkRecipes.read(raw);}catch{continue;}
         let photo=samplePhotos.find(p=>catalogStore.assetId(p.id)===assetId);
         if(!photo){const source=record.source,id=source.photoId;
+          // An older catalog can contain edits for a tier that has not been opened yet.
+          if(pendingDemoTiers.some(tier=>tier.some(p=>p.id===asset.identity?.seedKey)))continue;
           // Do not restore samples saved by the former combined beta into real work.
           if(window.editorMode==='work'&&/^(photo|raw-default)-\d{3}$/.test(id))continue;
           if(samplePhotos.some(p=>p.id===id))continue;
@@ -6255,7 +6373,85 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       busy:()=>!!openingRaw||!!rawDeltaJob||!!sourceWBJob||!!rawExportLock,delay:100,
     });
     window.addEventListener('pagehide',event=>{cancelCameraImport();retireTemporary('pagehide');if(!event.persisted)thumbnailManager.dispose();});
-    const sampleCount = samplePhotos.length;
+    let loadMoreButton = null;
+    function refreshDemoButton() {
+      const count = pendingDemoTiers[0]?.length;
+      if (!count) {
+        loadMoreButton?.remove();
+        loadMoreButton = null;
+        return;
+      }
+      if (!loadMoreButton) {
+        loadMoreButton = document.createElement('button');
+        loadMoreButton.type = 'button';
+        loadMoreButton.className = 'filmstrip-item filmstrip-load-more';
+        loadMoreButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="2"><path d="M4 12h16M12 4v16"/></svg><span></span>';
+        loadMoreButton.addEventListener('click', loadDemoTier);
+        filmstrip.append(loadMoreButton);
+      }
+      loadMoreButton.title = t('filmstrip.demoMore.aria', {count}, '더 많은 데모 사진 불러오기 (+{count}장)');
+      loadMoreButton.setAttribute('aria-label', loadMoreButton.title);
+      loadMoreButton.querySelector('span').textContent = t('filmstrip.demoMore.count', {count}, '+{count}장');
+    }
+
+    async function loadDemoTier(event) {
+      const button = event.currentTarget, tier = pendingDemoTiers[0];
+      if (!tier || button.disabled) return;
+      button.disabled = true;
+      try {
+        await catalogReady;
+        // Commit the whole tier before publishing its bindings or changing the UI.
+        await catalogStore.queue;
+        const target = catalogStore.readOnly ? catalogStore.document : structuredClone(catalogStore.document);
+        const bindings = tier.map(photo => PhotoCatalog.register(target, photo, {seed:true}));
+        if (!catalogStore.readOnly && target.assets.length !== catalogStore.document.assets.length) {
+          await catalogStore.importDocument(target, target.revision);
+        }
+        const defaults = librarySources.find(source => source.id === 'collection:default-raw');
+        for (const [index, entry] of tier.entries()) {
+          const photo = {...entry};
+          catalogStore.bindings.set(photo.id, bindings[index]);
+          registerDefaultRaw(photo);
+          samplePhotos.push(photo);
+          librarySources[0].photoIds.push(photo.id);
+          if (photo.defaultRaw) defaults?.photoIds.push(photo.id);
+          let folder = librarySources.find(source => source.id === 'folder:' + photo.folder);
+          if (!folder) {
+            folder = {id:'folder:' + photo.folder, type:'folder', name:photo.folder, photoIds:[]};
+            librarySources.push(folder);
+          }
+          folder.photoIds.push(photo.id);
+          appendPhoto(photo, samplePhotos.length - 1);
+        }
+        window.demoAssets.markTierExpanded();
+        refreshDemoButton();
+        restoreWorkPhotos(new Set(bindings));
+        syncLibraryMembership();
+        syncCatalogCollections();
+        const added = tier.map(photo => thumbnailManager.rows.get(photo.id).node);
+        selectLibrarySource(selectedLibrarySource, true);
+        // A folder or a filtered view may exclude the entire new tier.
+        if (added.every(node => node.hidden)) selectLibrarySource('all');
+        appShell.refreshLibrarySources();
+        if (!appShell.libraryBrowseMode || appShell.libraryBrowseMode === 'catalog') {
+          appShell.showLibrarySource(appShell.libraryDialog.querySelector('.library-source-select').value);
+        }
+        thumbnailManager.refresh();
+        const first = added.find(node => !node.hidden);
+        if (event.detail === 0) first?.focus({preventScroll:true});
+        // A new scrollbar triggers the strip's ResizeObserver, which restores the old
+        // anchor. Start the smooth scroll after that layout pass has finished.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (!first?.isConnected || first.hidden) return;
+          const vertical = isVertical();
+          first.scrollIntoView({behavior:'smooth', block:vertical?'start':'nearest', inline:vertical?'nearest':'start'});
+        }));
+      } catch (error) {
+        showProcessingError(error);
+      } finally {
+        button.disabled = false;
+      }
+    }
     let stripView=null;
     function selectLibrarySource(id,refresh=false,view=null) {
       const source = activeLibrarySources().find(source => source.id === id);
@@ -6383,7 +6579,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
           if(selection===photoSelection)temporaryDisplay?.ready();
         }else retireTemporary('unsupported');
       });
-      filmstrip.append(sample);
+      filmstrip.insertBefore(sample, loadMoreButton);
       thumbnailManager.attach(photo,sample,thumbnail);
       if(filmstripActions){filmstripActions.attach(sample);
         if(photo.isVirtualCopy)sample.parentElement.append(V5Workshop.node('span','copy-badge',V5Library.copyName(photo)));
@@ -6391,6 +6587,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       return sample;
     }
     samplePhotos.forEach(appendPhoto);
+    refreshDemoButton();
     filmstrip.addEventListener('wheel', (event) => {
       if (event.ctrlKey || isVertical() || filmstrip.scrollWidth <= filmstrip.clientWidth) return;
       const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
@@ -6632,6 +6829,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         const nextScale=UIScale.normalize(preferences.uiScale);
         const locale=preferences.uiLocale??window.JSPEi18n?.getPreference()??'auto';
         const v5=StorageSchema.migrateSettings({...preferences.v5,ui:{...preferences.v5?.ui,locale},keymap:preferences.shortcuts,uiScale:nextScale,advancedColorScience:nextAdvanced,previewRatio:nextRatio});
+        const fitChanged=v5.fitProxyEdge!==getFitProxyEdge();
         const placementChanged=v5.gradingPlacement!==v5Prefs.gradingPlacement;
         if(placementChanged||!v5.rememberGradingWindow)v5.gradingWindow=null;
         const nextShortcuts=v5.keymap, nextCurve=SceneCurveAxis.preferences(preferences.curveView||curveViewPreferences);
@@ -6644,6 +6842,15 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         }
         if(nextAdvanced!==advancedColorScience){pristinePolicyEpoch++;cancelPristineRawReopen();}if(selectedSample)clearPristineRawError(selectedSample.dataset.photoKey);savedPreferenceDocument=nextDocument;acsPreferenceState=nextACS.state;advancedColorScience=nextAdvanced;shortcutPreferences=nextShortcuts;liveViewActions.setShortcuts(viewShortcuts(nextShortcuts));
         v5Prefs=v5;V5Settings.activate(v5);backupCatalog();
+        if(fitChanged){
+          // Retire the old grid and its pending decode, preserving the Work and history.
+          rawGeneration++;openingRaw?.aborter.abort();openingRaw=null;
+          retainedRaw?.dispose?.();retainedRaw=null;rawRegionProvider?.dispose();rawRegionProvider=null;
+          nrCompare?.invalidate();
+          for(const key of Array.from(baseFrames.keys()))if(rawSources.has(key)||key.startsWith('scene:'))baseFrames.delete(key);
+          releaseScenePreview();clearDetailPreview();detailClient?.release();detailSource=detailPreparation=null;
+          if(selectedSample&&!rawExportLock)applyCurrentSettings();
+        }
         if(JSON.stringify(nextCurve)!==JSON.stringify(curveViewPreferences)){
           curveViewPreferences=nextCurve;curveViewRevision++;syncHistogramControls?.();sceneCurveInputCache.clear();colorUI.refreshCharts();
         }
@@ -6769,7 +6976,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         }
         filmstripActions.selected.clear();
         for (const id of ids) filmstripActions.selected.add(id);
-        for (const item of filmstrip.querySelectorAll('.filmstrip-item')) {
+        for (const item of filmstrip.querySelectorAll('.filmstrip-item[data-photo-key]')) {
           const checked = filmstripActions.selected.has(item.dataset.photoKey);
           item.dataset.batchSelected = String(checked);
           item.querySelector('.filmstrip-photo-check').checked = checked;
@@ -6854,6 +7061,8 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
           }
         }
 
+        if(source.provisionalIdentity)await source.ensureFile(signal);
+        if(cancelled())throw new DOMException('Source changed','AbortError');
         // Bound temporary float frames even for full-resolution derived copies.
         const rgba = new Uint8ClampedArray(width * height * 4);
         const engine = scene ? SceneWork.tileEngine(source, { singleUse: scale === 1 }) : ColorEngine;
@@ -6969,6 +7178,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     function refreshLocalizedUI() {
       JSPEi18n.applyDOM(document);
       thumbnailManager?.refreshLabels();
+      refreshDemoButton();
       if (!stackHint.hidden && stackHintLabel) stackHint.textContent = stackHintLabel();
       updateHistoryPrefix();
       basicControls.splice(0,basicControls.length,...localizedBasicControls());

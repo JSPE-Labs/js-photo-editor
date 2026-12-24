@@ -77,7 +77,9 @@
       if(retentionPolicy!==undefined&&!['existing','exact-bayer-on-demand','exact-bayer-cold-fit'].includes(retentionPolicy))
         return Promise.reject(failure('INVALID_SOURCE','Unknown RAW retention policy'));
       if(!scene||sourceDevelop?.rawDelta||whiteBalancePick!==undefined)fitGrid=undefined;
-      else if(fitGrid!==undefined){
+      else if([1200,1600,2400].includes(fitGrid?.maxEdge)&&Object.keys(fitGrid).length===1){
+        fitGrid={maxEdge:fitGrid.maxEdge};
+      }else if(fitGrid!==undefined){
         const fitWidth=fitGrid?.fitWidth??fitGrid?.width,fitHeight=fitGrid?.fitHeight??fitGrid?.height;
         if(![fitWidth,fitHeight].every(n=>Number.isSafeInteger(n)&&n>0&&n<=16384)||fitWidth*fitHeight>MAX_OUTPUT_PIXELS)
           return Promise.reject(failure('INVALID_TARGET','Invalid Fit grid'));
@@ -98,7 +100,7 @@
       if(!root.crossOriginIsolated)return Promise.reject(failure('ISOLATION_REQUIRED',t('raw.region.rawWasmRequiresCrossOriginIsolation.error', null, 'RAW WASM requires cross-origin isolation')));
       const current=this.current;
       if(current && sourceId===current.sourceId && generation===current.generation) {
-        if(file!==current.file||processingModel!==current.processingModel||(develop||current.develop)&&(storage!==current.storage||storagePolicy!==current.storagePolicy||retentionPolicy!==current.retentionPolicy||fitGrid?.fitWidth!==current.fitGrid?.fitWidth||fitGrid?.fitHeight!==current.fitGrid?.fitHeight||developKey!==current.developKey))return Promise.reject(failure('SOURCE_CONFLICT',t('raw.region.tokenConflict.error', null, 'Different File/model/storage/WB for same source token')));
+        if(file!==current.file||processingModel!==current.processingModel||(develop||current.develop)&&(storage!==current.storage||storagePolicy!==current.storagePolicy||retentionPolicy!==current.retentionPolicy||fitGrid?.maxEdge!==current.fitGrid?.maxEdge||fitGrid?.fitWidth!==current.fitGrid?.fitWidth||fitGrid?.fitHeight!==current.fitGrid?.fitHeight||developKey!==current.developKey))return Promise.reject(failure('SOURCE_CONFLICT',t('raw.region.tokenConflict.error', null, 'Different File/model/storage/WB for same source token')));
         this.watchOpenAbort(current,signal);return current.promise;
       }
       if(generation <= (this.generations.get(sourceId) ?? -1))return Promise.reject(failure('STALE_SOURCE',t('raw.region.reopeningRequiresANewerGeneration.error', null, 'Reopening requires a newer generation')));
@@ -180,7 +182,7 @@
       }
       if(initialFit){
         const {width,height,data}=initialFit;
-        const scale=Math.min(1,1600/Math.max(image.width,image.height));
+        const scale=Math.min(1,(state.fitGrid?.maxEdge??1600)/Math.max(image.width,image.height));
         if(!bayer||initialFit.sourceId!==state.sourceId||initialFit.generation!==state.generation||
            initialFit.originalWidth!==image.width||initialFit.originalHeight!==image.height||
            width!==(state.fitGrid?.fitWidth??Math.max(1,Math.round(image.width*scale)))||

@@ -310,18 +310,20 @@
     for(const prefix of fits.keys())if(key.startsWith(prefix))fits.delete(prefix);
   }
   function validFit(header,data){
-    return data instanceof Float32Array&&data.length>0&&data.length<=1600*1600*4&&
-      data.length===header?.grid?.width*header?.grid?.height*4;
+    const {width,height}=header?.grid??{};
+    return data instanceof Float32Array&&[width,height].every(n=>Number.isInteger(n)&&n>0&&n<=2400)&&
+      data.length===width*height*4;
   }
   function rememberFit(lease,key,header,data,hash){
     if(lease.revision!==revision||!validFit(header,data))return;
     hashes.set(data,hash);
     const bytes=data.buffer.byteLength;
-    if(bytes>maxFitBytes)return;
+    // Keep a large 2400px Fit alone, without increasing the two-entry budget.
+    if(bytes>2400*2400*16||bytes>maxFitBytes&&bytes!==data.byteLength)return;
     fits.delete(lease.prefix);
     let total=bytes;
     for(const entry of fits.values())total+=entry.bytes;
-    while(fits.size>=maxEntries||total>maxFitBytes){
+    while(fits.size&&(fits.size>=maxEntries||total>maxFitBytes)){
       const oldest=fits.values().next().value;
       total-=oldest.bytes;fits.delete(oldest.prefix);
     }

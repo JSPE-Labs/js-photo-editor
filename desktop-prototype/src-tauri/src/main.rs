@@ -2,6 +2,7 @@
 
 mod ai_delivery;
 mod window_controls;
+mod window_state;
 mod native_tools;
 mod native_nr;
 mod host_diagnostics;
@@ -18,7 +19,7 @@ use std::{
 };
 use tauri::{
     http::{Request, Response},
-    WebviewUrl, WebviewWindowBuilder,
+    Manager, WebviewUrl, WebviewWindowBuilder,
 };
 
 static FRONTEND: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../frontend");
@@ -288,6 +289,10 @@ fn main() -> io::Result<()> {
             let tool_app = app.handle().clone();
             let navigation_app=app.handle().clone();
             let navigated=std::sync::atomic::AtomicBool::new(false);
+            let visible = !(background_check || gpu_probe_enabled || web_host_check_enabled);
+            let path = data_dir.join("window-state.json");
+            let monitor = app.primary_monitor().ok().flatten();
+            let state = window_state::startup(&path, monitor.as_ref());
             let mut builder = WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -295,8 +300,8 @@ fn main() -> io::Result<()> {
             )
             .title("JS Photo Editor")
             .decorations(false)
-            .visible(!(background_check||gpu_probe_enabled||web_host_check_enabled))
-            .inner_size(1440.0, 960.0)
+            .visible(visible)
+            .inner_size(state.width, state.height)
             .min_inner_size(800.0, 600.0)
             .data_directory(data_dir.join("webview"))
             .use_https_scheme(true)
@@ -309,11 +314,21 @@ fn main() -> io::Result<()> {
                 }
                 allowed
             });
+            if let Some(monitor) = monitor {
+                let (x, y) = state.center(&monitor);
+                builder = builder.position(x, y);
+            }
             builder = builder.icon(app.default_window_icon().expect("Approved default icon missing").clone())?;
             if self_test {
                 builder = builder.initialization_script("window.__JSPE_SELF_TEST__=true;");
             }
             let main_window=builder.build()?;
+            if visible && !self_test {
+                if state.maximized {
+                    main_window.maximize()?;
+                }
+                app.manage(window_state::watch(&main_window, path, state));
+            }
             #[cfg(windows)]
             window_controls::editor_zoom_keys(&main_window)?;
             if let Some(log)=diagnostics.clone(){host_diagnostics::attach(&main_window,log);}
@@ -324,8 +339,15 @@ fn main() -> io::Result<()> {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Unable to run JS Photo Editor Desktop");
+        .build(tauri::generate_context!())
+        .expect("Unable to build JS Photo Editor Desktop")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(writer) = app.try_state::<window_state::Writer>() {
+                    writer.finish();
+                }
+            }
+        });
     Ok(())
 }
 

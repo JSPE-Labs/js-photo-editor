@@ -1668,6 +1668,14 @@ const V5Settings=(()=>{
       ['undoToastMs',[t('settings.undoToastMs.label', null, '되돌리기 안내 (ms)'), t('settings.undoToastMs.aria', null, '되돌리기 안내 (ms)')],null,0,60000]
     ]);
     add('interface',()=>t('settings.sensitivity.heading', null, '조작 감도'),()=>[['mouseWheelMode',[t('settings.mouseWheelMode.label', null, '확대 조작'), t('settings.mouseWheelMode.aria', null, '확대 조작')],{'ctrl-zoom':t('settings.mouseWheelMode.ctrl', null, 'Ctrl + 휠'),zoom:t('settings.mouseWheelMode.zoom', null, '휠 바로 확대')}],['shiftSensitivity',[t('settings.shiftSensitivity.label', null, 'Shift 미세 조정'), t('settings.shiftSensitivity.aria', null, 'Shift 미세 조정')],{'.25':'1/4','.125':'1/8'}]]);
+    const fitLabel=()=>t('settings.fitProxyEdge.label', null, 'Fit 프록시 해상도');
+    add('performance',()=>t('settings.preview.label', null, '미리보기 해상도'),()=>[
+      ['fitProxyEdge',[fitLabel(),fitLabel()],{
+        1200:t('settings.fitProxyEdge.fast', null, '1200px (빠름 · 저사양/모바일 권장)'),
+        1600:t('settings.fitProxyEdge.balanced', null, '1600px (기본 · 균형)'),
+        2400:t('settings.fitProxyEdge.high', null, '2400px (고해상도 · 4K/5K 모니터 권장)')
+      }]
+    ]).append(note(()=>t('settings.fitProxyEdge.note', null, '화면 맞춤 편집용 프록시에만 적용됩니다. 100% 확대와 내보내기는 원본 해상도를 사용합니다.')));
     add('performance',()=>t('settings.resources.heading', null, '연산 장치 · 자원 예산'),()=>[
       ['webGPU',[t('settings.webGPU.label', null, 'WebGPU 가속'), t('settings.webGPU.aria', null, 'WebGPU 가속')]],['nativeGPU',[t('settings.nativeGPU.label', null, 'Native GPU 사용'), t('settings.nativeGPU.aria', null, 'Native GPU 사용')]],['cpuThreads',[t('settings.cpuThreads.label', null, '최대 CPU 스레드 (0 자동)'), t('settings.cpuThreads.aria', null, '최대 CPU 스레드 (0 자동)')],null,0,Math.max(1,navigator.hardwareConcurrency-4)],
       ['cpuReservedCores',[t('settings.cpuReservedCores.label', null, '여유 코어'), t('settings.cpuReservedCores.aria', null, '여유 코어')],null,4,1024],...['cpu','gpu','vram'].map(key=>[key+'BudgetPercent',[t('settings.budget.label', { resource: key.toUpperCase() }, '{resource} 예산 (%)'), t('settings.budget.aria', { resource: key.toUpperCase() }, '{resource} 예산 (%)')],null,1,100])

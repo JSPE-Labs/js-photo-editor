@@ -309,7 +309,7 @@
     shadowClipPercent:0,highlightClipPercent:100,undoToastMs:3000,mouseWheelMode:'ctrl-zoom',shiftSensitivity:.25,
     display:Object.freeze({mode:'auto',gamut:'native',displaySpace:'display-p3',displayProfile:null,brightness:100}),
     tools:Object.freeze({curveView:Object.freeze({version:1,hdr:false,hdrMaxMultiplier:16,referenceWhite:1})}),
-    webGPU:true,nativeGPU:true,cpuThreads:0,cpuReservedCores:4,cpuBudgetPercent:80,gpuBudgetPercent:80,vramBudgetPercent:80,
+    fitProxyEdge:1600,webGPU:true,nativeGPU:true,cpuThreads:0,cpuReservedCores:4,cpuBudgetPercent:80,gpuBudgetPercent:80,vramBudgetPercent:80,
     ainrProvider:'auto',ainrModel:'',ainrStrength:100,ainrCpuFallback:true,rawNrDeltaLimitGiB:1,
     diskCachePath:'',diskCacheMaxGB:10,importMode:'reference',importFolder:'',dateFolderRule:'YYYY/YYYY-MM-DD',
     duplicatePolicy:'skip',groupRawJpeg:false,catalogBackupCadence:'manual',catalogBackupCount:3,
@@ -318,7 +318,7 @@
   });
   const choices={
     previewRatio:[1,.5,1/3,.25],wheelColorSpace:['oklab','linear-dwg-rgb'],wheelRangePreset:['standard','wide','precise'],
-    historyLimit:[50,100,200],workspaceTheme:['dark-gray','charcoal','oled-dark','mid-gray'],
+    fitProxyEdge:[1200,1600,2400],historyLimit:[50,100,200],workspaceTheme:['dark-gray','charcoal','oled-dark','mid-gray'],
     canvasBackground:['match-workspace','oled-black','charcoal','neutral-18'],gradingPlacement:['bottom','right','window'],
     filmstripDock:['bottom','left','right','top'],mouseWheelMode:['ctrl-zoom','zoom'],shiftSensitivity:[.25,.125],
     importMode:['reference','copy'],duplicatePolicy:['skip','rename'],catalogBackupCadence:['exit','weekly','manual'],

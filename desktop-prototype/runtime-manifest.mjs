@@ -22,10 +22,15 @@ export async function writeRuntimeAddition(directory,name,bytes){
   runtimeAssetName(name);const target=path.join(directory,name);
   await mkdir(path.dirname(target),{recursive:true});await writeFile(target,bytes);
 }
-export function runtimeDependencyGraph(extra={}){
+export function runtimeDependencyGraph(extra={},names){
   if(!extra||typeof extra!=='object'||Array.isArray(extra))throw Error('Invalid runtime dependency graph');
   const graph={};
-  for(const group of [desktopRuntimeDependencies,extra])for(const [name,dependencies]of Object.entries(group)){
+  // Historical desktop pins predate the optional demo module.
+  const demo=!names||names.includes('ui-prototype/demo-prefit.mjs') ? {
+    'index.html':['demo-prefit.mjs','raw-frame.js'],
+    'demo-prefit.mjs':['vendor/export-codecs/fflate/esm/browser.js']
+  } : {};
+  for(const group of [desktopRuntimeDependencies,demo,extra])for(const [name,dependencies]of Object.entries(group)){
     runtimeAssetName(name);if(!Array.isArray(dependencies))throw Error('Invalid dependency list: '+name);
     graph[name]=[...new Set([...(graph[name]||[]),...dependencies.map(runtimeAssetName)])];
   }

@@ -2156,8 +2156,9 @@ const V5Workshop=(()=>{
     if(o.lensfun){
       const badge=node('small','lens-match',t('controls.lens.pending', null, '렌즈 확인 중…'));lens.append(badge);
       resolveOptics(target().photoId,[{optics:o}]).then(([s])=>{
+        if(!badge.isConnected||s.optics.profile===undefined)return;
         badge.textContent=s.optics.profile?.id.split('|')[1]||t('controls.lens.missing', null, '일치하는 렌즈 없음 · 수동 조절');
-      }).catch(e=>badge.textContent=e.message);
+      }).catch(e=>{if(badge.isConnected)badge.textContent=e.message;});
     }
     fields(lens,o,defaults,[['distortion',[t('controls.distortion.label', null, '왜곡'), t('controls.distortion.aria', null, '왜곡')],-100],['vignetting',[t('controls.vignetting.label', null, '비네팅'), t('controls.vignetting.aria', null, '비네팅')],-100]],field);
     check('ca',t('controls.ca.label', null, '색수차 · 프린지 제거'));

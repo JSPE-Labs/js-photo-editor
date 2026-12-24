@@ -80,7 +80,7 @@ try{const inventory=JSON.parse(git('show',`${ref}:ui-prototype/evidence/real-pho
 }catch{ /* A build without this optional inventory can still edit bundled previews. */ }
 await writeFile(path.join(frontend,'local-inputs.json'),JSON.stringify({raw:defaultRawInputs,routes,aiParts:Object.fromEntries(aiParts)},null,2));
 for(const name of desktopRuntimeFiles)await copyFile(path.join(here,name),path.join(frontend,name));
-manifest.runtimeDependencies=runtimeDependencyGraph(config.runtimeDependencies);
+manifest.runtimeDependencies=runtimeDependencyGraph(config.runtimeDependencies,names);
 const dependencies=await verifyRuntimeDependencies(frontend,manifest.runtimeDependencies);
 if(dependencies.failed)throw Error('Missing runtime dependencies: '+JSON.stringify(dependencies.checks.filter(row=>!row.passed)));
 let productVersion='';

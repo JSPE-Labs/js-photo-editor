@@ -1315,6 +1315,11 @@
   "settings.mouseWheelMode.zoom": "휠 바로 확대",
   "settings.shiftSensitivity.label": "Shift 미세 조정",
   "settings.shiftSensitivity.aria": "Shift 미세 조정",
+  "settings.fitProxyEdge.label": "Fit 프록시 해상도",
+  "settings.fitProxyEdge.fast": "1200px (빠름 · 저사양/모바일 권장)",
+  "settings.fitProxyEdge.balanced": "1600px (기본 · 균형)",
+  "settings.fitProxyEdge.high": "2400px (고해상도 · 4K/5K 모니터 권장)",
+  "settings.fitProxyEdge.note": "화면 맞춤 편집용 프록시에만 적용됩니다. 100% 확대와 내보내기는 원본 해상도를 사용합니다.",
   "settings.resources.heading": "연산 장치 · 자원 예산",
   "settings.webGPU.label": "WebGPU 가속",
   "settings.webGPU.aria": "WebGPU 가속",
@@ -2033,6 +2038,12 @@
   "filmstrip.collection.new": "새 컬렉션…",
   "filmstrip.collection.count": {
     "other": "선택한 사진 {count}장"
+  },
+  "filmstrip.demoMore.aria": {
+    "other": "더 많은 데모 사진 불러오기 (+{count}장)"
+  },
+  "filmstrip.demoMore.count": {
+    "other": "+{count}장"
   },
   "filmstrip.outside.label": {
     "other": "범위 밖 체크 {count}장 해제"

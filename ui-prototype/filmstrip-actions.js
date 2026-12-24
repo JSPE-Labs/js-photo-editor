@@ -86,6 +86,7 @@
       for(const b of this.menu.querySelectorAll('button'))b.disabled=['copy','export-photo'].includes(b.dataset.batchAction)?!photo:!count;
     }
     openMenu(target,x,y) {
+      if(target.closest('.filmstrip-load-more'))return;
       const item=target.closest('.filmstrip-item');this.opener=item?.querySelector('.sample')||this.host;
       this.contextPhotoId=item?.dataset.photoKey||null;
       this.refreshMenu();
