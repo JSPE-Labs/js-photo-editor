@@ -1253,6 +1253,7 @@
   <script src="/sd-card-import.js"></script>
   <script src="/google-drive-client.js"></script>
   <script src="/app-shell.js"></script>
+  <script src="/command-palette.js"></script>
   <script src="/ui-scale.js"></script>
   <script src="/mobile-workspace.js"></script>
   <script src="/live-view-actions.js"></script>
@@ -1269,6 +1270,14 @@
   <script src="/lightroom-ui.js"></script>
   <script src="/photo-markings.js"></script>
   <link rel="stylesheet" href="/photo-markings.css">
+  <script src="/ai-runtime.js"></script>
+  <script src="/ai-model-manifest.js"></script>
+  <script src="/ai-culling.js"></script>
+  <script src="/ai-mask.js"></script>
+  <script src="/ai-healing.js"></script>
+  <script src="/ai-upscale.js"></script>
+  <script defer src="/ai-ort-loader.js"></script>
+  <script defer src="/ai-workspace-ui.js"></script>
   <script src="/filmstrip-actions.js"></script>
   <style data-ui-module="v5-theme">
 :root {
@@ -1438,14 +1447,48 @@ body:not([data-mobile-workspace=true]) {
 .v5-menu button,.mask-sub-menu .v5-deferred button {display:block;width:100%;border:0;color:var(--ui-text-normal);text-align:left;padding:7px;font:11px system-ui}
 .v5-toast {inset:auto 0 18px;margin-inline:auto;padding:10px 15px;border:1px solid var(--ui-border-strong);font:12px system-ui;border-radius:4px}
 .v5-toast button {margin-left:12px}
+.v5-command {
+  margin: min(12vh,100px) auto auto; width:min(520px,92vw); max-height:82dvh;
+  padding:0; border:1px solid var(--ui-border-strong); border-radius:7px;
+  background:var(--ui-bg-panel); color:var(--ui-text-normal); font:13px/1.4 system-ui;
+}
+.v5-command::backdrop {background:#0007}
+.v5-command header,.v5-command [role=option] {display:flex;align-items:center;gap:6px;padding:8px 14px}
+.v5-command strong {margin-right:auto;color:var(--ui-text-title);font-weight:600}
+.v5-command :is(button,kbd) {font:11px system-ui;padding:2px 5px;border:1px solid var(--ui-border-strong);border-radius:3px;background:var(--ui-bg-control);color:inherit}
+.v5-command button {cursor:pointer}
+.v5-command input {display:block;width:calc(100% - 24px);box-sizing:border-box;margin:0 12px 8px;padding:9px;font:14px system-ui;color:var(--ui-text-title);background:var(--ui-bg-surface);border:1px solid var(--ui-border-active);border-radius:4px}
+.v5-command [role=listbox] {max-height:calc(80dvh - 100px);overflow:auto;overscroll-behavior:contain;padding:0 6px 6px}
+.v5-command h3,.v5-command p {margin:0;padding:10px 8px 5px;color:var(--ui-text-muted);font:600 11px system-ui}
+.v5-command [role=option] {padding:7px 9px;border-radius:3px;cursor:pointer;justify-content:space-between}
+.v5-command [aria-disabled=true] {color:var(--ui-text-muted);cursor:default}
+.v5-command [aria-disabled=false]:hover {background:var(--ui-bg-control)}
+.v5-command [role=option][aria-selected=true] {background:var(--ui-bg-active);color:var(--ui-text-title)}
 .v5-dialog {padding:16px;max-width:94vw;max-height:90vh;border:1px solid var(--ui-border-strong);border-radius:5px;font:12px system-ui}
 .v5-dialog::backdrop {background:#0008}
 .v5-dialog header,.v5-dialog footer {display:flex;gap:6px;align-items:center}
 .v5-dialog header {margin-bottom:12px}
 .v5-dialog header button:last-child {margin-left:auto}
-.v5-command {width:min(480px,85vw)}
-.v5-command input {width:100%;padding:10px;font:14px system-ui}
-.v5-command p {margin:12px 0 0;color:var(--ui-text-muted)}
+.ai-mask-dialog,.ai-cull-dialog,.ai-heal-dialog,.ai-upscale-dialog {width:min(680px,94vw);overflow:auto;color:var(--ui-text-normal);background:var(--ui-bg-panel);line-height:1.5}
+.ai-dialog-header h2 {margin:0;font-size:14px;color:var(--ui-text-title)}
+.ai-cull-dialog .tool-note,.ai-heal-dialog .tool-note,.ai-upscale-dialog .tool-note {margin:0 0 10px;color:var(--ui-text-muted);font-size:12px}
+.ai-upscale-controls {display:flex;flex-direction:column;gap:10px;margin:10px 0}
+.ai-upscale-controls select {align-self:flex-start;min-width:140px;height:28px;padding:0 8px;background:var(--ui-bg-control);color:var(--ui-text-normal);border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius)}
+.ai-upscale-controls label {display:flex;align-items:center;gap:10px;font-size:12px}
+.ai-cull-controls,.ai-dialog-footer {display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0 0}
+.ai-dialog-footer {justify-content:flex-end}
+.ai-cull-controls label {display:flex;align-items:center;gap:6px;font-size:11px;min-width:0}
+.ai-cull-results {display:flex;flex-direction:column;gap:8px;max-height:42vh;overflow:auto;margin:8px 0}
+.ai-cull-group {border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius);padding:8px;background:var(--ui-bg-surface)}
+.ai-cull-group-head,.ai-cull-row,.ai-cache-row {display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.ai-cull-row {padding:4px 0;border-top:1px solid var(--ui-border-soft);font-size:11px}
+.ai-cull-name {min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ai-cull-reasons {color:var(--ui-text-muted)}
+.ai-status {font-size:11px;color:var(--ui-text-muted);margin:6px 0}
+.ai-heal-target {position:relative;display:block;margin:auto;width:fit-content;cursor:crosshair;padding:0;border:0}
+.ai-heal-target img {display:block;max-height:32vh;max-width:min(600px,78vw)}
+.ai-heal-target i {position:absolute;border:2px solid white;box-shadow:0 0 2px #111;transform:translate(-50%,-50%);width:5%;height:5%;border-radius:50%;pointer-events:none}
+.ai-cache-list {display:flex;flex-direction:column;gap:6px;margin:8px 0}
 .stack-row[data-incompatible=true] {opacity:.45}
 
 body:not([data-mobile-workspace=true]) {
@@ -4484,7 +4527,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       navigatorImage.parentElement.style.setProperty('--navigator-aspect',result.canvases[0].width/result.canvases[0].height);
       Object.assign(liveImage.dataset,{imageVersion:String(version),renderVersion:String(version),processingModel:SceneWork.model,renderBackend:result.backend,processingBackend:result.backend,presentationBackend:result.presentationBackend,sceneMetrics:JSON.stringify(scenePreview.metrics()),sceneGpuMs:String(result.job?.gpuCompleteMs??0),sceneQueueMs:String(result.job?.queueCompleteMs??0),sceneFallback:result.fallback||''});
       for(const el of [liveImage,...result.canvases])colorUI.tagFrame(el,stamp);
-      officialFit={version,source,canvas:result.canvases[0],settings};
+      officialFit={version,source,canvas:result.canvases[0],settings,job:result.job};
       applyZoom();liveImage.setAttribute('aria-busy','false');syncWBPicker();scenePreview.mark(version,'dom-commit');
       tracePresentation(version,'fit',current);
       panelWindows.requestFrame(()=>{if(current()){scenePreview.mark(version,'paint-opportunity');scenePreview.warmDetail(result);liveImage.dataset.sceneInputToPresentMs=String(performance.now()-inputAt);liveImage.dataset.scenePresentVersion=String(version);workExecutionErrors.delete(sample.dataset.photoKey);refreshWorkStatus();}});
@@ -5246,10 +5289,10 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       settingsHistory.change({photoId:selectedSample.dataset.photoKey,work,step:entry.step,settingsTarget:entry.settings},()=>mutate(entry.mask));
       entry.step.editKinds=storedEditKinds(entry.step.editKinds,['mask']);updateStepName(entry.step);applyCurrentSettings();
     }
-    function createMaskStep(kind='group') {
+    function createMaskStep(kind='group',generated=null) {
       if(!colorUI.controller.canEditMasks()){showStackHint(t('mask.edit.unsupported', null, '현재 처리 모델에서 마스크를 실행할 수 없습니다.'),true);return;}
       if(!selectedSample)return;
-      const step=addWorkStep(),mask=ColorEngine.createMask(kind,colorUI.newMaskId());if(kind==='u-point')mask.name='U-Point';step.settings.masks=[mask];step.settings.maskScope=true;step.settings.effectStrength=100;step.editKinds=storedEditKinds([],['mask']);
+      const step=addWorkStep(),mask=generated || ColorEngine.createMask(kind,colorUI.newMaskId());if(kind==='u-point')mask.name='U-Point';step.settings.masks=[mask];step.settings.maskScope=true;step.settings.effectStrength=100;step.editKinds=storedEditKinds([],['mask']);
       colorUI.selectedMasks=new Set([mask.id]);colorUI.selectedChild=null;renderStack();renderTools();applyCurrentSettings();
     }
     function duplicateMaskStep(maskId,inverted) {
@@ -6289,6 +6332,16 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         colorUI.beginFrame({photoId:photo.id,stepId:null,previewFinalOutput:false,renderVersion:++previewVersion},true);
         delete liveImage.dataset.analysisVersion;
         if(!pristineRawJobs.has(photo.id))cancelPristineRawReopen(undefined,{includeExport:false});else for(const id of pristineRawJobs.keys())if(id!==photo.id)cancelPristineRawReopen(id,{includeExport:false});clearPristineRawError(photo.id);await catalogReady;if(rawDefaults.config.mode==='B')await presetStorageReady;if(selection!==photoSelection)return;try{syncRawProfile(photo.id,ensurePhotoWork(photo.id));}catch(error){retireTemporary('error');blockedWorkPhoto=photo.id;showProcessingError(error,photo.filename);refreshWorkStatus();return;}
+        try {
+          const restoring = window.JspeAIWorkspaceUI?.restoreMattes(imageWork.get(photo.id));
+          if (restoring) await restoring;
+          if (selection !== photoSelection) return;
+        } catch (error) {
+          if (selection !== photoSelection) return;
+          retireTemporary('error');
+          showProcessingError(error,photo.filename);
+          return;
+        }
         if(window.demoAssets&&photo.defaultRaw){
           await prepareDemoThumbnail(photo);
           if(selection!==photoSelection)return;
@@ -6495,6 +6548,10 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         const originals=await originalCatalog;
         for(const item of snapshots){
           if(unavailable.has(item.id)){item.error=unavailable.get(item.id);item.source=null;continue;}
+          try{
+            await window.JspeAIWorkspaceUI?.restoreMattes(item.recipe);
+            window.JspeAIWorkspaceUI?.attachMattes(item);
+          }catch(error){item.error=error.message;item.source=null;continue;}
           if(item.source?.kind==='raw'){
             try{item.source.file ||= await rawFileFor(item.id);if(!item.source.file)throw Error(t('work.export.rawMissing', null, 'RAW 원본이 연결되지 않았습니다.'));if(RawDeltaWork.has(item.recipe))Object.assign(item.source,await rawDeltaInput(item.id,item.recipe));}
             catch(error){item.error=error.message;item.source=null;}
@@ -6665,6 +6722,183 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if(appShell.libraryDialog.open)appShell.refreshLibrarySources();
       },
     });
+    // The editor owns selection, catalog writes and work history. Resolve them at action time.
+    window.jspeAIEditorBridge = Object.freeze({
+      getExecutionBudget(mode) {
+        return { ...V5Settings.executionBudget(v5Prefs, mode === 'wasm' ? 'nano-cpu' : 'normal'),
+          forceCpu: v5Prefs.webGPU === false };
+      },
+      getPhotos: () => filmstripActions.controller.getPhotos(),
+      getCullingPhotos() {
+        if (appShell.libraryDialog.open) {
+          if (appShell.libraryBrowseMode !== 'catalog') return [];
+          const checked = appShell.librarySelected;
+          return appShell.libraryVisible.filter(p => !checked.size || checked.has(p.id));
+        }
+        const ids = filmstripActions.ids();
+        const selected = new Set(ids.length ? ids : [...filmstrip.querySelectorAll('.sample:not([hidden])')].map(node => node.dataset.photoKey));
+        return this.getPhotos().filter(photo => selected.has(photo.id));
+      },
+      getSelectedPhoto: () => samplePhotos.find(p => p.id === selectedSample?.dataset.photoKey),
+      getSelectedSample: () => selectedSample,
+      getCatalogStore: () => catalogStore,
+      getWork: id => id ? imageWork.get(id) : selectedSample && currentWork(),
+      getRawSource: id => rawSources.get(id),
+      getGallerySource: id => gallerySources.get(id),
+      getThumbnail: id => thumbnailManager.rows.get(id)?.url,
+      isDemoMode: () => window.editorMode === 'demo',
+      isExportLocked: () => rawExportLock,
+      applyCurrentSettings, renderTools, queueWorkSave,
+      selectPhoto(id) {
+        if (rawExportLock) return;
+        if (appShell.libraryDialog.open) {
+          appShell.controller.editLibraryPhoto(id, appShell.libraryDialog.querySelector('.library-source-select').value);
+          appShell.libraryDialog.close();
+          return;
+        }
+        const sample = thumbnailManager.rows.get(id)?.node;
+        if (sample?.hidden) selectLibrarySource('all');
+        sample?.click();
+      },
+      compare(ids) {
+        if (appShell.libraryDialog.open) {
+          appShell.librarySelected = new Set(ids);
+          appShell.updateLibrarySelection();
+          V5Library.compare();
+          return;
+        }
+        filmstripActions.selected.clear();
+        for (const id of ids) filmstripActions.selected.add(id);
+        for (const item of filmstrip.querySelectorAll('.filmstrip-item')) {
+          const checked = filmstripActions.selected.has(item.dataset.photoKey);
+          item.dataset.batchSelected = String(checked);
+          item.querySelector('.filmstrip-photo-check').checked = checked;
+        }
+        filmstripActions.syncOutside();
+        V5Library.compare();
+      },
+      getMark: id => catalogStore.get(id),
+      async patchMarks(changes, undo) {
+        await catalogReady;
+        return catalogStore.change(doc => {
+          if (rawExportLock) throw new DOMException('Export active','AbortError');
+          const groups = new Map();
+          for (const {photoId, before, after} of changes) {
+            const asset = catalogStore.assetId(photoId);
+            if (PhotoCatalog.annotation(doc, asset).review !== (undo ? after : before).review)
+              throw Error(t('catalog.store.changed', null, '미리보기 이후 카탈로그가 변경됐습니다. 다시 확인하세요.'));
+            const review = (undo ? before : after).review;
+            if (!groups.has(review)) groups.set(review, []);
+            groups.get(review).push(asset);
+          }
+          for (const [review, ids] of groups) PhotoCatalog.patchMany(doc, ids, {review});
+        });
+      },
+      currentSceneSize() {
+        const work = currentWork(), source = retainedRaw;
+        if (!source || source.id !== selectedSample?.dataset.photoKey) return null;
+        const settings = isSceneWork(work) ? SceneWork.chain(work) : ColorEngine.settingsChain(work.steps, work.activeId);
+        return ViewportPreview.dimensions(source.width, source.height, settings).at(-1);
+      },
+      async renderCurrentSceneRgba(maxEdge = Infinity, opts = {}) {
+        // Older callers pass an AbortSignal directly.
+        const { uncropped = false, signal } = opts?.aborted !== undefined ? { signal: opts } : opts ?? {};
+        const sample = selectedSample, work = currentWork(), id = sample.dataset.photoKey;
+        if (!rawSources.has(id) || rawExportLock) throw Error(t('ai.workspace.raster'));
+        const source = await retainedRawSource(id, work);
+        const cancelled = () => signal?.aborted || rawExportLock || source !== retainedRaw ||
+          sample !== selectedSample || work !== currentWork();
+        if (cancelled()) throw new DOMException('Source changed', 'AbortError');
+        const scene = isSceneWork(work);
+        const chain = scene ? SceneWork.chain(work) : ColorEngine.settingsChain(work.steps, work.activeId);
+        const settings = structuredClone(chain);
+        const hasCrop = settings.some(step => step.crop);
+        if (uncropped) for (const step of settings) delete step.crop;
+        const size = ViewportPreview.dimensions(source.width, source.height, settings).at(-1);
+        const scale = Math.min(1, maxEdge / Math.max(size.width, size.height));
+        const width = Math.max(1, Math.round(size.width * scale)), height = Math.max(1, Math.round(size.height * scale));
+        // Only reuse a settled fit for this exact edit. A zoomed detail surface is a partial image.
+        const fit = officialFit?.canvas;
+        const display = officialFit?.job?.effective;
+        const mapping = display?.mappingParameters;
+        const referenceSdr = display?.previewRange === 'sdr' && display.mode === 'sdr' &&
+          display.colorSpace === 'srgb' && display.displaySpace === 'srgb' && !display.displayProfile &&
+          display.brightness === 100 && mapping?.range === 'sdr' && mapping.method === 'system' &&
+          mapping.gain === 1 && mapping.renderTransform === 'filmic';
+        if (!hasCrop && referenceSdr && scale < 1 && fit && officialFit.source === source && officialFit.version === previewVersion &&
+            fit.width >= width && fit.height >= height && PreviewCache.equal(officialFit.settings, chain) &&
+            fit === liveImage.querySelector(':scope > canvas:not(.detail-preview)')) {
+          const snapshot = officialFit;
+          const valid = () => !cancelled() && officialFit === snapshot && snapshot.version === previewVersion;
+          let raster = fit;
+          // A presented WebGPU canvas no longer owns its swap texture. Read
+          // the retained scene through the same sRGB path as the histogram.
+          if (scene) {
+            const frame = await runScenePreview('analysis', valid, () => scenePreview.gpu.analyze(snapshot.job));
+            if (!valid()) throw new DOMException('Source changed', 'AbortError');
+            if (frame) {
+              raster = document.createElement('canvas');
+              raster.width = frame.width;
+              raster.height = frame.height;
+              raster.getContext('2d').putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0);
+            }
+          }
+          if (raster.getContext('2d')) {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(raster, 0, 0, width, height);
+            return { width, height, rgba:ctx.getImageData(0, 0, width, height).data };
+          }
+        }
+
+        // Bound temporary float frames even for full-resolution derived copies.
+        const rgba = new Uint8ClampedArray(width * height * 4);
+        const engine = scene ? SceneWork.tileEngine(source, { singleUse: scale === 1 }) : ColorEngine;
+        const renderer = new ViewportTiles.TileRenderer(engine, ViewportPreview, { budget:24 * 1024 * 1024 });
+        // Align native strips with tile rows to avoid re-developing the same
+        // RAW tiles after the 24 MiB cache evicts the preceding strip.
+        const rows = scale === 1 ? 256 : Math.max(1, Math.floor(1048576 / width));
+        try {
+          for (let y = 0; y < height; y += rows) {
+            const h = Math.min(rows, height - y);
+            const region = { x:0, y:y * size.height / height, width:size.width, height:h * size.height / height };
+            const request = { region, width, height:h, pixelExact:scale === 1 };
+            const frame = scene
+              ? await SceneWork.renderRegion(source, settings, request, { renderer, cancelled, file:rawSources.get(id).file })
+              : await renderer.render(source, settings, request, cancelled);
+            if (cancelled()) throw new DOMException('Source changed', 'AbortError');
+            if (scene) {
+              const copy = ScenePresentation.display(frame, { mode:'sdr', colorSpace:'srgb' });
+              const offset = y * width * 4;
+              for (let i = 0; i < copy.data.length; i++) rgba[offset + i] = copy.data[i] * 255;
+            } else {
+              const canvas = referenceFrameCanvas(frame);
+              rgba.set(canvas.getContext('2d').getImageData(0, 0, width, h).data, y * width * 4);
+            }
+          }
+          return { width, height, rgba };
+        } finally { renderer.dispose(); }
+      },
+      registerDerivedPhoto: file => appShell.controller.openGalleryPhoto(file),
+      canEditMasks: () => colorUI.controller.canEditMasks(),
+      addMask(mask, payload, parentId, mode) {
+        if (rawExportLock || !colorUI.controller.canEditMasks()) throw new DOMException('Edit unavailable','AbortError');
+        (window.JspeAIMaskCache ??= new Map()).set(mask.payloadRef, payload);
+        if (parentId) {
+          mask.mode = mode;
+          delete mask.space;
+          editMaskEntry(parentId, parent => (parent.children ||= []).push(mask));
+          colorUI.selectMask(parentId, mask.id);
+        } else {
+          createMaskStep('ai-mask', mask);
+          selectMaskEntry(mask.id);
+        }
+      },
+    });
+
     function refreshCatalogMarkings() {
       if(!catalogStore.document)return;
       for(const sample of filmstrip.querySelectorAll('.sample')){const wrapper=sample.parentElement,badge=PhotoMarkingUI.badge(catalogStore.get(sample.dataset.photoKey)),previous=wrapper.querySelector('.photo-marking-badge');if(previous)previous.replaceWith(badge);else wrapper.append(badge);}
@@ -6699,6 +6933,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       },
       exportPhoto: (id, opener) => appShell.exportUI?.open('manager',opener,'current',[id]),
     },viewShortcuts(shortcutPreferences));
+    const commandPalette = CommandPalette.mount();
     bindPreviewSpace(document);
     mobileWorkspace = new MobileWorkspace(appShell, panelWindows, colorUI, key => toolTabs.find(tab => tab.dataset.tool === key).click(), () => activeTool);
     mobileWorkspace.toggleOriginal = toggleOriginalView;

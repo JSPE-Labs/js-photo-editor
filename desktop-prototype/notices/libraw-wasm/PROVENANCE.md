@@ -4,7 +4,7 @@ Upstream: https://github.com/ybouane/LibRaw-Wasm
 Exact revision and SHA-256 file hashes: `REVISION.txt`, `manifest.json`.
 Downloaded upstream JS/WASM are unmodified. The application Worker and converter live outside this vendor directory.
 
-`package.json` declares ISC for the wrapper. The repository snapshot did not provide a standalone wrapper LICENSE file. LibRaw is separately dual licensed LGPL-2.1/CDDL-1.0; copied upstream 0.22.1 COPYRIGHT and both license texts accompany this prototype. The upstream build script pins LibRaw 0.22.1, Little-CMS 2.19.1 and Emscripten ports for JPEG, PNG and zlib. The wrapper's ISC declaration must not be mistaken for the license of the combined WASM binary.
+`package.json` declares ISC for the wrapper. The repository snapshot did not provide a standalone wrapper LICENSE file. JSPE selects LGPL-2.1 for LibRaw 0.22.1 and applies GPL-3.0-or-later to the incorporated copy under LGPL-2.1 §3. See [the combined work notice](../../raw-gpu-LICENSE.md). The original COPYRIGHT and alternative upstream texts are retained for provenance. The upstream build script pins LibRaw 0.22.1, Little-CMS 2.19.1 and Emscripten ports for JPEG, PNG and zlib. The wrapper's ISC declaration must not be mistaken for the license of the combined WASM binary.
 
 This is a local development dependency, not a completed commercial-distribution license audit. Before publishing the monetized web/app build: obtain and retain the exact corresponding dependency sources and notices, verify binary/source reproducibility and Emscripten port versions, and fulfill the chosen LibRaw license's source/distribution requirements. Source pointers:
 

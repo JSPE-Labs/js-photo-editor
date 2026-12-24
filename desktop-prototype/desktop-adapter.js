@@ -1,4 +1,5 @@
 (() => {
+window.JSPE_AI_REMOTE_BASE_URL ??= 'https://jspe.app/editor';
 const t = (key, params, fallback) => {
   if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
   const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);

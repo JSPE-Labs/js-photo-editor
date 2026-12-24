@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_delivery;
 mod window_controls;
 mod native_tools;
 mod native_nr;
@@ -68,6 +69,9 @@ fn serve(request: Request<Vec<u8>>, data_dir: &PathBuf, self_test: bool, gpu_pro
         serde_json::from_slice(FRONTEND.get_file("local-inputs.json").unwrap().contents()).unwrap()
     });
     let inputs = &*INPUTS;
+    if route.starts_with("/ai-models/") || route.starts_with("/vendor/onnxruntime-web/asyncify-wasm-parts/") {
+        return ai_delivery::serve(route, head, &inputs["aiParts"]);
+    }
     if let Some(entry) = inputs["routes"].get(route) {
         let path = entry["path"].as_str().unwrap_or("");
         let meta = match fs::metadata(path) {
@@ -200,7 +204,7 @@ fn serve(request: Request<Vec<u8>>, data_dir: &PathBuf, self_test: bool, gpu_pro
         "font/ttf"
     } else if path.ends_with(".json") {
         "application/json"
-    } else if path.ends_with(".txt") {
+    } else if path.ends_with(".txt") || path.ends_with(".md") || path.ends_with("/LICENSE") {
         "text/plain; charset=utf-8"
     } else if path.ends_with(".html") {
         "text/html; charset=utf-8"

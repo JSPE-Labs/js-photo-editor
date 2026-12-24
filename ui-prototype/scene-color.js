@@ -128,7 +128,7 @@
     if(s.lutMix!==undefined&&(!Number.isFinite(s.lutMix)||s.lutMix<0||s.lutMix>2))throw fail('SCENE_LUT_INVALID',t('scene.color.invalidLutMix.error', null, 'Invalid LUT mix'));
     if(s.masks!==undefined&&!Array.isArray(s.masks))throw fail('SCENE_MASK_INVALID',t('scene.color.masksMustBeAnArray.error', null, 'Masks must be an array'));
     let nodes=0;const visit=(m,depth=0)=>{
-      if(!m||depth>32||++nodes>4096||!['group','union','ellipse','linear','brush','u-point'].includes(m.kind))throw fail('SCENE_MASK_INVALID',t('scene.color.invalidMaskTree.error', null, 'Invalid mask tree'));
+      if(!m||depth>32||++nodes>4096||!['group','union','ellipse','linear','brush','u-point','ai-mask'].includes(m.kind))throw fail('SCENE_MASK_INVALID',t('scene.color.invalidMaskTree.error', null, 'Invalid mask tree'));
       if(m.space!==undefined&&m.space!=='photo-v1')throw fail('SCENE_MASK_INVALID',t('scene.color.unknownMaskCoordinates.error', null, 'Unknown mask coordinates'));
       E.processing.assertMaskNode(m);
       for(const k of ['cx','cy','rx','ry','angle','width','feather','opacity','size','flow'])if(m[k]!==undefined&&!Number.isFinite(m[k]))throw fail('SCENE_MASK_INVALID',t('scene.color.nonfiniteMask.error', { field: k }, 'Nonfinite mask {field}'));

@@ -13,6 +13,8 @@ self.onmessage = async ({data}) => {
   if (data.type !== 'render') return;
   const {id, settings} = data;
   try {
+    if (data.aiMattes && !self.JspeAIMask) importScripts('/ai-mask.js');
+    self.JspeAIMaskCache = data.aiMattes;
     if (data.base) { source = data.base; sourceId = data.sourceId; }
     if (!source || sourceId !== data.sourceId) throw Error('Preview source is unavailable');
     const result = await cache.render(source, settings, {

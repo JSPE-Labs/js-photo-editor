@@ -275,12 +275,16 @@ const V5Library=(()=>{
     appShell.libraryDialog.addEventListener('close',()=>{
       for(const menu of appShell.libraryDialog.querySelectorAll('.library-card-menu'))menu.remove();
     });
-    const compareButton=button('',compare),cull=deferred(t('filmstrip.cull.label', null, 'AI 선별'));
-    toolbar.append(compareButton,cull);
+    const compareButton=button('',compare);
+    const cullButton=button(t('filmstrip.cull.label', null, 'AI 선별'),()=>{
+      if(globalThis.JspeAIWorkspaceUI?.openCullingDialog)globalThis.JspeAIWorkspaceUI.openCullingDialog(cullButton);
+      else toast(V5Workshop.deferredTitle());
+    });
+    cullButton.dataset.aiAction='cull';
+    toolbar.append(compareButton,cullButton);
     refreshToolbar=()=>{
       compareButton.textContent=t('filmstrip.compare.label', null, '다중 비교');
-      cull.firstElementChild.textContent=t('filmstrip.cull.label', null, 'AI 선별');
-      cull.firstElementChild.title=V5Workshop.deferredTitle();
+      cullButton.textContent=t('filmstrip.cull.label', null, 'AI 선별');
     };
     refreshToolbar();
     appShell.libraryDialog.querySelector('.library-file-grid').addEventListener('contextmenu',event=>{

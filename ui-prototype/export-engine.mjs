@@ -207,7 +207,9 @@ export function renderFile(snapshot,request,{signal,progress=()=>{}}={}){
     (async()=>{try{
       if(snapshot.source?.kind==='raw'&&globalThis.PhotoExportPlatform?.rawSourceOwner==='window'){progress(t('export.engine.rawPhase', null, 'RAW 원본 현상'),0);lease=await hostRawSource(snapshot,{signal,onError:error=>finish(error)});if(finished){lease.dispose();return;}}
       worker=new Worker('/export-worker.mjs',{type:'module'});worker.onmessage=({data})=>{if(data.type==='progress')progress(data.phase,data.value);else if(data.type==='error')finish(Object.assign(Error(data.message),{name:data.name,code:data.code}));else if(data.type==='result')finish(null,data);};worker.onerror=e=>{e.preventDefault();finish(Error(e.message||t('export.engine.workerError', null, '내보내기 Worker 오류')));};worker.onmessageerror=()=>finish(Error(t('export.engine.resultError', null, '내보내기 결과를 읽지 못했습니다.')));
-      worker.postMessage({source:snapshot.source,settings:snapshot.settings,processingModel:snapshot.processingModel,request,...(lease?{hostedSource:lease.packet,sourcePort:lease.port}:{})},lease?[lease.port]:[]);
+      const message={source:snapshot.source,aiMattes:snapshot.aiMattes,settings:snapshot.settings,processingModel:snapshot.processingModel,request,...(lease?{hostedSource:lease.packet,sourcePort:lease.port}:{})};
+      if(!message.aiMattes)globalThis.JspeAIWorkspaceUI?.attachMattes(message);
+      worker.postMessage(message,lease?[lease.port]:[]);
     }catch(error){finish(error);}})();
   });
 }

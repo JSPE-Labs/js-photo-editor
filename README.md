@@ -4,11 +4,11 @@
 
 **JS Photo Editor** is a local-first, open-source RAW photo editor built on a **DaVinci-style fixed-order Stack pipeline** in **32-bit floating-point Linear DaVinci Wide Gamut (DWG)**. Open any size of RAW (up to **180 MP tested** on synthetic 16-bit Bayer DNG with **15–51 ms** edit latency and **189 ms** 100% zoom), run **Direct WebGPU AI Noise Reduction** across all camera makes & ISOs, grade in **true HDR (+4 EV PQ / BT.2020 & OpenEXR)**, extract **33³ `.cube` 3D LUTs** from images or video, and migrate **Lightroom Classic** `.lrcat` / `.xmp` / `.lrtemplate` / `.dcp` libraries — directly in your browser with zero uploads.
 
-[Official Website (EN)](https://jspe.app/en/) · [공식 홈페이지 (KO)](https://jspe.app/) · [公式サイト (JA)](https://jspe.app/ja/) · [Launch Web Editor](https://jspe.app/editor/) · [Try 66-RAW Demo](https://jspe.app/editor/?demo=1) · [Manual](https://jspe.app/en/manual) · [Release Notes (105 Versions)](https://jspe.app/en/updates)
+[Official Website (EN)](https://jspe.app/en/) · [공식 홈페이지 (KO)](https://jspe.app/) · [公式サイト (JA)](https://jspe.app/ja/) · [Launch Web Editor](https://jspe.app/editor/) · [Try 66-RAW Demo](https://jspe.app/editor/?demo=1) · [Manual](https://jspe.app/en/manual) · [Release Notes (106 Versions)](https://jspe.app/en/updates)
 
-**[Download Windows x64 v0.38.0 (.zip, 36.5 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.38.0-win64.zip)** · **[Standalone .exe (124.7 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.38.0-win64.exe)** · **[SHA256SUMS.txt](https://jspe.app/downloads/SHA256SUMS.txt)** · [GitHub Releases](https://github.com/JSPE-Labs/jspe-releases/releases/tag/v0.38.0)
+**[Download Windows x64 v0.39.0 (.zip, 36.5 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.39.0-win64.zip)** · **[Standalone .exe (124.7 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.39.0-win64.exe)** · **[SHA256SUMS.txt](https://jspe.app/downloads/SHA256SUMS.txt)** · [GitHub Releases](https://github.com/JSPE-Labs/jspe-releases/releases/tag/v0.39.0)
 
-| Feature | JS Photo Editor (v0.38.0) | Adobe Lightroom Classic | darktable |
+| Feature | JS Photo Editor (v0.39.0) | Adobe Lightroom Classic | darktable |
 | --- | --- | --- | --- |
 | **Price & Account** | **Free ($0) · No login · No watermark** | Paid subscription · Account required | Free · Open source |
 | **Edit Architecture** | **Fixed-order Stack · Final View · Preset/3D LUT export** | Single-panel fixed order | Module pipeline |
@@ -28,7 +28,7 @@ JS Photo Editor는 웹과 Windows에서 쓰는 무료 오픈소스 사진 편집
 
 처음이라면 **[66장 RAW 데모 열기](https://jspe.app/editor/?demo=1)** 에서 실제 RAW 66장을 바로 시험해 보세요. 내 사진으로 시작하려면 **[웹에서 바로 편집](https://jspe.app/editor/)** 을 선택하세요.
 
-**[Windows v0.38.0 다운로드 (.exe)](https://jspe.app/downloads/js-photo-editor-desktop-v0.38.0-win64.exe)** · **[휴대용 ZIP (36.5 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.38.0-win64.zip)** · [매뉴얼](https://jspe.app/manual)
+**[Windows v0.39.0 다운로드 (.exe)](https://jspe.app/downloads/js-photo-editor-desktop-v0.39.0-win64.exe)** · **[휴대용 ZIP (36.5 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.39.0-win64.zip)** · [매뉴얼](https://jspe.app/manual)
 
 ## 주요 기능
 
@@ -53,7 +53,7 @@ $env:REA_PREVIEW_PORT = '0'
 node ui-prototype/server.mjs
 ```
 
-개발 서버가 RAW 디코더(SharedArrayBuffer)에 필요한 출처 격리 헤더(COOP/COEP)를 자동으로 설정합니다. 터미널에 출력된 주소를 Chrome에서 열고 내 사진 파일이나 폴더를 불러오세요. AINR 모델 파일(`selected-modes.jspe-mixed`)은 [GitHub Releases](https://github.com/JSPE-Labs/jspe-releases/releases/tag/v0.38.0)에서 받아 `JSPE_WEB_NR_MODEL` 환경 변수로 지정하거나 `ui-prototype/web-nr/models/` 아래에 둘 수 있습니다.
+개발 서버가 RAW 디코더(SharedArrayBuffer)에 필요한 출처 격리 헤더(COOP/COEP)를 자동으로 설정합니다. 터미널에 출력된 주소를 Chrome에서 열고 내 사진 파일이나 폴더를 불러오세요. AINR 모델 파일(`selected-modes.jspe-mixed`)은 [GitHub Releases](https://github.com/JSPE-Labs/jspe-releases/releases/tag/v0.39.0)에서 받아 `JSPE_WEB_NR_MODEL` 환경 변수로 지정하거나 `ui-prototype/web-nr/models/` 아래에 둘 수 있습니다.
 
 ### Windows 릴리스 빌드
 
@@ -95,6 +95,13 @@ JS Photo Editor는 Free Software Foundation이 공표한 [GNU 일반 공중 사�
 | 구성요소 | 라이선스와 출처 |
 | --- | --- |
 | Lensfun | © Lensfun contributors. [원본 렌즈 데이터](https://github.com/lensfun/lensfun/tree/master/data/db)의 지원 모델과 원거리 표본을 JSON으로 변환했습니다. [CC-BY-SA-3.0](ui-prototype/lensfun-LICENSE.txt)을 따릅니다. |
+| 온디바이스 AI | 첫 화면에서는 AI 런타임과 모델을 내려받지 않습니다. AI 기능을 사용할 때만 필요한 파일을 받고 WASM과 가중치의 SHA-256을 확인한 뒤 기기에 저장해 로컬에서 실행합니다. 비상업용(NC) 및 Places2 가중치는 사용하지 않습니다. [모델별 고지](desktop-prototype/notices/ai-models/PROVENANCE.md) · [제3자 AI 라이선스 원문](desktop-prototype/notices/ai-models/THIRD-PARTY-LICENSES.txt) |
+| [MIT](ui-prototype/vendor/onnxruntime-web/LICENSE) | [ONNX Runtime Web 1.31.1](https://github.com/microsoft/onnxruntime) · Copyright (c) Microsoft Corporation |
+| MIT × 4 | [YuNet](https://huggingface.co/opencv/face_detection_yunet) · [RealPLKSR 4×](https://huggingface.co/darktable-org/upscale-realplksr-onnx) (PLKSR, Dongheon Lee et al.) · [TAESDXL Encoder / Decoder](https://huggingface.co/madebyollin/taesdxl) |
+| Apache-2.0 × 8 | [MediaPipe Face Landmarker](https://huggingface.co/Heliosoph/mediapipe-face-onnx) · [MobileNetV4-Conv-Small](https://huggingface.co/onnx-community/mobilenetv4_conv_small.e2400_r224_in1k) · [DINOv2-with-Registers-Base](https://huggingface.co/onnx-community/dinov2-with-registers-base) · [U²-Net-P](https://huggingface.co/NextEra-Development/u2netp-onnx) · [MODNet](https://huggingface.co/Xenova/modnet) · [IS-Net General](https://huggingface.co/SacredNoir/isnet-general-use-onnx) ([xuebinqin/DIS](https://github.com/xuebinqin/DIS)) · [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small) · [Depth Anything 3 Small](https://huggingface.co/depth-anything/DA3-SMALL) |
+| BSD-3-Clause × 2 | [Real-ESRGAN General x4v3 FP16 / FP32](https://github.com/xinntao/Real-ESRGAN) |
+| CC-BY-4.0 | [2xNomosUni_span_multijpg_ldl](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl) · Philip Hofmann (Phips) · [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) · SPAN 아키텍처(CVPRW 2024, Apache-2.0)를 사용하며 JS Photo Editor가 가중치를 FP16 ONNX로 변환했습니다. |
+| HUSTVL | [Moebius](https://huggingface.co/hustvl/Moebius) · [HUSTVL License 1.0](desktop-prototype/notices/ai-models/HUSTVL-LICENSE-1.0.txt) · Apache-2.0 기반입니다. JS Photo Editor가 Places2를 사용하지 않은 pretrained/diffusion_pytorch_model.bin을 Q4F16 ONNX로 변환하면서 Conv1×1→Linear 치환을 151회 적용했습니다. |
 | RAW 현상 | [LibRaw 0.22.1](ui-prototype/raw-gpu-LICENSE.md)은 LGPL-2.1을 선택하고 §3에 따라 JSPE 결합본에 GPL-3.0-or-later를 적용합니다. [기존 WASM](ui-prototype/vendor/libraw-wasm/PROVENANCE.md), [장면 디코더](ui-prototype/vendor/libraw-scene/JSPE-LICENSE.md), `raw-gpu-shaders.js`, `raw-gpu-cbrt.bin`에 해당합니다. 연속 디모자이킹과 픽셀별 C1 하이라이트 복원은 JSPE 자체 구현입니다. |
 | 디코더 구성요소 | LibRaw LLC, Dave Coffin의 dcraw, DCB/FBDD/X3F(BSD), Adobe DNG SDK(MIT) [저작권](ui-prototype/vendor/libraw-scene/COPYRIGHT) · [Little-CMS 2.19.1](ui-prototype/vendor/libraw-scene/LCMS-LICENSE)(MIT) · [Emscripten과 IJG JPEG, libpng, zlib](ui-prototype/vendor/libraw-scene/PROVENANCE.md) · [libraw-wasm 래퍼](ui-prototype/vendor/libraw-wasm/package.json)(ISC) |
 | RAW 노이즈 | [RawTherapee·darktable 핫픽셀 처리](web-nr/hotpixel-provenance/README.md)와 [darktable 노이즈 프로필 발췌](ui-prototype/raw-nr-profiles.js)는 GPL-3.0-or-later입니다. AINR 연구와 모델 고지는 아래에 있습니다. |

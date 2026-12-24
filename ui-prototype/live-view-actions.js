@@ -57,9 +57,16 @@
         const rating=/^[0-5]$/.test(key)?Number(key):null;
         const consume=()=>{event.preventDefault();event.stopImmediatePropagation();};
         const modal=doc.querySelector(':modal');
+        const typing=event.target.closest?.('textarea,select,input:not([type=range]):not([type=checkbox]):not([type=radio]),[contenteditable]:not([contenteditable=false]),[role=textbox]');
+        const inPalette=modal?.matches('.v5-command');
+        if(action==='palette'&&(inPalette ? !typing||event.ctrlKey||event.metaKey||event.altKey : !modal&&!controller.hasModal?.()&&!typing)){
+          consume();
+          if(!event.repeat){this.close();V5Workshop.run(action);}
+          return;
+        }
         if(event.key==='Escape'&&modal?.matches('.v5-dialog')){consume();modal.close();return;}
         if(modal&&!modal.matches('.multi-compare')||!modal&&controller.hasModal?.())return;
-        if(event.target.closest?.('textarea,select,input:not([type=range]):not([type=checkbox]):not([type=radio]),[contenteditable]:not([contenteditable=false]),[role=textbox]'))return;
+        if(typing)return;
         if(!modal&&doc.querySelector('dialog[open]:not(.library-manager)'))return;
         if(V5Library.key(event,action,rating)){consume();return;}
         if(doc.querySelector('dialog[open]'))return;
@@ -82,6 +89,8 @@
     static normalizeShortcuts(value={}) {return schema.normalizeKeymap(value);}
     setShortcuts(value) {
       this.shortcuts=LiveViewActions.normalizeShortcuts(value);
+      const palette=root.document?.querySelector('[data-view=palette]');
+      if(palette && root.CommandPalette)palette.textContent=root.CommandPalette.formatShortcut(this.shortcuts.palette)||t('controls.palette.heading');
       const key=this.shortcuts.toggleOriginal,label=key?key==='Space'?'Space':key.toUpperCase():t('menu.original.unassigned', null, '지정 안 함');
       this.original.querySelector('kbd').textContent=key?label:'—';this.original.setAttribute('aria-label',t('menu.original.aria', { shortcut: label }, '원본 보기 ({shortcut})'));
       if(key)this.original.setAttribute('aria-keyshortcuts',label);else this.original.removeAttribute('aria-keyshortcuts');

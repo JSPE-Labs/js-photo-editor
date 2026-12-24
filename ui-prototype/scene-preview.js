@@ -219,6 +219,7 @@
       // Transferred analysis inputs detach here. Keep their charge until
       // the worker replies or is terminated, just like cloned sources.
       const transferBytes=transfers.reduce((n,b)=>n+b.byteLength,0);
+      root.JspeAIWorkspaceUI?.attachMattes(message);
       this.worker.postMessage(message,transfers);job.transferBytes=transferBytes;
       this.mark(job.version,'cpu-sent',job.key);
       }catch(error){this.fail(error);}

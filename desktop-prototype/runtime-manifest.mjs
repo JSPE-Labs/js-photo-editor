@@ -4,7 +4,8 @@ import path from 'node:path';
 export const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 export const desktopRuntimeFiles=['desktop-nr-client.mjs','desktop-adapter.js','desktop-titlebar.mjs','desktop-titlebar.css','desktop-tool.html','desktop-tool.css','desktop-tools.mjs','desktop-geometry.mjs','desktop-display-diagnostic.mjs','desktop-hdr-trial.mjs','desktop-gpu-probe.html','desktop-gpu-probe.mjs','desktop-gpu-probe-worker.mjs','desktop-gpu-probe-support.mjs','desktop-gpu-probe.wasm','desktop-web-nr.mjs','desktop-web-host-check.html','desktop-web-host-check.mjs','desktop-web-host-check-worker.mjs'];
 export const desktopRuntimeDependencies=Object.freeze({
-  'index.html':['i18n.js', 'execution-coordinator.js', 'locales/ko.json', 'locales/en.json', 'locales/ja.json', 'advanced-ui.js', 'app-shell.js', 'filmstrip-actions.js', 'live-view-actions.js', 'panel-windows.js', 'ainr-compare-view.js', 'photo-markings.css'],
+  'index.html':['i18n.js', 'execution-coordinator.js', 'command-palette.js', 'locales/ko.json', 'locales/en.json', 'locales/ja.json', 'ai-runtime.js', 'ai-model-manifest.js', 'ai-culling.js', 'ai-mask.js', 'ai-healing.js', 'ai-upscale.js', 'ai-ort-loader.js', 'ai-workspace-ui.js', 'advanced-ui.js', 'app-shell.js', 'filmstrip-actions.js', 'live-view-actions.js', 'panel-windows.js', 'ainr-compare-view.js', 'photo-markings.css'],
+  'ai-ort-loader.js':['vendor/onnxruntime-web/ort.webgpu.min.mjs','vendor/onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs'],
   'scene-color.js':['scene-film.js','scene-effects.js','scene-optics.js'],
   'scene-optics.js':['lensfun-db.json','lensfun-LICENSE.txt'],
   'desktop-gpu-probe.html':['desktop-gpu-probe.mjs'],
@@ -36,7 +37,7 @@ export async function verifyRuntimeDependencies(directory,graph){
   return {population:checks.length,passed:checks.filter(row=>row.passed).length,failed:checks.filter(row=>!row.passed).length,checks};
 }
 export function selectRuntimeFiles(names,extra=[]) {
-  const excluded=new Set(['ui-prototype/server.mjs','ui-prototype/default-raw-catalog.mjs']);
+  const excluded=new Set(['ui-prototype/server.mjs','ui-prototype/ai-delivery.mjs','ui-prototype/default-raw-catalog.mjs']);
   return names.filter(name=>extra.includes(name)||
     name.startsWith('ui-prototype/')&&!/^ui-prototype\/(tests|evidence|assets)\//.test(name)&&!excluded.has(name)&&
     (name==='ui-prototype/lensfun-LICENSE.txt'||/\.(js|mjs|css|html|json|wasm|wgsl|svg|png|jpe?g|webp|woff2?|ttf)$/.test(name)||/^ui-prototype\/web-nr\/(?:probe\/[^/]+\.f32|THIRD_PARTY_NOTICES\.txt)$/.test(name))&&
@@ -45,14 +46,19 @@ export function selectRuntimeFiles(names,extra=[]) {
 // Release notices travel with the desktop package even without the optional
 // native CLI. Vendor sources and the embedded frontend still follow the Git pin.
 export const releaseNotices = Object.freeze({
+  'LICENSE.onnxruntime-web.txt':'ui-prototype/vendor/onnxruntime-web/LICENSE',
+  'onnxruntime-web/PROVENANCE.md':'ui-prototype/vendor/onnxruntime-web/PROVENANCE.md',
   'LICENSE.lensfun-db.txt':'ui-prototype/lensfun-LICENSE.txt',
   'raw-gpu-LICENSE.md': 'ui-prototype/raw-gpu-LICENSE.md',
   'LICENSE.nonlocal-matchfilter': 'native-nr/LICENSE.nonlocal-matchfilter',
+  'ai-models/HUSTVL-LICENSE-1.0.txt': 'desktop-prototype/notices/ai-models/HUSTVL-LICENSE-1.0.txt',
+  'ai-models/PROVENANCE.md': 'desktop-prototype/notices/ai-models/PROVENANCE.md',
+  'ai-models/THIRD-PARTY-LICENSES.txt': 'desktop-prototype/notices/ai-models/THIRD-PARTY-LICENSES.txt',
 });
 export function selectVendorNoticeFiles(names,runtime) {
   // Keep each shipped vendor's provenance/sources with its pinned runtime.
   const groups=new Set(runtime.filter(name=>name.startsWith('ui-prototype/vendor/')).map(name=>name.split('/')[2]));
-  return names.filter(name=>name.startsWith('ui-prototype/vendor/')&&groups.has(name.split('/')[2])&&!/\.(js|wasm)$/.test(name)).sort();
+  return names.filter(name=>name.startsWith('ui-prototype/vendor/')&&groups.has(name.split('/')[2])&&!/\.(m?js|wasm)$/.test(name)).sort();
 }
 export async function runtimeFiles(directory,prefix='') {
   const files=[];

@@ -173,7 +173,7 @@
     function visit(step){
       if(!object(step)||visited.has(step))return;
       visited.add(step);
-      if(![undefined,'raw-delta','film-simulation'].includes(step.type))return;
+      if(![undefined,'raw-delta','film-simulation','ai-healing'].includes(step.type))return;
       hydrate(step.settings,step.type==='film-simulation');
       if(known(step.settings)){state.assertCardType(step);state.assertSettings(step.settings);}
       if(Array.isArray(step.operations))step.operations.forEach(visit);

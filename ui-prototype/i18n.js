@@ -145,7 +145,10 @@
   if (root.document) documents.add(root.document);
   const ready = Promise.all([load('ko'), load(active)]).then(refresh);
   return {
-    SUPPORTED_LOCALES, ready, detectLocale, t, registerBundle, applyDOM, registerDocument, setLocale,
+    SUPPORTED_LOCALES, ready,
+    preloadLabels: () => Promise.all(SUPPORTED_LOCALES.map(load)),
+    labels: key => SUPPORTED_LOCALES.map(locale => bundles.get(locale)?.[key]).filter(Boolean),
+    detectLocale, t, registerBundle, applyDOM, registerDocument, setLocale,
     unregisterDocument: doc => documents.delete(doc),
     getLocale: () => active, getPreference: () => preference,
     getMissingKeys: () => [...missing], resetMissingKeys: () => missing.clear(),

@@ -3,7 +3,7 @@ const t = (key, params, fallback) => {
   const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
   return String(base).replace(/\{([\w]+)\}/g, (m, k) => (params && Object.hasOwn(params, k) ? params[k] ?? m : m));
 };
-importScripts('/color-engine.js','/scene-tone.js','/scene-balance.js','/scene-curves.js','/scene-oklab.js','/scene-wheels.js','/scene-lut.js','/scene-film.js','/scene-effects.js','/scene-optics.js','/scene-color.js', '/preview-cache.js', '/viewport-preview.js', '/viewport-tiles.js', '/display-mapping.js','/display-color.js','/hdr-presentation.js');
+importScripts('/ai-mask.js','/color-engine.js','/scene-tone.js','/scene-balance.js','/scene-curves.js','/scene-oklab.js','/scene-wheels.js','/scene-lut.js','/scene-film.js','/scene-effects.js','/scene-optics.js','/scene-color.js', '/preview-cache.js', '/viewport-preview.js', '/viewport-tiles.js', '/display-mapping.js','/display-color.js','/hdr-presentation.js');
 const renderer = new ViewportTiles.TileRenderer(AdvancedColorEngine, ViewportPreview);
 let source = null, generation = 0, cancelled = 0, readId = 0, latestRequestId = 0, prefetchTimer = 0;
 let openingSource = null, pendingSource = null;
@@ -93,7 +93,7 @@ async function openNextSource() {
   try{
     const next=data.source.kind==='jpeg'?await jpegSource(data.source,{signal:controller.signal,current:()=>token===generation}):{...data.source,readRegion(region,width,height,request){return new Promise((resolve,reject)=>{const id=++readId;reads.set(id,{resolve,reject,epoch:data.epoch,sourceGeneration:data.source.generation,requestId:request.requestId});self.postMessage({type:'source-region',readId:id,sourceId:data.source.id,sourceGeneration:data.source.generation,region,width,height,epoch:data.epoch,requestId:request.requestId});});}};
     if(token!==generation||controller.signal.aborted){next.close?.();return;}
-    source={...next,epoch:data.epoch};self.postMessage({type:'source-ready',sourceId:source.id,sourceGeneration:data.source.generation,epoch:data.epoch,width:source.width,height:source.height});
+    source={...next,generation:data.source.generation,epoch:data.epoch};self.postMessage({type:'source-ready',sourceId:source.id,sourceGeneration:data.source.generation,epoch:data.epoch,width:source.width,height:source.height});
   }catch(error){if(token===generation&&!controller.signal.aborted)self.postMessage({type:'source-error',sourceId:data.source.id,sourceGeneration:data.source.generation,epoch:data.epoch,error:String(error.message||error),code:'SOURCE_OPEN_FAILED'});}
   finally{
     // A cancelled bitmap decode keeps its slot until it actually closes.
@@ -115,6 +115,7 @@ self.onmessage=async({data})=>{
     return;
   }
   if(data.type!=='render')return;
+  globalThis.JspeAIMaskCache=data.aiMattes ?? new Map();
   try{for(const setting of data.settings)AdvancedColorEngine.processing.assertExecutable(setting);}catch(error){self.postMessage({type:'result',requestId:data.requestId,sourceId:data.sourceId,sourceGeneration:data.sourceGeneration,epoch:data.epoch,error:error.message,code:error.code});return;}
   clearTimeout(prefetchTimer);latestRequestId=data.requestId;cancelReads(read=>read.requestId<data.requestId);
   const token=generation, activeSource=source;

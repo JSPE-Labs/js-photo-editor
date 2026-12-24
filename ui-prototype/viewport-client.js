@@ -55,7 +55,10 @@
       if(this.active||!this.pending||this.state!=='ready')return;
       this.active=this.pending;this.pending=null;
       this.active.timer=setTimeout(()=>this.fail(Error(t('viewport.client.previewTimeout.error', null, '확대 미리보기 시간이 초과됐습니다.'))),120000);
-      const job=this.active;this.worker.postMessage({type:'render',requestId:job.id,sourceId:job.sourceId,sourceGeneration:this.source.generation,epoch:this.epoch,settings:job.settings,request:job.request,preferences:job.preferences});
+      const job=this.active;
+      const message={type:'render',requestId:job.id,sourceId:job.sourceId,sourceGeneration:this.source.generation,epoch:this.epoch,settings:job.settings,request:job.request,preferences:job.preferences};
+      root.JspeAIWorkspaceUI?.attachMattes(message);
+      this.worker.postMessage(message);
     }
     async receive(data) {
       const matches=data.epoch===this.epoch&&data.sourceId===this.source?.id&&data.sourceGeneration===this.source?.generation;

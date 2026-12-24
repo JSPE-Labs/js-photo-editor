@@ -20,11 +20,26 @@
     assertMaskSettings(value);return model;
   }
   function assertMaskNode(mask) {
-    if(!mask||typeof mask!=='object'||Array.isArray(mask)||!['group','union','ellipse','linear','brush','u-point'].includes(mask.kind)||mask.version!==undefined&&![1,2].includes(mask.version)||mask.space!==undefined&&mask.space!=='photo-v1'||mask.mode!==undefined&&!['add','subtract'].includes(mask.mode)){
+    if(!mask||typeof mask!=='object'||Array.isArray(mask)||!['group','union','ellipse','linear','brush','u-point','ai-mask'].includes(mask.kind)||mask.version!==undefined&&![1,2].includes(mask.version)||mask.space!==undefined&&mask.space!=='photo-v1'||mask.mode!==undefined&&!['add','subtract'].includes(mask.mode)){
       const error=Error(t('engine.color.maskContract.error', null, '지원하지 않는 마스크 종류·버전·좌표·합성 방식입니다. 원문 마스크는 보존됩니다.'));error.code='MASK_CONTRACT_UNSUPPORTED';throw error;
     }
     if(mask.kind==='u-point'&&(![mask.x,mask.y,mask.radius].every(Number.isFinite)||mask.radius<=0||
       [mask.x,mask.y,mask.feather??.65,mask.lumaTolerance??.15,mask.chromaTolerance??.08].some(v=>!Number.isFinite(v)||v<0||v>1)))throw Error(t('engine.color.invalidUPoint.error', null, 'Invalid U-Point'));
+    if(mask.kind==='ai-mask'){
+      const shaRe=/^[a-f0-9]{64}$/;
+      if(!['subject','person','depth'].includes(mask.aiKind)||typeof mask.modelId!=='string'||!mask.modelId||
+        !shaRe.test(mask.modelSha256||'')||!shaRe.test(mask.sourceHash||'')||
+        typeof mask.payloadRef!=='string'||!mask.payloadRef.startsWith('ai-mask:')||!shaRe.test(mask.payloadRef.slice(8))||
+        !Number.isSafeInteger(mask.mapWidth)||mask.mapWidth<1||!Number.isSafeInteger(mask.mapHeight)||mask.mapHeight<1){
+        const error=Error(t('engine.color.maskContract.error', null, '지원하지 않는 마스크 종류·버전·좌표·합성 방식입니다. 원문 마스크는 보존됩니다.'));error.code='MASK_CONTRACT_UNSUPPORTED';throw error;
+      }
+      if(mask.aiKind==='depth'){
+        const dr=mask.depthRange;
+        if(!dr||!['near','far','falloff'].every(k=>Number.isFinite(dr[k])&&dr[k]>=0&&dr[k]<=1)){
+          const error=Error(t('engine.color.maskContract.error', null, '지원하지 않는 마스크 종류·버전·좌표·합성 방식입니다. 원문 마스크는 보존됩니다.'));error.code='MASK_CONTRACT_UNSUPPORTED';throw error;
+        }
+      }
+    }
     return mask;
   }
   function assertMaskSettings(settings) {
@@ -201,6 +216,12 @@
     const i18n = globalThis.JSPEi18n ?? (typeof module === 'object' && module.exports ? require('./i18n.js') : null);
     const {kind,name} = mask;
     if (kind === 'u-point') return name || 'U-Point';
+    if (kind === 'ai-mask') {
+      const key = ['subject', 'person', 'depth'].includes(mask.aiKind) ? mask.aiKind : 'subject';
+      if (key === 'person') return i18n ? i18n.t('mask.default.person', null, '인물') : 'Person';
+      if (key === 'depth') return i18n ? i18n.t('mask.default.depth', null, '깊이') : 'Depth';
+      return i18n ? i18n.t('mask.default.subject', null, '피사체') : 'Subject';
+    }
     // A legacy sky mask is stored as a linear gradient.
     const id = kind === '하늘' || (kind === 'linear' && name === maskNames.get('sky')) ? 'sky' : kind;
     const fallback = maskNames.get(id) ?? kind;
@@ -553,6 +574,16 @@
       const angle = mask.angle * Math.PI / 180;
       const d=(x-mask.cx)*aspect*Math.cos(angle)+(y-mask.cy)*Math.sin(angle),half=mask.width*aspect*Number(mask.version===2?mask.feather ?? 1:1)/2;
       value=half>0?smooth(-half,half,d):Number(d>=0);
+    } else if(mask.kind==='ai-mask'){
+      const payload=samples?.aiMattes?.get(mask.payloadRef)||globalThis.JspeAIMaskCache?.get?.(mask.payloadRef);
+      const aiMaskMod=globalThis.JspeAIMask||(typeof module==='object'&&module.exports?require('./ai-mask.js'):null);
+      if(payload?.data&&aiMaskMod){
+        value=aiMaskMod.sampleMatteAtPhotoUV(payload.data,payload.width||mask.mapWidth,payload.height||mask.mapHeight,x,y,{
+          bitDepth:payload.bitDepth||(mask.aiKind==='depth'?16:8),
+          expand:mask.expand??0,feather:mask.feather??0,inverted:false,opacity:1,
+          depthRange:mask.aiKind==='depth'?mask.depthRange:null
+        });
+      }else value=0;
     } else if(mask.kind==='brush') {
       value=0;
       if(x>=0&&x<=1&&y>=0&&y<=1)for(const part of brushGrid(mask,aspect).get(Math.min(31,Math.floor(y*32))*32+Math.min(31,Math.floor(x*32))) || []){

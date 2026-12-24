@@ -683,7 +683,15 @@
           this.controller.editMask?.(entry.mask.id,parent=>(parent.children ||= []).push(child));this.selectMask(entry.mask.id,child.id);
         });menu.append(option);
       }
-      menu.append(V5Workshop.deferred(t('controls.subSubject.label', null, '피사체'),t('controls.subPeople.label', null, '인물'),t('controls.subDepth.label', null, '깊이')));
+      for(const [aiKind,label] of [['subject',t('controls.subSubject.label', null, '피사체')],['person',t('controls.subPeople.label', null, '인물')],['depth',t('controls.subDepth.label', null, '깊이')]]){
+        const option=document.createElement('button');option.type='button';option.setAttribute('role','menuitem');option.dataset.aiKind=aiKind;option.textContent=label;
+        option.addEventListener('click',()=>{
+          menu.hidePopover();
+          if(globalThis.JspeAIWorkspaceUI?.openMaskNotice)globalThis.JspeAIWorkspaceUI.openMaskNotice(aiKind,button,entry.mask.id,mode);
+          else V5Workshop.toast(V5Workshop.deferredTitle());
+        });
+        menu.append(option);
+      };
       host.append(button,menu);
       button.addEventListener('click',()=>V5Workshop.popover(button,menu));
       menu.addEventListener('toggle',()=>button.setAttribute('aria-expanded',String(menu.matches(':popover-open'))));
@@ -2057,27 +2065,28 @@ const V5Workshop=(()=>{
       if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)el.close();};
     el.onclose=()=>el.remove();document.body.append(el);return el;
   }
-  function command(){
-    const el=dialog('v5-command',t('controls.palette.aria', null, '명령 팔레트'));
-    el.innerHTML=`<header>${escapeUI(t('controls.palette.heading', null, '명령 팔레트'))}</header><input autofocus data-i18n-aria="controls.command.aria" aria-label="${escapeUI(t('controls.command.aria', null, '명령 입력'))}" data-i18n-placeholder="controls.command.placeholder" placeholder="${escapeUI(t('controls.command.placeholder', null, '명령 입력…'))}">`;
-    el.firstChild.append(button('×',()=>el.close()));el.append(node('p','',t('controls.palette.note', null, '아직 준비중인 기능입니다.')));el.showModal();
+  function addEdit(){addWorkStep();renderTools();applyCurrentSettings();}
+  function addFilm(){
+    try{settingsHistory.addFilm(target());queryUI('[data-tool=basic]').click();renderStack();rightContent.scrollTop=0;}
+    catch(error){toast(error.message);}
   }
   function addMenu(anchor){
     if(!selectedSample)return;
     const menu=node('div','v5-menu');menu.popover='auto';menu.setAttribute('role','menu');
-    menu.append(button(t('controls.newWork.label', null, '새 작업'),()=>{addWorkStep();renderTools();applyCurrentSettings();}),
-      button(t('controls.addFilm.label', null, '필름 시뮬레이션'),()=>{
-        try{settingsHistory.addFilm(target());queryUI('[data-tool=basic]').click();renderStack();rightContent.scrollTop=0;}
-        catch(error){toast(error.message);}
-      }),button(t('controls.addStyle.label', null, '스타일 추출 · LUT'),()=>{rightContent.scrollTop=0;openStyleTransfer();}),
-      deferred(t('controls.addHealing.label', null, 'AI 복구 (힐링 스팟)'),t('controls.addUpscale.label', null, 'AI 업스케일링')));
+    menu.append(button(t('controls.newWork.label', null, '새 작업'),addEdit),
+      button(t('controls.addFilm.label', null, '필름 시뮬레이션'),addFilm),button(t('controls.addStyle.label', null, '스타일 추출 · LUT'),()=>{rightContent.scrollTop=0;openStyleTransfer();}),
+      button(t('controls.addHealing.label', null, 'AI 복구 (힐링 스팟)'),()=>globalThis.JspeAIWorkspaceUI?.openHealingDialog?.(anchor)),
+      button(t('controls.addUpscale.label', null, 'AI 업스케일링'),()=>globalThis.JspeAIWorkspaceUI?.openUpscaleDialog?.(anchor)));
     menu.addEventListener('click',()=>menu.hidePopover());
     menu.ontoggle=()=>{if(!menu.matches(':popover-open'))menu.remove();};
     anchor.ownerDocument.body.append(menu);popover(anchor,menu);
   }
   function maskTools(create){
     const tools=node('div','v5-mask-tools');
-    tools.append(button(t('controls.skyTool.label', null, '하늘'),()=>create('sky')),button('U-Point',()=>create('u-point')),deferred(t('controls.subject.label', null, '피사체'),t('controls.people.label', null, '인물'),t('controls.depth.label', null, '깊이')));
+    tools.append(button(t('controls.skyTool.label', null, '하늘'),()=>create('sky')),button('U-Point',()=>create('u-point')),
+      button(t('controls.subject.label', null, '피사체'),e=>globalThis.JspeAIWorkspaceUI?.openMaskNotice?.('subject',e.currentTarget)),
+      button(t('controls.people.label', null, '인물'),e=>globalThis.JspeAIWorkspaceUI?.openMaskNotice?.('person',e.currentTarget)),
+      button(t('controls.depth.label', null, '깊이'),e=>globalThis.JspeAIWorkspaceUI?.openMaskNotice?.('depth',e.currentTarget)));
     return tools;
   }
   function section(title,reset){
@@ -2139,7 +2148,7 @@ const V5Workshop=(()=>{
     fields(perspective,o,defaults,[['vertical',[t('controls.vertical.label', null, '수직'), t('controls.vertical.aria', null, '수직')],-50,50,.1],['horizontal',[t('controls.horizontal.label', null, '수평'), t('controls.horizontal.aria', null, '수평')],-50,50,.1],['tilt',[t('controls.tilt.label', null, '기울기'), t('controls.tilt.aria', null, '기울기')],-50,50,.1]],field);
     perspective.append(button(t('controls.perspective.reset', null, '원근 초기화'),()=>{change({vertical:0,horizontal:0,tilt:0});rebuild();}));
     const check=(key,name)=>{
-      const label=node('label'),input=node('input');input.type='checkbox';input.checked=o[key];
+      const label=node('label'),input=node('input');input.type='checkbox';input.dataset.optics=key;input.checked=o[key];
       input.onchange=()=>{change({[key]:input.checked});rebuild();};
       label.append(input,name);lens.append(label);
     };
@@ -2160,7 +2169,13 @@ const V5Workshop=(()=>{
   function tools(tool,host,work){
     if(tool==='ai'){
       const link=button(t('controls.performance.label', null, '성능 · AI · 캐시 설정 열기 ↗'),()=>appShell.openSettings('performance'),'tool-action');
-      host.append(link,deferred(t('controls.healing.label', null, 'AI 복구 (힐링 스팟)'),t('controls.upscale.label', null, 'AI 업스케일링')));return;
+      const healBtn=button(t('controls.healing.label', null, 'AI 복구 (힐링 스팟)'),()=>globalThis.JspeAIWorkspaceUI?.openHealingDialog?.(healBtn),'tool-action');
+      const upBtn=button(t('controls.upscale.label', null, 'AI 업스케일링'),()=>globalThis.JspeAIWorkspaceUI?.openUpscaleDialog?.(upBtn),'tool-action');
+      const cullBtn=button(t('filmstrip.cull.label', null, 'AI 선별'),()=>globalThis.JspeAIWorkspaceUI?.openCullingDialog(cullBtn),'tool-action');
+      const maskBtn=button(t('ai.mask.heading', null, 'AI 마스크'),()=>globalThis.JspeAIWorkspaceUI?.openMaskNotice('subject',maskBtn),'tool-action');
+      const actions={cull:cullBtn,mask:maskBtn,heal:healBtn,upscale:upBtn};
+      for(const [key,action] of Object.entries(actions))action.dataset.aiPanel=key;
+      host.append(link,...Object.values(actions));return;
     }
     if(!work||!colorUI.controller.hasSelection())return;
     const step=work.steps.find(s=>s.id===work.activeId);
@@ -2283,8 +2298,14 @@ const V5Workshop=(()=>{
         const change=fn=>()=>{try{fn();save();paint(true);}catch(e){toast(e.message);}};
         for(const item of stack.snapshots){
           const row=node('div','snapshot-row');
-          row.append(node('span','',item.name),button(t('controls.snapshot.apply', null, '적용'),()=>{
-            try{stack.apply(item.id,settingsHistory,target());refresh();panel.hidePopover();}catch(e){toast(e.message);}
+          row.append(node('span','',item.name),button(t('controls.snapshot.apply', null, '적용'),async()=>{
+            try{
+              await window.JspeAIWorkspaceUI?.restoreMattes(item.work);
+              const current=target();
+              if(current.photoId!==photoId)return;
+              stack.apply(item.id,settingsHistory,current);
+              refresh();panel.hidePopover();
+            }catch(e){toast(e.message);}
           }),button(t('controls.snapshot.delete', null, '삭제'),change(()=>stack.delete(item.id))));
           list.append(row);
         }
@@ -2484,7 +2505,7 @@ const V5Workshop=(()=>{
   }
   function run(name){
     const shell=appShell;
-    if(name==='palette')return command();
+    if(name==='palette')return commandPalette.toggle();
     if(name==='library')return shell.libraryDialog.open?shell.libraryDialog.close():shell.openLibrary(liveView);
     if(name==='compare')return V5Library.compare();
     if(name==='export')return shell.exportUI.open('manager',liveView);
@@ -2530,7 +2551,7 @@ const V5Workshop=(()=>{
     }
     sync();
   }
-  const viewItems=()=>[['final',t('controls.viewFinal.label', null, '최종 보기')],['info',t('controls.viewInfo.label', null, '정보'),true],['fit',t('controls.viewFit.label', null, '맞춤'),true],['actual','100%'],['toggleOriginal',t('controls.viewOriginal.label', null, '원본'),true],['split',t('controls.viewSplit.label', null, '스플릿')],['clip',t('controls.viewClip.label', null, '클리핑'),true],['undo','↶',true],['redo','↷'],['history',t('controls.viewHistory.label', null, '이력')],['palette','Ctrl+K']];
+  const viewItems=()=>[['final',t('controls.viewFinal.label', null, '최종 보기')],['info',t('controls.viewInfo.label', null, '정보'),true],['fit',t('controls.viewFit.label', null, '맞춤'),true],['actual','100%'],['toggleOriginal',t('controls.viewOriginal.label', null, '원본'),true],['split',t('controls.viewSplit.label', null, '스플릿')],['clip',t('controls.viewClip.label', null, '클리핑'),true],['undo','↶',true],['redo','↷'],['history',t('controls.viewHistory.label', null, '이력')],['palette',CommandPalette.formatShortcut(shortcutPreferences.palette)||t('controls.palette.heading')]];
   const viewTitle=(key,label)=>({final:t('controls.viewFinal.title', null, '최종 보기'),info:t('controls.viewInfo.title', null, '정보'),fit:t('controls.viewFit.title', null, '맞춤'),toggleOriginal:t('controls.viewOriginal.title', null, '원본'),split:t('controls.viewSplit.title', null, '스플릿'),clip:t('controls.viewClip.title', null, '클리핑'),history:t('controls.viewHistory.title', null, '이력'),undo:t('controls.viewUndo.title', null, '실행 취소'),redo:t('controls.viewRedo.title', null, '다시 실행'),palette:t('controls.viewPalette.title', null, '명령 팔레트')})[key]||label;
   function refreshI18n(){
     if(!bar)return;
@@ -2589,5 +2610,5 @@ const V5Workshop=(()=>{
     },true);
     sync();
   }
-  return {deferredTitle,refreshI18n,node,button,toast,dialog,deferred,popover,maskTools,tools,addMenu,wheelRange,snapshot,run,sync,mount,redos,refreshHistory};
+  return {deferredTitle,refreshI18n,node,button,toast,dialog,deferred,popover,maskTools,tools,addMenu,addEdit,addFilm,wheelRange,snapshot,run,sync,mount,redos,refreshHistory};
 })();

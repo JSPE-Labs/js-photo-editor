@@ -1,14 +1,27 @@
 (function(root, factory) {
   const equal = typeof module === 'object' && module.exports ? require('./preview-cache.js').equal : root.PreviewCache.equal;
-  const api = factory(equal);
+  const api = factory(equal, typeof module === 'object' && module.exports ? require('./color-engine.js') : root.AdvancedColorEngine);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.ViewportTiles = api;
-})(globalThis, function(equal) {
+})(globalThis, function(equal, color) {
   const t = (key, params, fallback) => {
     if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
     const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
     return String(base).replace(/\{([\w]+)\}/g, (m, k) => (params && Object.hasOwn(params, k) ? params[k] ?? m : m));
   };
+  // An optics tile runs only the warp kernel. Accept sparse warp cards and
+  // serialized neutral defaults, but never silently discard a second operation.
+  function assertOpticsStage(setting, engine) {
+    color.editState.assertOptics(setting.optics);
+    if (!['prepare','bounds','row'].every(key => typeof engine.optics?.[key] === 'function'))
+      throw Object.assign(Error('Tile engine lacks optics support'), {code:'OPTICS_UNSUPPORTED'});
+    const neutral = color.createSettings();
+    for (const [key,value] of Object.entries(setting)) {
+      if (key === 'processingModel' || key === 'optics' || value === undefined) continue;
+      if (!equal(value,neutral[key]))
+        throw Object.assign(Error('Use a separate card for optics and ' + key), {code:'MIXED_OPTICS_CARD'});
+    }
+  }
   function freezeRecipe(value) {
     // Typed LUT storage belongs to the private clone. Nonempty views cannot
     // be frozen. Never walk the evaluator contexts (e.g. optics scratch).
@@ -57,7 +70,10 @@
     }
     #validateSource(source,settings) {
       const colorKey=this.engine.processing.sourceKey(source);
-      for(const setting of settings)this.engine.processing.assertExecutable(setting);
+      for(const setting of settings){
+        this.engine.processing.assertExecutable(setting);
+        if(setting.optics !== undefined)assertOpticsStage(setting,this.engine);
+      }
       return colorKey;
     }
     #validateRequest(request) {
@@ -118,7 +134,12 @@
       }
       const prefixes=[sourceKey+':input',...stageIds.map(id=>sourceKey+':'+id)];
       const tileSize = this.tileSize, engine = this.engine;
-      const optics=settings.map((s,i)=>s.optics&&engine.optics?.prepare(s.optics,sizes[i].width,sizes[i].height,source.metadata));
+      const optics=settings.map((s,i)=>{
+        if(!s.optics)return null;
+        const ctx=engine.optics.prepare(s.optics,sizes[i].width,sizes[i].height,source.metadata);
+        if(!ctx)throw Object.assign(Error('Invalid optics context'),{code:'INVALID_OPTICS_CONTEXT'});
+        return ctx;
+      });
       const effects=settings.map((s,i)=>engine.fx?.prepare(s,sizes[i+1].width,sizes[i+1].height,source.colorContract?.sourceId||source.id));
       // In a disposable native ROI the final tiles are consumed once, and
       // a pointwise first stage maps 1:1 to its source tiles. Keep the LRU

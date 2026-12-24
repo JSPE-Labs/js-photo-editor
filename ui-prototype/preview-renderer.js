@@ -37,6 +37,7 @@
       if (!this.sources.has(job.base)) this.sources.set(job.base, ++this.sourceSequence);
       const sourceId = this.sources.get(job.base);
       const message = {type: 'render', id: job.id, sourceId, settings: job.settings, options: job.options};
+      root.JspeAIWorkspaceUI?.attachMattes(message);
       if (sourceId !== this.loadedSource) message.base = job.base;
       this.loadedSource = sourceId;
       this.timer = setTimeout(() => this.fail(), this.timeout);

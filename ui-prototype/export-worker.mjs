@@ -1,3 +1,4 @@
+import './ai-mask.js';
 import './color-engine.js';
 import './preview-cache.js';
 import './viewport-preview.js';
@@ -87,7 +88,9 @@ async function jpegSource(descriptor,requireFloat,resize){
     }};
   }catch(error){dispose();throw error;}
 }
-self.onmessage=async({data:{source:descriptor,settings,processingModel,request,hostedSource,sourcePort}})=>{
+self.onmessage=async({data})=>{
+  globalThis.JspeAIMaskCache=data.aiMattes ?? new Map();
+  const {source:descriptor,settings,processingModel,request,hostedSource,sourcePort}=data;
   let source,provider;
   const progress=(phase,value)=>self.postMessage({type:'progress',phase,value});
   try{

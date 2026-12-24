@@ -4,13 +4,14 @@ import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
+import { routes as aiParts } from '../ui-prototype/ai-delivery.mjs';
 import vm from 'node:vm';
 import {adaptIndex,transforms} from './frontend-transforms.mjs';
 import {runtimeFiles,selectRuntimeFiles,releaseNotices,selectVendorNoticeFiles,verifyRuntimeFiles,sha256,desktopRuntimeFiles,runtimeAssetName,runtimeDependencyGraph,verifyRuntimeDependencies,writeRuntimeAddition} from './runtime-manifest.mjs';
 const here=path.dirname(fileURLToPath(import.meta.url)),root=path.dirname(here);
 const config=JSON.parse(await readFile(path.join(here,'source.json'),'utf8')),ref=config.frontendCommit;
-const repositoryRoot=execFileSync('git',['rev-parse','--show-toplevel'],{cwd:root}).toString().trim();
-const git=(...args)=>execFileSync('git',args,{cwd:repositoryRoot,maxBuffer:32*1024*1024});
+const repositoryRoot=execFileSync('git',['rev-parse','--show-toplevel'],{cwd:root,windowsHide:true}).toString().trim();
+const git=(...args)=>execFileSync('git',args,{cwd:repositoryRoot,windowsHide:true,maxBuffer:32*1024*1024});
 if(git('rev-parse',ref).toString().trim()!==ref)throw Error('Pinned merged commit unavailable');
 const destination=path.join(here,'frontend');
 const frontend=await mkdtemp(path.join(here,'.frontend-next-'));
@@ -29,7 +30,9 @@ for(const name of config.runtimeExtraPaths||[])if(!names.includes(name))throw Er
 const selected=selectRuntimeFiles(names,config.runtimeExtraPaths);
 await mkdir(path.join(here,'notices'),{recursive:true});
 for(const [name,source] of Object.entries(releaseNotices)){
- await copyFile(path.join(root,source),path.join(here,'notices',name));
+ const from=path.resolve(root,source),target=path.resolve(here,'notices',name);
+ await mkdir(path.dirname(target),{recursive:true});
+ if(from!==target)await copyFile(from,target);
 }
 for(const name of selectVendorNoticeFiles(names,selected)){
  const target=path.join(here,'notices',name.slice('ui-prototype/vendor/'.length));
@@ -75,7 +78,7 @@ for(const input of defaultRawInputs){routes[`/raw-samples/${input.id}.arw`]={pat
 try{const inventory=JSON.parse(git('show',`${ref}:ui-prototype/evidence/real-photo-catalog.json`).toString());
  for(const p of catalog){const item=inventory.entries.find(e=>e.id===p.id&&e.filename===p.filename);if(item)routes[`/originals/${p.id}.jpg`]={path:item.source,mime:'image/jpeg'};}
 }catch{ /* A build without this optional inventory can still edit bundled previews. */ }
-await writeFile(path.join(frontend,'local-inputs.json'),JSON.stringify({raw:defaultRawInputs,routes},null,2));
+await writeFile(path.join(frontend,'local-inputs.json'),JSON.stringify({raw:defaultRawInputs,routes,aiParts:Object.fromEntries(aiParts)},null,2));
 for(const name of desktopRuntimeFiles)await copyFile(path.join(here,name),path.join(frontend,name));
 manifest.runtimeDependencies=runtimeDependencyGraph(config.runtimeDependencies);
 const dependencies=await verifyRuntimeDependencies(frontend,manifest.runtimeDependencies);

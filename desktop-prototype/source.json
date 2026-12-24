@@ -1,16 +1,31 @@
 {
-  "frontendCommit": "d2f4e653a00e108b9d9afb077bd638bcc89adffd",
-  "source": "v0.38.0: 2026-12-24-A",
-  "appVersion": "v0.38.0: 2026-12-24-A",
-  "packageVersion": "0.13.0",
+  "frontendCommit": "dd770d60420298de718a9047c37ddb8ee785980b",
+  "source": "v0.39.0: 2026-12-24-B",
+  "appVersion": "v0.39.0: 2026-12-24-B",
+  "packageVersion": "0.14.0",
   "sourceOverrides": {},
   "runtimeExtraPaths": [
     "ui-prototype/export-srgb.icc",
     "ui-prototype/raw-gpu-cbrt.bin",
     "ui-prototype/raw-gpu-LICENSE.md",
-    "ui-prototype/branding/favicon-final.ico"
+    "ui-prototype/branding/favicon-final.ico",
+    "ui-prototype/vendor/onnxruntime-web/LICENSE",
+    "ui-prototype/vendor/onnxruntime-web/PROVENANCE.md"
   ],
-  "sourceAdditions": {},
+  "sourceAdditions": {
+    "notices/ai-models/HUSTVL-LICENSE-1.0.txt": {
+      "path": "desktop-prototype/notices/ai-models/HUSTVL-LICENSE-1.0.txt",
+      "expectedSha256": "0084c2648d4f9154bfab5917b1b5d37c6b0614e4007198a5d843571b81d87fe2"
+    },
+    "notices/ai-models/PROVENANCE.md": {
+      "path": "desktop-prototype/notices/ai-models/PROVENANCE.md",
+      "expectedSha256": "86785d76f3dcd40db7f5e6825a53ad5f64e435dade298e997c3edd475955a6c9"
+    },
+    "notices/ai-models/THIRD-PARTY-LICENSES.txt": {
+      "path": "desktop-prototype/notices/ai-models/THIRD-PARTY-LICENSES.txt",
+      "expectedSha256": "453f7c3c9d3788f7587e77b0429ce5e56414205079555ff41eced9fd646b89f9"
+    }
+  },
   "runtimeDependencies": {
     "desktop-web-nr.mjs": [
       "web-nr-client.mjs",
@@ -67,6 +82,9 @@
       "web-nr/runtime/hotpixel-199aa607c0287c347278d3ba.wasm",
       "web-nr/runtime/hp-gpu-8ffae887eef9d31076ac3c0d.wgsl",
       "web-nr/runtime/hp-gpu-c1c86afdcb0bebef210db81f.mjs"
+    ],
+    "index.html": [
+      "command-palette.js"
     ]
   }
 }

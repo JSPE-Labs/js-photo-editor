@@ -89,6 +89,8 @@ self.onmessage=async({data:job})=>{
     return {...part,width:frame.width,height:frame.height,data};
   }
   try{
+    if (job.aiMattes && !self.JspeAIMask) importScripts('/ai-mask.js');
+    self.JspeAIMaskCache = job.aiMattes;
     let analysis,copy,analysisToken;
     if(job.type==='analysis'){
       trace('analysis-start');
