@@ -48,37 +48,103 @@
     };
   }
 
+  const STORAGE_ERROR_NAMES = new Set([
+    'QuotaExceededError', 'UnknownError', 'InvalidStateError', 'DataCloneError',
+    'ReadOnlyError', 'TransactionInactiveError', 'VersionError', 'SecurityError',
+    'ConstraintError', 'NotFoundError',
+  ]);
+
+  function isRecoverableStorageError(error) {
+    if (globalThis.JspeAIRuntime?.isRecoverableStorageError) {
+      return globalThis.JspeAIRuntime.isRecoverableStorageError(error);
+    }
+    if (!error) return false;
+    if ((error.name === 'AbortError' && !error.isIdbError && error.code !== 'AI_IDB_ERROR') || error.code === 'AI_ABORTED') return false;
+    if (error.isIdbError || ['AI_NO_IDB', 'AI_IDB_ERROR', 'AI_STORAGE_QUOTA'].includes(error.code)) return true;
+    if (STORAGE_ERROR_NAMES.has(error.name) || STORAGE_ERROR_NAMES.has(error.cause?.name)) return true;
+    if (error.transactionErrorName && STORAGE_ERROR_NAMES.has(error.transactionErrorName)) return true;
+    const msg = String(error.message || '').toLowerCase();
+    return msg.includes('quota') || msg.includes('indexeddb') || msg.includes('idb transaction') || msg.includes('disk full');
+  }
+
+  function makeIdbError(txError, reqError, fallbackMsg) {
+    const cause = txError || reqError || new Error(fallbackMsg);
+    const err = new Error(cause?.message || fallbackMsg);
+    err.name = cause?.name || 'Error';
+    err.code = cause?.name === 'QuotaExceededError' ? 'AI_STORAGE_QUOTA' : 'AI_IDB_ERROR';
+    err.isIdbError = true;
+    err.cause = cause;
+    err.transactionErrorName = txError?.name || null;
+    return err;
+  }
+
   function createIndexedDbPatchStore(dbName = PATCH_DB_NAME) {
     let dbPromise = null;
     const open = () => {
+      if (!globalThis.indexedDB) {
+        return Promise.reject(makeIdbError(null, Object.assign(new Error('IndexedDB unavailable'), { code: 'AI_NO_IDB' }), 'IndexedDB unavailable'));
+      }
       if (!dbPromise) {
         dbPromise = new Promise((resolve, reject) => {
-          const req = globalThis.indexedDB.open(dbName, 1);
+          let req;
+          try {
+            req = globalThis.indexedDB.open(dbName, 1);
+          } catch (syncErr) {
+            dbPromise = null;
+            reject(makeIdbError(null, syncErr, 'IDB open failed'));
+            return;
+          }
           req.onupgradeneeded = () => {
             if (!req.result.objectStoreNames.contains(PATCH_STORE)) {
               req.result.createObjectStore(PATCH_STORE);
             }
           };
           req.onsuccess = () => resolve(req.result);
-          req.onerror = () => { dbPromise = null; reject(req.error); };
+          req.onerror = () => { dbPromise = null; reject(makeIdbError(null, req.error, 'IDB open failed')); };
         });
       }
       return dbPromise;
     };
     const wrap = (mode, fn) => open().then(db => new Promise((resolve, reject) => {
-      const tx = db.transaction(PATCH_STORE, mode);
-      const req = fn(tx.objectStore(PATCH_STORE));
-      if (req) {
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => reject(req.error);
-      } else {
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+      let settled = false;
+      let requestError = null;
+      let requestResult = null;
+      const done = (err, val) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve(val);
+      };
+      let tx;
+      try {
+        tx = db.transaction(PATCH_STORE, mode);
+      } catch (syncErr) {
+        done(makeIdbError(null, syncErr, 'IDB transaction open failed'));
+        return;
+      }
+      tx.onabort = () => done(makeIdbError(tx.error, requestError, 'IDB transaction aborted'));
+      tx.onerror = () => {
+        if (!requestError && tx.error) requestError = tx.error;
+        if (mode === 'readonly') done(makeIdbError(tx.error, requestError, 'IDB transaction error'));
+      };
+      tx.oncomplete = () => done(null, mode === 'readonly' ? (requestResult ?? null) : undefined);
+      try {
+        const req = fn(tx.objectStore(PATCH_STORE));
+        if (req) {
+          req.onsuccess = () => { requestResult = req.result; };
+          req.onerror = () => {
+            requestError = req.error;
+            if (mode === 'readonly') done(makeIdbError(tx.error, req.error, 'IDB request error'));
+          };
+        }
+      } catch (syncErr) {
+        done(makeIdbError(tx.error, syncErr, 'IDB operation failed'));
+        try { tx.abort(); } catch { /* ignore */ }
       }
     }));
     return {
       get: ref => wrap('readonly', s => s.get(ref)),
-      put: (ref, entry) => wrap('readwrite', s => { s.put(entry, ref); }),
+      put: (ref, entry) => wrap('readwrite', s => s.put(entry, ref)),
       delete: ref => wrap('readwrite', s => s.delete(ref)),
       clear: () => wrap('readwrite', s => s.clear()),
     };
@@ -697,8 +763,27 @@
     const byteView = new Uint8Array(patchLinear.buffer, patchLinear.byteOffset, patchLinear.byteLength);
     const hash = await sha256Hex(byteView);
     const patchRef = `${PATCH_PREFIX}${hash}`;
+    let persisted = true;
+    let storageReason = null;
     if (patchStore) {
-      await patchStore.put(patchRef, { width: patchWidth, height: patchHeight, hdrScale, data: patchLinear });
+      const storeStart = performance.now();
+      try {
+        await patchStore.put(patchRef, { width: patchWidth, height: patchHeight, hdrScale, data: patchLinear });
+      } catch (err) {
+        if (!isRecoverableStorageError(err)) throw err;
+        persisted = false;
+        storageReason = (typeof err?.code === 'string' && err.code) ? err.code : (err?.name || 'QuotaExceededError');
+        aiRuntime?.recordStorageError?.({
+          phase: 'healing-patch-write',
+          dbName: PATCH_DB_NAME,
+          storeName: PATCH_STORE,
+          modelId: usedModelId,
+          requestedBytes: byteView.byteLength,
+          error: err,
+          inferenceCompleted: true,
+          elapsedMs: performance.now() - storeStart,
+        });
+      }
     }
     const spot = {
       id: spotId,
@@ -723,6 +808,8 @@
       spot,
       patchLinear,
       fallbackReason,
+      persisted,
+      storageReason,
       seam: measureMaskSeamRatio(encoded, blendedEncoded, mask, patchWidth, patchHeight),
     };
   }

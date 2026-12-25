@@ -57,46 +57,145 @@
     };
   }
 
+  const STORAGE_ERROR_NAMES = new Set([
+    'QuotaExceededError', 'UnknownError', 'InvalidStateError', 'DataCloneError',
+    'ReadOnlyError', 'TransactionInactiveError', 'VersionError', 'SecurityError',
+    'ConstraintError', 'NotFoundError',
+  ]);
+
+  function isRecoverableStorageError(error) {
+    if (globalThis.JspeAIRuntime?.isRecoverableStorageError) {
+      return globalThis.JspeAIRuntime.isRecoverableStorageError(error);
+    }
+    if (!error) return false;
+    if ((error.name === 'AbortError' && !error.isIdbError && error.code !== 'AI_IDB_ERROR') || error.code === 'AI_ABORTED') return false;
+    if (error.isIdbError || ['AI_NO_IDB', 'AI_IDB_ERROR', 'AI_STORAGE_QUOTA'].includes(error.code)) return true;
+    if (STORAGE_ERROR_NAMES.has(error.name) || STORAGE_ERROR_NAMES.has(error.cause?.name)) return true;
+    if (error.transactionErrorName && STORAGE_ERROR_NAMES.has(error.transactionErrorName)) return true;
+    const msg = String(error.message || '').toLowerCase();
+    return msg.includes('quota') || msg.includes('indexeddb') || msg.includes('idb transaction') || msg.includes('disk full');
+  }
+
+  function makeIdbError(txError, reqError, fallbackMsg) {
+    const cause = txError || reqError || new Error(fallbackMsg);
+    const err = new Error(cause?.message || fallbackMsg);
+    err.name = cause?.name || 'Error';
+    err.code = cause?.name === 'QuotaExceededError' ? 'AI_STORAGE_QUOTA' : 'AI_IDB_ERROR';
+    err.isIdbError = true;
+    err.cause = cause;
+    err.transactionErrorName = txError?.name || null;
+    return err;
+  }
+
+  const sessionFallbackByStore = new WeakMap();
+  function getSessionFallback(store) {
+    if (!store || typeof store !== 'object') return null;
+    let map = sessionFallbackByStore.get(store);
+    if (!map) {
+      map = new Map();
+      sessionFallbackByStore.set(store, map);
+    }
+    return map;
+  }
+
   function createIndexedDbPayloadStore(dbName = PAYLOAD_DB_NAME) {
     let dbPromise = null;
     const open = () => {
+      if (!globalThis.indexedDB) {
+        return Promise.reject(makeIdbError(null, Object.assign(new Error('IndexedDB unavailable'), { code: 'AI_NO_IDB' }), 'IndexedDB unavailable'));
+      }
       if (!dbPromise) {
         dbPromise = new Promise((resolve, reject) => {
-          const req = globalThis.indexedDB.open(dbName, 1);
+          let req;
+          try {
+            req = globalThis.indexedDB.open(dbName, 1);
+          } catch (syncErr) {
+            dbPromise = null;
+            reject(makeIdbError(null, syncErr, 'IDB open failed'));
+            return;
+          }
           req.onupgradeneeded = () => {
             const db = req.result;
             if (!db.objectStoreNames.contains(PAYLOAD_STORE)) db.createObjectStore(PAYLOAD_STORE);
             if (!db.objectStoreNames.contains('index')) db.createObjectStore('index');
           };
           req.onsuccess = () => resolve(req.result);
-          req.onerror = () => { dbPromise = null; reject(req.error); };
+          req.onerror = () => { dbPromise = null; reject(makeIdbError(null, req.error, 'IDB open failed')); };
         });
       }
       return dbPromise;
     };
     const wrap = (store, mode, fn) => open().then(db => new Promise((resolve, reject) => {
-      const tx = db.transaction(store, mode);
-      const req = fn(tx.objectStore(store));
-      if (req) {
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => reject(req.error);
-      } else {
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+      let settled = false;
+      let requestError = null;
+      let requestResult = null;
+      const done = (err, val) => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve(val);
+      };
+      let tx;
+      try {
+        tx = db.transaction(store, mode);
+      } catch (syncErr) {
+        done(makeIdbError(null, syncErr, 'IDB transaction open failed'));
+        return;
+      }
+      tx.onabort = () => done(makeIdbError(tx.error, requestError, 'IDB transaction aborted'));
+      tx.onerror = () => {
+        if (!requestError && tx.error) requestError = tx.error;
+        if (mode === 'readonly') done(makeIdbError(tx.error, requestError, 'IDB transaction error'));
+      };
+      tx.oncomplete = () => done(null, mode === 'readonly' ? (requestResult ?? null) : undefined);
+      try {
+        const req = fn(tx.objectStore(store));
+        if (req) {
+          req.onsuccess = () => { requestResult = req.result; };
+          req.onerror = () => {
+            requestError = req.error;
+            if (mode === 'readonly') done(makeIdbError(tx.error, req.error, 'IDB request error'));
+          };
+        }
+      } catch (syncErr) {
+        done(makeIdbError(tx.error, syncErr, 'IDB operation failed'));
+        try { tx.abort(); } catch { /* ignore */ }
       }
     }));
     return {
       get: ref => wrap(PAYLOAD_STORE, 'readonly', s => s.get(ref)),
-      put: (ref, entry) => wrap(PAYLOAD_STORE, 'readwrite', s => { s.put(entry, ref); }),
+      put: (ref, entry) => wrap(PAYLOAD_STORE, 'readwrite', s => s.put(entry, ref)),
       lookup: key => wrap('index', 'readonly', s => s.get(key)),
-      setLookup: (key, ref) => wrap('index', 'readwrite', s => { s.put(ref, key); }),
-      delete: ref => wrap(PAYLOAD_STORE, 'readwrite', s => { s.delete(ref); }),
+      setLookup: (key, ref) => wrap('index', 'readwrite', s => s.put(ref, key)),
+      delete: ref => wrap(PAYLOAD_STORE, 'readwrite', s => s.delete(ref)),
       clear: () => open().then(db => new Promise((resolve, reject) => {
-        const tx = db.transaction([PAYLOAD_STORE, 'index'], 'readwrite');
-        tx.objectStore(PAYLOAD_STORE).clear();
-        tx.objectStore('index').clear();
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        let settled = false;
+        let requestError = null;
+        const done = err => {
+          if (settled) return;
+          settled = true;
+          if (err) reject(err);
+          else resolve();
+        };
+        let tx;
+        try {
+          tx = db.transaction([PAYLOAD_STORE, 'index'], 'readwrite');
+        } catch (syncErr) {
+          done(makeIdbError(null, syncErr, 'IDB transaction open failed'));
+          return;
+        }
+        tx.onabort = () => done(makeIdbError(tx.error, requestError, 'IDB transaction aborted'));
+        tx.onerror = () => { if (!requestError && tx.error) requestError = tx.error; };
+        tx.oncomplete = () => done();
+        try {
+          const r1 = tx.objectStore(PAYLOAD_STORE).clear();
+          const r2 = tx.objectStore('index').clear();
+          r1.onerror = () => { requestError = requestError || r1.error; };
+          r2.onerror = () => { requestError = requestError || r2.error; };
+        } catch (syncErr) {
+          done(makeIdbError(tx.error, syncErr, 'IDB clear failed'));
+          try { tx.abort(); } catch { /* ignore */ }
+        }
       })),
     };
   }
@@ -182,6 +281,8 @@
   async function saveMattePayload(store, {
     sourceHash, modelId, aiKind, width, height, data, bitDepth = 8,
     lookupKey = makeLookupKey(sourceHash, modelId, aiKind),
+    sessionFallback = getSessionFallback(store),
+    onStorageError = null,
   }) {
     const typed = bitDepth === 16
       ? (data instanceof Uint16Array ? data : Uint16Array.from(data))
@@ -192,9 +293,53 @@
     const rawBytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
     const hash = await sha256Hex(rawBytes);
     const payloadRef = `${PAYLOAD_PREFIX}${hash}`;
-    await store.put(payloadRef, { width, height, bitDepth, data: typed });
-    await store.setLookup(lookupKey, payloadRef);
-    return { payloadRef, sha256: hash, width, height, bitDepth };
+    const entry = { width, height, bitDepth, data: typed };
+    const start = performance.now();
+
+    let persisted = false;
+    let storageReason = null;
+    try {
+      await store.put(payloadRef, entry);
+      persisted = true;
+    } catch (error) {
+      if (!isRecoverableStorageError(error)) throw error;
+      persisted = false;
+      storageReason = (typeof error?.code === 'string' && error.code) ? error.code : (error?.name || 'QuotaExceededError');
+      sessionFallback?.set(payloadRef, entry);
+      onStorageError?.({
+        phase: 'mask-matte-write',
+        dbName: PAYLOAD_DB_NAME,
+        storeName: PAYLOAD_STORE,
+        modelId: modelId || null,
+        partIndex: null,
+        requestedBytes: rawBytes.byteLength,
+        error,
+        inferenceCompleted: true,
+        elapsedMs: performance.now() - start,
+      });
+    }
+
+    if (persisted) {
+      try {
+        await store.setLookup(lookupKey, payloadRef);
+      } catch (error) {
+        if (!isRecoverableStorageError(error)) throw error;
+        // Matte pixels ARE durably persisted; lookup index write is strictly optional.
+        onStorageError?.({
+          phase: 'mask-lookup-write',
+          dbName: PAYLOAD_DB_NAME,
+          storeName: 'index',
+          modelId: modelId || null,
+          partIndex: null,
+          requestedBytes: payloadRef.length,
+          error,
+          inferenceCompleted: true,
+          elapsedMs: performance.now() - start,
+        });
+      }
+    }
+
+    return { payloadRef, sha256: hash, width, height, bitDepth, persisted, storageReason };
   }
 
   /**
@@ -553,9 +698,36 @@
     const cacheModelKey = directDepth ? modelId + ':near-zero' : edgeManifest ? `${modelId}+${edgeModelId}:components-v1` : modelId;
     const lookupKey = makeLookupKey(sourceHash, cacheModelKey, aiKind, manifest.sha256, edgeManifest?.sha256);
 
-    const existingRef = await payloadStore.lookup(lookupKey);
+    const sessionFallback = getSessionFallback(payloadStore);
+    let existingRef = null;
+    try {
+      existingRef = await payloadStore.lookup(lookupKey);
+    } catch (error) {
+      if (!isRecoverableStorageError(error)) throw error;
+      aiRuntime?.recordStorageError?.({
+        phase: 'mask-lookup-read',
+        dbName: PAYLOAD_DB_NAME,
+        storeName: 'index',
+        modelId,
+        requestedBytes: 0,
+        error,
+        inferenceCompleted: false,
+      });
+    }
     if (existingRef) {
-      const cached = await payloadStore.get(existingRef);
+      let cached = null;
+      let persisted = true;
+      try {
+        cached = await payloadStore.get(existingRef);
+      } catch (error) {
+        if (!isRecoverableStorageError(error)) throw error;
+        cached = sessionFallback?.get(existingRef) || null;
+        persisted = false;
+      }
+      if (!cached && sessionFallback?.has(existingRef)) {
+        cached = sessionFallback.get(existingRef);
+        persisted = false;
+      }
       if (cached) {
         return {
           mask: createAiMaskNode({
@@ -573,6 +745,8 @@
           payload: cached,
           cacheHit: true,
           inferences: 0,
+          persisted,
+          storageReason: persisted ? null : 'AI_STORAGE_QUOTA',
         };
       }
     }
@@ -614,11 +788,16 @@
     }
 
     const saved = await saveMattePayload(payloadStore, {
+      sourceHash,
+      modelId,
+      aiKind,
       lookupKey,
       width: finalSize,
       height: finalSize,
       bitDepth: isDepth ? 16 : 8,
       data: packed,
+      sessionFallback,
+      onStorageError: diag => aiRuntime?.recordStorageError?.(diag),
     });
     const mask = createAiMaskNode({
       id: idFactory(),
@@ -638,6 +817,8 @@
       cacheHit: false,
       inferences,
       backend: usedBackend,
+      persisted: saved.persisted !== false,
+      storageReason: saved.storageReason || null,
     };
   }
 

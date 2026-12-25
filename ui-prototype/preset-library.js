@@ -47,8 +47,9 @@
     library.folders = library.folders.filter(f => f.id !== id);
   }
   function hasCardState(step){return !!step&&typeof step==='object'&&(Object.hasOwn(step,'enabled')||(Array.isArray(step.operations)?step.operations:[]).some(hasCardState));}
-  function stackItems(work,{excludeRawNr=false}={}){
+  function stackItems(work,{excludeRawNr=false,selectedIds=null}={}){
     let excludedCount=0;
+    const selected=selectedIds?new Set(selectedIds):null;
     function filter(nodes){
       const result=[];
       for(const node of nodes){
@@ -61,12 +62,13 @@
       }
       return result;
     }
-    const items=filter(work.steps).reverse();
+    const sourceSteps=selected?work.steps.filter(node=>selected.has(node.id)):work.steps;
+    const items=filter(sourceSteps).reverse();
     if(!items.length)throw Error(t('presetLib.card.empty', null, '저장할 수 있는 작업 카드가 없습니다.'));
     return {items:structuredClone(items),excludedCount};
   }
-  function stackPreset(work,{id=globalThis.crypto.randomUUID(),name,folderId=null,excludeRawNr=false}={}){
-    const {items,excludedCount}=stackItems(work,{excludeRawNr});
+  function stackPreset(work,{id=globalThis.crypto.randomUUID(),name,folderId=null,excludeRawNr=false,selectedIds=null}={}){
+    const {items,excludedCount}=stackItems(work,{excludeRawNr,selectedIds});
     if(!name?.trim())throw Error(t('presetLib.save.nameError', null, '프리셋 이름을 입력하세요.'));
     return {preset:{id,name:name.trim(),folderId,processingModel:models.modelOf(work),items},excludedCount};
   }

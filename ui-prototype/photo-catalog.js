@@ -28,8 +28,10 @@ if (window.editorMode === 'demo') {
 
   // Use one canonical Pages URL for both the root aliases and /editor/ paths.
   // Only curated sources are eligible. The manifest must stay revalidatable.
-  const name = 'jspe-demo-assets-v3';
-  for (const old of ['jspe-demo-assets-v1', 'jspe-demo-assets-v2']) {
+  const cacheVersion = window.editorDemoCacheVersion || 'v4';
+  const name = 'jspe-demo-assets-' + cacheVersion;
+  for (const old of ['jspe-demo-assets-v1', 'jspe-demo-assets-v2', 'jspe-demo-assets-v3']) {
+    if (old === name) continue;
     try { window.caches?.delete(old).catch(() => {}); } catch {}
   }
   function assetURL(path) {

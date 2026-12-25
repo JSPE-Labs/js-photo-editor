@@ -41,7 +41,13 @@ export function runtimeDependencyGraph(extra={},names){
     'scene-raw-producer.js':['linear-dng-reader.mjs'],
     'linear-dng-reader.mjs':['vendor/export-codecs/fflate/esm/browser.js']
   } : {};
-  for(const group of [desktopRuntimeDependencies,demo,aiWorker,linearDng,extra])for(const [name,dependencies]of Object.entries(group)){
+  const sceneRawCpu=!names||names.includes('ui-prototype/scene-raw-cpu.js') ? {
+    'scene-raw-gpu.js':['scene-raw-cpu.js']
+  } : {};
+  const tutorial=!names||names.includes('ui-prototype/demo-tutorial.js') ? {
+    'index.html':['demo-tutorial.js','sample-luts/warm-film.cube','sample-luts/cool-twilight.cube','sample-luts/matte-editorial.cube']
+  } : {};
+  for(const group of [desktopRuntimeDependencies,demo,aiWorker,linearDng,sceneRawCpu,tutorial,extra])for(const [name,dependencies]of Object.entries(group)){
     runtimeAssetName(name);if(!Array.isArray(dependencies))throw Error('Invalid dependency list: '+name);
     graph[name]=[...new Set([...(graph[name]||[]),...dependencies.map(runtimeAssetName)])];
   }
@@ -56,7 +62,7 @@ export function selectRuntimeFiles(names,extra=[]) {
   const excluded=new Set(['ui-prototype/server.mjs','ui-prototype/ai-delivery.mjs','ui-prototype/default-raw-catalog.mjs']);
   return names.filter(name=>extra.includes(name)||
     name.startsWith('ui-prototype/')&&!/^ui-prototype\/(tests|evidence|assets)\//.test(name)&&!excluded.has(name)&&
-    (name==='ui-prototype/lensfun-LICENSE.txt'||/\.(js|mjs|css|html|json|wasm|wgsl|svg|png|jpe?g|webp|woff2?|ttf)$/.test(name)||/^ui-prototype\/web-nr\/(?:probe\/[^/]+\.f32|THIRD_PARTY_NOTICES\.txt)$/.test(name))&&
+    (name==='ui-prototype/lensfun-LICENSE.txt'||/\.(js|mjs|css|html|json|wasm|wgsl|svg|png|jpe?g|webp|woff2?|ttf|cube)$/.test(name)||/^ui-prototype\/web-nr\/(?:probe\/[^/]+\.f32|THIRD_PARTY_NOTICES\.txt)$/.test(name))&&
     (!name.startsWith('ui-prototype/vendor/')||/\.(js|mjs|css|wasm|woff2?|ttf)$/.test(name))).sort();
 }
 // Release notices travel with the desktop package even without the optional

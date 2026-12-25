@@ -51,7 +51,7 @@
     // Speculative compilation owns no file or pixels. The next open either
     // adopts the worker or cancels it (cache hit, failed download, switch).
     warmScene(signal){
-      if(RawRegionProvider.idleDecoder||this.disposed||this.current||this.warming||signal.aborted||this.defaults.retentionPolicy==='exact-bayer-on-demand')return;
+      if(!root.navigator?.gpu||this.defaults.forceCpu||root.v5Prefs?.webGPU===false||RawRegionProvider.idleDecoder||this.disposed||this.current||this.warming||signal.aborted||this.defaults.retentionPolicy==='exact-bayer-on-demand')return;
       try{
         const worker=new Worker(new URL('raw-worker.js',scriptURL),{type:'module',name:'scene-open'});
         const cancel=()=>this.finishWarmup(false);
@@ -70,7 +70,7 @@
       if(adopt)return worker;
       worker.terminate();
     }
-    open({sourceId,generation,file,processingModel='legacy-encoded-srgb-v1',storage='f16',storagePolicy=storage,sourceRange,fitGrid,retentionPolicy=this.defaults.retentionPolicy,sourceDevelop,rawDeltaPayload,rawDeltaIdentity,whiteBalancePick}, {signal,coordinator=root.jspeExecutionCoordinator,onPromotion}={}) {
+    open({sourceId,generation,file,processingModel='legacy-encoded-srgb-v1',storage='f16',storagePolicy=storage,sourceRange,fitGrid,retentionPolicy=this.defaults.retentionPolicy,forceCpu=this.defaults.forceCpu,sourceDevelop,rawDeltaPayload,rawDeltaIdentity,whiteBalancePick}, {signal,coordinator=root.jspeExecutionCoordinator,onPromotion}={}) {
       if(this.disposed)return Promise.reject(failure('DISPOSED',t('raw.region.providerIsDisposed.error', null, 'Provider is disposed')));
       if(signal?.aborted)return Promise.reject(aborted());
       const scene=processingModel==='scene-dwg-v1',develop=scene||sourceDevelop!==undefined;
@@ -106,7 +106,7 @@
       if(generation <= (this.generations.get(sourceId) ?? -1))return Promise.reject(failure('STALE_SOURCE',t('raw.region.reopeningRequiresANewerGeneration.error', null, 'Reopening requires a newer generation')));
       if(current)this.closeSource(current,aborted());
       this.generations.set(sourceId,generation);
-      const state={sourceId,generation,file,processingModel,storage,storagePolicy,sourceRange,coordinator,onPromotion,retentionPolicy,fitGrid,scene,develop,sourceDevelop,whiteBalancePick,developKey,decoder:null,sampler:null,active:null,pending:null,openListeners:[],
+      const state={sourceId,generation,file,processingModel,storage,storagePolicy,sourceRange,coordinator,onPromotion,retentionPolicy,fitGrid,forceCpu:Boolean(forceCpu),scene,develop,sourceDevelop,whiteBalancePick,developKey,decoder:null,sampler:null,active:null,pending:null,openListeners:[],
         opened:false,start:performance.now(),metrics:{decodeCount:0,sampleCount:0,retainedBytes:0,transferredBytes:0}};
       state.exportLease=coordinator?.exportLeaseFor?.(signal);
       state.promise=new Promise((resolve,reject)=>{state.resolve=resolve;state.reject=reject;});
@@ -133,10 +133,10 @@
           state.sampler=new Worker(new URL('raw-region-worker.js',scriptURL),{type:'module',name:'scene-region'});
           this.watchWorker(state,state.sampler);
           // Overlap pipeline compilation with worker startup and LibRaw unpack.
-          if(demandOnly&&!sourceDevelop.rawDelta)
+          if(demandOnly&&!sourceDevelop.rawDelta&&!state.forceCpu&&root.navigator?.gpu)
             state.sampler.postMessage({type:'warm-mosaic'});
         }
-        state.decoder.postMessage({mode:scene?'scene':'rgb16',regionSource:scene,storage,storagePolicy,retentionPolicy,fitGrid,file,sourceId,generation,...(develop?{sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}:{})});
+        state.decoder.postMessage({mode:scene?'scene':'rgb16',regionSource:scene,storage,storagePolicy,retentionPolicy,fitGrid,forceCpu:state.forceCpu,file,sourceId,generation,...(develop?{sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}:{})});
       }catch(error){this.closeSource(state,error);}
       return state.promise;
     }
@@ -210,7 +210,7 @@
           this.watchWorker(state,state.sampler);
         }
         state.sampler.onmessage=({data})=>this.onSampleMessage(state,data);
-        state.sampler.postMessage({type:'init',sourceId:state.sourceId,generation:state.generation,image},[image.data.buffer]);
+        state.sampler.postMessage({type:'init',sourceId:state.sourceId,generation:state.generation,image,forceCpu:state.forceCpu||Boolean(message.metrics?.producer?.startsWith('scene-cpu-'))},[image.data.buffer]);
       }catch(error){this.closeSource(state,error);}
     }
     onSampleMessage(state,message) {
@@ -338,7 +338,10 @@
       });
     }
     sendSample(state,job) {
-      job.timer=setTimeout(()=>this.closeSource(state,failure('SOURCE_LOST',t('raw.region.regionWorkerExceeded30Seconds.error', null, 'Region Worker exceeded 30 seconds'))),30000);
+      // On-demand Bayer development may run a 10s GPU init timeout followed by CPU stripe fallback;
+      // give Bayer samples 60s so GPU timeout never starves the CPU fallback path.
+      const timeoutMs=state.bayer?60000:30000;
+      job.timer=setTimeout(()=>this.closeSource(state,failure('SOURCE_LOST',t('raw.region.regionWorkerExceeded30Seconds.error', null, 'Region Worker exceeded 30 seconds'))),timeoutMs);
       try{state.sampler.postMessage({type:'sample',sourceId:state.sourceId,generation:state.generation,
         jobId:job.jobId,requestId:job.requestId,region:job.region,width:job.width,height:job.height,contentRegion:job.contentRegion});}
       catch(error){this.closeSource(state,failure('SOURCE_LOST',error.message));}

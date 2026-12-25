@@ -154,7 +154,13 @@ export async function hostRawSource(snapshot,{signal,onError=()=>{}}={}){
   if(signal?.aborted){dispose();throw sourceAbort();}signal?.addEventListener('abort',dispose,{once:true});
   try{
     const descriptor=snapshot.source,scene=snapshot.processingModel==='scene-dwg-v1';
-    source=await provider.open({sourceId:descriptor.id,generation:1,file:descriptor.file,processingModel:snapshot.processingModel,storage:scene?'f32':'f16',...(scene||descriptor.sourceDevelop!==undefined?{sourceDevelop:descriptor.sourceDevelop,rawDeltaPayload:descriptor.rawDeltaPayload,rawDeltaIdentity:descriptor.rawDeltaIdentity}:{})},{signal});
+    const forceCpu=globalThis.v5Prefs?.webGPU===false;
+    let hasAdapter=false;
+    if(!forceCpu&&globalThis.navigator?.gpu?.requestAdapter){
+      try{hasAdapter=Boolean(await Promise.race([globalThis.navigator.gpu.requestAdapter({powerPreference:'high-performance'}),new Promise(r=>setTimeout(()=>r(null),2000))]));}catch{hasAdapter=false;}
+    }
+    const cpuExport=forceCpu||!hasAdapter;
+    source=await provider.open({sourceId:descriptor.id,generation:1,file:descriptor.file,processingModel:snapshot.processingModel,storage:scene?'f32':'f16',...(scene&&!descriptor.sourceDevelop?.rawDelta&&cpuExport?{retentionPolicy:'exact-bayer-on-demand'}:{}),...(cpuExport?{forceCpu:true}:{}),...(scene||descriptor.sourceDevelop!==undefined?{sourceDevelop:descriptor.sourceDevelop,rawDeltaPayload:descriptor.rawDeltaPayload,rawDeltaIdentity:descriptor.rawDeltaIdentity}:{})},{signal});
     if(closed||signal?.aborted){source.dispose?.();throw sourceAbort();}
     verifyLegacyNRSource(descriptor,source,snapshot.processingModel);
     const channel=new MessageChannel();port=channel.port1;
@@ -207,7 +213,7 @@ export function renderFile(snapshot,request,{signal,progress=()=>{}}={}){
     (async()=>{try{
       if(snapshot.source?.kind==='raw'&&globalThis.PhotoExportPlatform?.rawSourceOwner==='window'){progress(t('export.engine.rawPhase', null, 'RAW 원본 현상'),0);lease=await hostRawSource(snapshot,{signal,onError:error=>finish(error)});if(finished){lease.dispose();return;}}
       worker=new Worker('/export-worker.mjs',{type:'module'});worker.onmessage=({data})=>{if(data.type==='progress')progress(data.phase,data.value);else if(data.type==='error')finish(Object.assign(Error(data.message),{name:data.name,code:data.code}));else if(data.type==='result')finish(null,data);};worker.onerror=e=>{e.preventDefault();finish(Error(e.message||t('export.engine.workerError', null, '내보내기 Worker 오류')));};worker.onmessageerror=()=>finish(Error(t('export.engine.resultError', null, '내보내기 결과를 읽지 못했습니다.')));
-      const message={source:snapshot.source,aiMattes:snapshot.aiMattes,settings:snapshot.settings,processingModel:snapshot.processingModel,request,...(lease?{hostedSource:lease.packet,sourcePort:lease.port}:{})};
+      const message={source:snapshot.source,aiMattes:snapshot.aiMattes,settings:snapshot.settings,processingModel:snapshot.processingModel,request,forceCpu:globalThis.v5Prefs?.webGPU===false,...(lease?{hostedSource:lease.packet,sourcePort:lease.port}:{})};
       if(!message.aiMattes)globalThis.JspeAIWorkspaceUI?.attachMattes(message);
       worker.postMessage(message,lease?[lease.port]:[]);
     }catch(error){finish(error);}})();

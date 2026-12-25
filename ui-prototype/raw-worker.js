@@ -3,19 +3,27 @@ import './raw-frame.js';
 import {inspectLinearDng,decodeLinearDngToRgb16,formatRawDecodeError} from './linear-dng-reader.mjs';
 // Only device/pipelines survive a job. Never capture a LibRaw instance,
 // its shared heap, the input File or unpacked pixels in this promise.
-let warming,cached;
+let warming,cached,gpuUnavailable=!globalThis.navigator?.gpu;
 function warmDeveloper(){
-  if(cached?.lost||cached?.error){cached.dispose();cached=null;warming=null;}
+  if(gpuUnavailable)return null;
+  if(cached?.lost||cached?.error||cached?.preferCpu){
+    if(cached.preferCpu){gpuUnavailable=true;cached.dispose();cached=null;warming=null;return null;}
+    cached.dispose();cached=null;warming=null;
+  }
   if(cached)return {developer:cached,compileMs:0};
   return warming??=import('./scene-raw-gpu.js').then(async({SceneRawDeveloper})=>{
     const developer=new SceneRawDeveloper(),start=performance.now();
     try{
       await developer.initialize();cached=developer;
       return {developer,compileMs:performance.now()-start};
-    }catch{developer.dispose();return null;}
-  }).catch(()=>null).then(value=>{if(!value)warming=null;return value;});
+    }catch(error){
+      gpuUnavailable=true;
+      developer.markCpuFallback(error);
+      return {developer,compileMs:0};
+    }
+  }).catch(()=>{gpuUnavailable=true;return null;}).then(value=>{if(!value||value.developer?.preferCpu)warming=null;return value;});
 }
-if(self.name==='scene-open')warmDeveloper();
+if(self.name==='scene-open'&&!gpuUnavailable)warmDeveloper();
 
 // The bundled Emscripten pthread mailbox otherwise leaves a waitAsync
 // promise rooted after raw.delete(), retaining the entire shared heap.
@@ -29,7 +37,7 @@ async function createDecoder(factory,wasmMemory,reusable){
     return await factory({wasmMemory});
   }finally{Atomics.waitAsync=wait;}
 }
-self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,retentionPolicy,fitGrid,sourceId,generation,rawBackend='auto',storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}})=>{
+self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,retentionPolicy,fitGrid,sourceId,generation,rawBackend='auto',forceCpu=false,storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}})=>{
   let raw, gpuSession, module;
   try {
     const start=performance.now();
@@ -81,7 +89,8 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,r
     // heap owned by this single decode (and disposable on cancellation).
     const scene=mode==='scene'?import('./scene-raw-producer.js'):null;
     scene?.catch(()=>{});
-    const needsGPU=scene&&!sourceDevelop?.rawDelta&&(fitGrid!==undefined||retentionPolicy!=='exact-bayer-on-demand');
+    const useCpu=Boolean(forceCpu||rawBackend==='cpu'||gpuUnavailable);
+    const needsGPU=!useCpu&&scene&&!sourceDevelop?.rawDelta&&(fitGrid!==undefined||retentionPolicy!=='exact-bayer-on-demand');
     const warm=needsGPU?warmDeveloper():null;
     const factory=mode==='scene'||legacyDevelop?(await import('./vendor/libraw-scene/libraw.js')).default:LibRawModule;
     module=await createDecoder(factory,wasmMemory,scene&&regionSource&&!sourceDevelop?.rawDelta);
@@ -93,10 +102,11 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,r
     }
     if(mode==='scene'||legacyDevelop){
       const produce=legacyDevelop?(await import('./legacy-raw-nr-producer.mjs')).produceLegacyNR:(await scene).produceScene;
-      const onMosaic=retentionPolicy==='exact-bayer-on-demand'?undefined:
+      const onMosaic=retentionPolicy==='exact-bayer-on-demand'||useCpu?undefined:
         ()=>self.postMessage({type:'warm-mosaic',sourceId,generation});
       const result=await produce(raw,bytes,{regionSource,retentionPolicy,fitGrid,onMosaic,sourceId,generation,
-        storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming:warm,linearDngInfo:null});
+        storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming:warm,linearDngInfo:null,forceCpu:useCpu});
+      if(result?.metrics?.producer?.startsWith('scene-cpu-'))gpuUnavailable=true;
       const wasmHeapBytes=wasmMemory.buffer.byteLength;
       raw.delete();raw=null;module=null;wasmMemory=null;bytes=null;
       const transfer=[result.image.data.buffer];

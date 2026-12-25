@@ -88,9 +88,20 @@ async function jpegSource(descriptor,requireFloat,resize){
     }};
   }catch(error){dispose();throw error;}
 }
+async function hasWebGpuAdapter(){
+  if(!globalThis.navigator?.gpu?.requestAdapter)return false;
+  try{
+    const adapter=await Promise.race([
+      globalThis.navigator.gpu.requestAdapter({powerPreference:'high-performance'}),
+      new Promise(resolve=>setTimeout(()=>resolve(null),2000)),
+    ]);
+    return Boolean(adapter);
+  }catch{return false;}
+}
+
 self.onmessage=async({data})=>{
   globalThis.JspeAIMaskCache=data.aiMattes ?? new Map();
-  const {source:descriptor,settings,processingModel,request,hostedSource,sourcePort}=data;
+  const {source:descriptor,settings,processingModel,request,hostedSource,sourcePort,forceCpu=false}=data;
   let source,provider;
   const progress=(phase,value)=>self.postMessage({type:'progress',phase,value});
   try{
@@ -104,7 +115,8 @@ self.onmessage=async({data})=>{
       }
       else if(sourcePort)source=connectSourcePort(hostedSource,sourcePort);
       else{if(descriptor.sourceDevelop?.rawDelta)await RawDeltaWork.verify(descriptor.sourceDevelop.rawDelta.payload,descriptor.rawDeltaPayload);provider=new RawRegionProvider({allowIdleReuse:false});
-      source=await provider.open({sourceId:descriptor.id,generation:1,file:descriptor.file,processingModel,storage:'f32',sourceDevelop:descriptor.sourceDevelop,rawDeltaPayload:descriptor.rawDeltaPayload,rawDeltaIdentity:descriptor.rawDeltaIdentity});}
+      const cpuExport=Boolean(forceCpu||!(await hasWebGpuAdapter()));
+      source=await provider.open({sourceId:descriptor.id,generation:1,file:descriptor.file,processingModel,storage:'f32',...(!descriptor.sourceDevelop?.rawDelta&&cpuExport?{retentionPolicy:'exact-bayer-on-demand'}:{}),...(cpuExport?{forceCpu:true}:{}),sourceDevelop:descriptor.sourceDevelop,rawDeltaPayload:descriptor.rawDeltaPayload,rawDeltaIdentity:descriptor.rawDeltaIdentity});}
       if(descriptor.profile&&JSON.stringify(descriptor.profile)!==JSON.stringify(source.colorContract.profile)||descriptor.decoder&&JSON.stringify(descriptor.decoder)!==JSON.stringify(source.colorContract.decoder))throw Error(t('export.worker.decoderError', null, 'RAW profile/decoder version changed after snapshot'));
       const color=ExportColor.normalize(request.color);
       const plan=planOutput(source,settings,request);

@@ -145,7 +145,7 @@ fn serve(request: Request<Vec<u8>>, data_dir: &PathBuf, self_test: bool, gpu_pro
         "font/ttf"
     } else if path.ends_with(".json") {
         "application/json"
-    } else if path.ends_with(".txt") || path.ends_with(".md") || path.ends_with("/LICENSE") {
+    } else if path.ends_with(".txt") || path.ends_with(".md") || path.ends_with(".cube") || path.ends_with("/LICENSE") {
         "text/plain; charset=utf-8"
     } else if path.ends_with(".html") {
         "text/html; charset=utf-8"

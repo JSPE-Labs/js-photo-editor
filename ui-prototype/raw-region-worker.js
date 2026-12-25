@@ -9,8 +9,16 @@ async function warmMosaic(){
   // The GPU module statically imports the ordered color dependencies.
   const {SceneRawDeveloper}=await import('./scene-raw-gpu.js');
   const developer=new SceneRawDeveloper();
+  if(!globalThis.navigator?.gpu){
+    developer.markCpuFallback('no-navigator-gpu');
+    return developer;
+  }
   try{await developer.initialize();return developer;}
-  catch(error){developer.dispose();throw error;}
+  catch(error){
+    // Keep sticky CPU fallback state so tile 1 never re-tries broken WebGPU.
+    developer.markCpuFallback(error);
+    return developer;
+  }
 }
 async function loadScene(){
   await import('./color-engine.js');
@@ -65,7 +73,8 @@ self.onmessage = async ({data:message}) => {
            image.height!==(image.mosaic.displayHeight??image.height))
           throw Object.assign(Error('Invalid Bayer display or storage contract'),{code:'SCENE_RAW_UNSUPPORTED'});
         const {mosaicSampler,SceneRawDeveloper}=await import('./scene-raw-gpu.js');
-        developer=await warming||new SceneRawDeveloper();
+        developer=(await warming)||new SceneRawDeveloper({forceCpu:Boolean(message.forceCpu)});
+        if(message.forceCpu){developer.forceCpu=true;developer.preferCpu=true;}
         sample=mosaicSampler(image,developer);
       }else{
         warming?.then(dev=>dev?.dispose());

@@ -249,7 +249,7 @@
         this.refreshStatus();
         this.refreshProcessingStatus();
         this.refreshBrightnessText?.();
-        if(key==='performance')this.settingsEditor.stats();
+        if(key==='performance'){this.settingsEditor.stats();root.dispatchEvent?.(new CustomEvent('jspe:settings-performance-opened'));}
       }
       this.sourceBar.setAttribute('aria-label',t('filmstrip.sourceBar.aria', null, '필름 스트립 표시 범위'));
       this.fillSources(this.sourceBar.querySelector('select'));
@@ -1425,7 +1425,7 @@
       // The AI workspace script is deferred until after the shell is built.
       if(key==='performance')root.JspeAIWorkspaceUI?.mountSettingsCachePanel(this.dialog.querySelector('#settings-page-performance'));
       if(this.dialog.open&&key==='display')this.mappingUI.activate();else this.mappingUI.suspend();
-      if(key==='performance')this.settingsEditor.stats();
+      if(key==='performance'){this.settingsEditor.stats();root.dispatchEvent?.(new CustomEvent('jspe:settings-performance-opened'));}
       this.dialog.dataset.page=key;
       if(key==='about')showReleaseHistory(this.dialog.querySelector('#settings-page-about'));
       if(key==='preedit')this.refreshPreedit();

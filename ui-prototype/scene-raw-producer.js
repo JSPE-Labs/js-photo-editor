@@ -16,7 +16,7 @@ function nativeBayer(meta){
   return Number.isInteger(flip)&&flip>=0&&flip<=7&&meta.filters>1000&&meta.colors===3&&!meta.is_foveon&&!meta.bridge;
 }
 
-export async function produceScene(raw,bytes,{regionSource=false,retentionPolicy,fitGrid,onMosaic,sourceId,generation,storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming,linearDngInfo}){
+export async function produceScene(raw,bytes,{regionSource=false,retentionPolicy,fitGrid,onMosaic,sourceId,generation,storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming,linearDngInfo,forceCpu=false}){
   if(typeof sourceId!=='string'||!sourceId||!Number.isSafeInteger(generation)||generation<1)throw Error(t('scene.raw.sceneSourceIdentityRequired.error', null, 'Scene source identity required'));
   sourceDevelop=SceneSourceWB.normalize(sourceDevelop);
   if(retentionPolicy!==undefined&&!['existing','exact-bayer-on-demand','exact-bayer-cold-fit'].includes(retentionPolicy))
@@ -42,8 +42,9 @@ export async function produceScene(raw,bytes,{regionSource=false,retentionPolicy
     const active=info.width*info.height;
     const required=active*2>128*1024*1024 || active*(storage==='f16'?6:12)>512*1024*1024;
     const memory=globalThis.navigator?.deviceMemory;
+    const cpuOnly=Boolean(forceCpu||!globalThis.navigator?.gpu);
     const prefer=cold||retentionPolicy==='exact-bayer-on-demand'||(retentionPolicy===undefined&&
-      storage==='f16'&&(active>30_000_000||memory>0&&memory<=4));
+      (cpuOnly||(storage==='f16'&&(active>30_000_000||memory>0&&memory<=4))));
     if(!Number.isSafeInteger(pixels)||pixels<1||pixels>250_000_000)
       throw Object.assign(Error('Invalid RAW sensor size'),{code:'SCENE_RAW_UNSUPPORTED'});
     if(required||prefer||bytes.byteLength>256*1024*1024){
@@ -64,19 +65,19 @@ export async function produceScene(raw,bytes,{regionSource=false,retentionPolicy
     const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
     if(sha!==rawDeltaIdentity?.sha256)throw RawDeltaWork.fail('RAW_DELTA_SOURCE_MISMATCH',t('scene.raw.hash.error', null, '실제 RAW 파일 hash가 delta 원본과 다릅니다.'));
     const prepared=await RawNRSensor.consume(packet,metadata,{sourceId,generation,identity:rawDeltaIdentity,recipe:sourceDevelop.rawDelta,payload:rawDeltaPayload});
-    return developScenePacket(packet,metadata,{sourceId,generation,storage,storagePolicy,sourceDevelop,unpackMs,whiteBalancePick,identity:prepared.identity,byteBudget:prepared.byteBudget},prepared.frame);
+    return developScenePacket(packet,metadata,{sourceId,generation,storage,storagePolicy,sourceDevelop,unpackMs,whiteBalancePick,identity:prepared.identity,byteBudget:prepared.byteBudget,forceCpu},prepared.frame);
   }
   stream=stream&&nativeBayer(metadata);
   // The caller owns the warm developer. A retained-only open has no GPU work.
   const wait=performance.now(),warm=stream&&!cold?null:await warming;
   const compileWaitMs=performance.now()-wait;
   const result=await developScenePacket(packet,metadata,{sourceId,generation,storage,storagePolicy,sourceDevelop,
-    unpackMs,whiteBalancePick,stream,fitGrid:cold?(fitGrid??{}):undefined,developer:warm?.developer});
+    unpackMs,whiteBalancePick,stream,fitGrid:cold?(fitGrid??{}):undefined,developer:warm?.developer,forceCpu});
   if(warm)Object.assign(result.metrics,{compileMs:warm.compileMs,compileWaitMs});
   return result;
 }
 
-function retainMosaic(packet,metadata,sourceDevelop,storage){
+function retainMosaic(packet,metadata,sourceDevelop,storage,{onCpu=false}={}){
   if(!nativeBayer(metadata)||packet.raw_width*packet.raw_height>250_000_000||sourceDevelop.rawDelta)
     throw Object.assign(Error('Retained RAW requires native Bayer without NR'),{code:'SCENE_RAW_UNSUPPORTED'});
   const profile=SceneRawProfile.prepare(packet,metadata,{sourceDevelop});
@@ -87,15 +88,15 @@ function retainMosaic(packet,metadata,sourceDevelop,storage){
   const mosaic={width:sensorWidth,height:sensorHeight,sensorWidth,sensorHeight,displayWidth:width,displayHeight:height,
     raw_width,raw_height,left_margin,top_margin,raw_pitch,filters,colors,color_data,flip};
   return {image:{width,height,colors:1,data:packet.data,mosaic,storage,storageReason:'region-development'},profile,
-    metrics:{producer:'scene-webgpu-f32-gradient-c1-v1',retainedLayout:'bayer-u16',
-      highlightRecovery:{version:'pointwise-c1-camera-v1',mode:'gpu-pointwise',onDemand:true}}};
+    metrics:{producer:onCpu?'scene-cpu-f32-gradient-c1-v1':'scene-webgpu-f32-gradient-c1-v1',retainedLayout:'bayer-u16',
+      highlightRecovery:{version:'pointwise-c1-camera-v1',mode:onCpu?'cpu-pointwise':'gpu-pointwise',onDemand:true}}};
 }
 // Explicit packet APIs share result/profile/WB handling; the file loader never
 // guesses whether a Float32Array is an NR result.
 export async function produceNormalizedScene(frame,packet,metadata,options){
   return developScenePacket(packet,metadata,options,frame);
 }
-export async function developScenePacket(packet,metadata,{sourceId,generation,storage='f16',storagePolicy=storage,sourceDevelop,unpackMs=0,picked,whiteBalancePick,developer:provided,cancelled=()=>false,byteBudget,identity,stream=false,fitGrid}={},normalizedFrame){
+export async function developScenePacket(packet,metadata,{sourceId,generation,storage='f16',storagePolicy=storage,sourceDevelop,unpackMs=0,picked,whiteBalancePick,developer:provided,cancelled=()=>false,byteBudget,identity,stream=false,fitGrid,forceCpu=false}={},normalizedFrame){
   if(typeof sourceId!=='string'||!sourceId||!Number.isSafeInteger(generation)||generation<1)throw Error(t('scene.raw.packetIdentity.error', null, 'Scene source identity required'));
   sourceDevelop=SceneSourceWB.normalize(sourceDevelop);
   if(normalizedFrame!==undefined&&(identity?.sourceId!==sourceId||identity?.generation!==generation))throw Object.assign(Error(t('scene.raw.normalizedIdentity.error', null, 'Normalized producer source identity mismatch')),{code:'SCENE_NORMALIZED_INVALID'});
@@ -105,17 +106,18 @@ export async function developScenePacket(packet,metadata,{sourceId,generation,st
   }
   const retain=stream&&normalizedFrame===undefined;
   const cold=retain&&fitGrid!==undefined&&whiteBalancePick===undefined;
-  const developer=provided||(retain&&!cold?null:new SceneRawDeveloper());
+  const developer=provided||(retain&&!cold?null:new SceneRawDeveloper({forceCpu}));
+  const onCpu=Boolean(forceCpu||developer?.forceCpu||developer?.preferCpu||(!developer?.device&&!developer?.pipelineCache?.size&&!globalThis.navigator?.gpu));
   try{
-    const result=retain ? retainMosaic(packet,metadata,sourceDevelop,storage) :
-      await (normalizedFrame===undefined?developer.develop(packet,metadata,{storage,sourceDevelop,cancelled}):developer.developNormalized(normalizedFrame,packet,metadata,{storage,sourceDevelop,cancelled,byteBudget,identity}));
+    const result=retain ? retainMosaic(packet,metadata,sourceDevelop,storage,{onCpu}) :
+      await (normalizedFrame===undefined?developer.develop(packet,metadata,{storage,sourceDevelop,cancelled,forceCpu}):developer.developNormalized(normalizedFrame,packet,metadata,{storage,sourceDevelop,cancelled,byteBudget,identity,forceCpu}));
     if(normalizedFrame!==undefined&&!result.sourceStage)throw Object.assign(Error(t('scene.raw.missingStage.error', null, 'Normalized developer omitted source stage identity')),{code:'SCENE_SOURCE_STAGE_INVALID'});
     const contract=()=>E.processing.colorContract(SceneColor.model,{sourceId,sourceGeneration:generation,cameraToDWG:result.profile.cameraToDWG,profile:result.profile.profile,decoder:{id:'libraw-scene-unpack',version:decoderVersion},storage:result.image.storage,storagePolicy,...(result.sourceStage?{sourceStage:result.sourceStage}:{}),...(sourceDevelop.whiteBalance.mode==='camera-gains'?{sourceDevelop,sourceDevelopKey:SceneSourceWB.key(sourceDevelop)}:{})});
     let colorContract=contract(),initialFit;
     if(cold){
       const {image}=result;
       const grid=SceneRegion.fitSize(image.width,image.height,fitGrid);
-      const run=()=>developer.develop(packet,metadata,{storage:image.storage,sourceDevelop,cancelled,fit:{...grid,color:colorContract}});
+      const run=()=>developer.develop(packet,metadata,{storage:image.storage,sourceDevelop,cancelled,forceCpu,fit:{...grid,color:colorContract}});
       let output;
       try{output=await run();}
       catch(error){

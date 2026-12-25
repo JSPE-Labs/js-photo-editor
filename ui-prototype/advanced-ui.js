@@ -607,7 +607,7 @@
       for (const [key, label] of choices) {
         const button = document.createElement('button'); button.type='button';button.title=key==='master'?t('curves.master.title', null, 'RGB 전체'):key==='luma'?t('curves.luma.title', null, '밝기'):label;
         button.textContent=({master:'RGB',hh:'H→H',hs:'H→C',hl:'H→L',ls:'L→C',ss:'C→C',sl:'C→L'})[key]||(key==='luma'?t('curves.advancedLuma.label', null, '밝기'):label);
-        button.setAttribute('aria-pressed', String(key === this.advanced));
+        button.dataset.curveChannel=key;button.setAttribute('aria-pressed', String(key === this.advanced));
         button.dataset.sceneCurveControl=String(!!scene);button.disabled=scene&&!this.controller.canEditCurve(key);
         button.addEventListener('click', () => { if(scene&&!this.controller.canEditCurve(key))return;this.advanced = key; for (const item of tabs.children) item.setAttribute('aria-pressed', String(item === button)); mount(); }); tabs.append(button);
       }

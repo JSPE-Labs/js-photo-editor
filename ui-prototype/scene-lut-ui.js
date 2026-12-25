@@ -83,6 +83,61 @@
         }catch(error){if(error.name!=='AbortError')this.message(error.message,true);}finally{if(this.dialog===dialog)button.disabled=false;}
       };
     }
+    async applyBundled(text,{filename,label}={}){
+      const context=this.controller.context();if(!context)return false;
+      try{
+        const sha256=await D.sha256(text);
+        if(this.controller.context()?.work!==context.work)throw Error(t('lut.dialog.importChanged.error', null, '사진이나 Work가 바뀌었습니다. 다시 불러오세요.'));
+        const lut=D.parse(text,{filename:filename||'sample.cube',sha256});
+        this.controller.add(lut,label||lut.title||filename||'LUT');
+        return lut;
+      }catch(error){this.controller.error(error.message);return false;}
+    }
+    exportPreset(preset,displayName){
+      let plan;
+      try{plan=D.presetExportPlan(preset,s=>this.controller.name(s));}
+      catch(error){this.controller.error(error.message);return;}
+      const {steps,filename}=plan,title=displayName||plan.title,outFilename=title.replace(/[<>:"/\\|?*]/g,'_')+'.cube'||filename;
+      const dialog=this.open(t('lut.dialog.presetExport.title', null, '프리셋을 LUT(.cube)로 만들기')),host=dialog.querySelector('.scene-lut-fields'),defaults={gamut:'dwg',transfer:'linear',white:'D65',reference:'scene-relative'};
+      this.profileFields(host,t('lut.dialog.exportInput.label', null, '입력'),'input',defaults);this.profileFields(host,t('lut.dialog.exportOutput.label', null, '출력'),'output',defaults);
+      for(const card of plan.cards){
+        const row=document.createElement('p');
+        row.textContent=card.label+(card.reason?' · '+card.reason:'');host.append(row);
+      }
+      const options=document.createElement('section');options.innerHTML='<label><select class="scene-lut-size"><option>17</option><option selected>33</option><option>65</option></select></label><label><input type="number" class="scene-lut-min" value="0" step="any"></label><label><input type="number" class="scene-lut-max" value="1" step="any"></label>';
+      options.querySelector('.scene-lut-size').before(t('lut.dialog.grid.label', null, '격자') + ' ');
+      options.querySelector('.scene-lut-size').setAttribute('aria-label', t('lut.dialog.grid.aria', null, 'LUT 격자'));
+      options.querySelector('.scene-lut-min').before(t('lut.dialog.minimum.label', null, '입력 최솟값') + ' ');
+      options.querySelector('.scene-lut-min').setAttribute('aria-label', t('lut.dialog.minimum.aria', null, 'LUT 입력 최솟값'));
+      options.querySelector('.scene-lut-max').before(t('lut.dialog.maximum.label', null, '입력 최댓값') + ' ');
+      options.querySelector('.scene-lut-max').setAttribute('aria-label', t('lut.dialog.maximum.aria', null, 'LUT 입력 최댓값'));host.append(options);
+      this.message(t('lut.dialog.presetExport.note', null, '프리셋의 색보정 단계를 32비트 float로 평가해 # JSPE_LUT_METADATA 계약이 포함된 .cube 파일로 생성합니다.'));
+      if(!steps.length){
+        this.message(plan.message,true);dialog.querySelector('.scene-lut-confirm').disabled=true;return;
+      }
+      const confirmButton=dialog.querySelector('.scene-lut-confirm');
+      confirmButton.textContent=t('lut.dialog.presetExport.confirm', null, '프리셋 LUT 생성');
+      confirmButton.onclick=async()=>{
+        if(this.controller.enqueue){
+          try{
+            const min=dialog.querySelector('.scene-lut-min').valueAsNumber,max=dialog.querySelector('.scene-lut-max').valueAsNumber,bakeOptions={size:Number(dialog.querySelector('.scene-lut-size').value),input:this.readProfile('input'),output:this.readProfile('output'),min:[min,min,min],max:[max,max,max],title};
+            D.assertExportable(steps);D.descriptor(bakeOptions.input,bakeOptions.output,{min:bakeOptions.min,max:bakeOptions.max});
+            this.controller.enqueue({filename:outFilename,snapshot:{steps,options:bakeOptions},description:t('lut.dialog.queue.description', null, '명시한 입출력 색공간의 float LUT입니다. 격자 보간 결과는 원래 보정 함수의 근사입니다.'),produce:async({signal,progress})=>{const lut=await D.bake(steps,{...bakeOptions,signal,onProgress:({phase,completed,total})=>progress(phase==='bake'?t('lut.dialog.generate.phase', null, 'LUT 생성'):phase,completed/total)});progress(t('lut.dialog.serialize.phase', null, 'LUT 직렬화'),null);return {text:D.serialize(lut)};}});
+            this.controller.onPresetLutExported?.({preset,filename:outFilename,size:bakeOptions.size});
+            this.close();
+          }catch(error){this.message(error.message,true);}
+          return;
+        }
+        confirmButton.disabled=true;const abort=this.abort=new AbortController();
+        try{
+          const min=dialog.querySelector('.scene-lut-min').valueAsNumber,max=dialog.querySelector('.scene-lut-max').valueAsNumber,bakeOptions={size:Number(dialog.querySelector('.scene-lut-size').value),input:this.readProfile('input'),output:this.readProfile('output'),min:[min,min,min],max:[max,max,max],title};
+          const lut=await D.bake(steps,{...bakeOptions,signal:abort.signal,onProgress:({completed,total})=>{if(this.dialog===dialog&&this.abort===abort)this.message(t('lut.dialog.generate.progress', { percent: Math.floor(completed/total*100), completed: completed.toLocaleString(), total: total.toLocaleString() }, 'LUT 생성 {percent}% · {completed} / {total}'));}});
+          this.download(D.serialize(lut),outFilename);
+          this.controller.onPresetLutExported?.({preset,filename:outFilename,size:lut.size});
+          this.message(t('lut.dialog.saved.message', { size: lut.size }, '{size}³ float LUT를 저장했습니다. 보간 결과는 원래 보정 함수의 근사입니다.'));
+        }catch(error){if(error.name!=='AbortError')this.message(error.message,true);}finally{if(this.dialog===dialog)confirmButton.disabled=false;}
+      };
+    }
   }
   root.SceneLutUI=SceneLutUI;
 })(globalThis);

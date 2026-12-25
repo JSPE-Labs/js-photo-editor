@@ -34,7 +34,43 @@
   }
 
   function isAbortError(error) {
-    return error?.name === 'AbortError' || error?.code === 'AI_ABORTED';
+    return (error?.name === 'AbortError' && !error?.isIdbError && error?.code !== 'AI_IDB_ERROR') ||
+      error?.code === 'AI_ABORTED';
+  }
+
+  const STORAGE_ERROR_NAMES = new Set([
+    'QuotaExceededError', 'UnknownError', 'InvalidStateError', 'DataCloneError',
+    'ReadOnlyError', 'TransactionInactiveError', 'VersionError', 'SecurityError',
+    'ConstraintError', 'NotFoundError',
+  ]);
+  const NON_STORAGE_ERROR_CODES = new Set([
+    'AI_ABORTED', 'AI_HASH_MISMATCH', 'AI_SIZE_MISMATCH', 'AI_MODEL_NOT_CACHED',
+    'AI_DOWNLOAD_HTTP', 'AI_DOWNLOAD_TIMEOUT', 'AI_DOWNLOAD_FAILED',
+    'AI_UNKNOWN_MODEL', 'AI_INVALID_MANIFEST', 'AI_NO_BACKEND',
+  ]);
+
+  function isRecoverableStorageError(error, signal = null) {
+    if (!error || signal?.aborted) return false;
+    if (NON_STORAGE_ERROR_CODES.has(error.code)) return false;
+    if (isAbortError(error)) return false;
+    if (error.isIdbError || ['AI_NO_IDB', 'AI_IDB_ERROR', 'AI_STORAGE_QUOTA'].includes(error.code)) return true;
+    if (STORAGE_ERROR_NAMES.has(error.name) || STORAGE_ERROR_NAMES.has(error.cause?.name)) return true;
+    if (error.transactionErrorName && STORAGE_ERROR_NAMES.has(error.transactionErrorName)) return true;
+    const msg = String(error.message || '').toLowerCase();
+    return msg.includes('quota') || msg.includes('indexeddb') || msg.includes('idb transaction') || msg.includes('disk full');
+  }
+
+  function makeIdbError(txError, reqError, fallbackMsg) {
+    const cause = txError || reqError || new Error(fallbackMsg);
+    const err = new AIRuntimeError(
+      cause?.name === 'QuotaExceededError' ? 'AI_STORAGE_QUOTA' : 'AI_IDB_ERROR',
+      cause?.message || fallbackMsg,
+      cause
+    );
+    err.isIdbError = true;
+    err.errorName = cause?.name || 'Error';
+    err.transactionErrorName = txError?.name || null;
+    return err;
   }
 
   function sanitizeDiagnosticMessage(msg) {
@@ -334,11 +370,18 @@
     let dbPromise = null;
     function openDb() {
       if (!globalThis.indexedDB) {
-        throw new AIRuntimeError('AI_NO_IDB', t('ai.runtime.noIdb.error', null, 'IndexedDB를 사용할 수 없습니다.'));
+        return Promise.reject(new AIRuntimeError('AI_NO_IDB', t('ai.runtime.noIdb.error', null, 'IndexedDB를 사용할 수 없습니다.')));
       }
       if (!dbPromise) {
         dbPromise = new Promise((resolve, reject) => {
-          const req = globalThis.indexedDB.open(dbName, CACHE_VERSION);
+          let req;
+          try {
+            req = globalThis.indexedDB.open(dbName, CACHE_VERSION);
+          } catch (syncErr) {
+            dbPromise = null;
+            reject(makeIdbError(null, syncErr, t('ai.runtime.cacheOpen.error', null, 'AI 모델 캐시를 열지 못했습니다.')));
+            return;
+          }
           req.onupgradeneeded = () => {
             const db = req.result;
             if (!db.objectStoreNames.contains(CACHE_META_STORE)) {
@@ -358,83 +401,93 @@
           };
           req.onerror = () => {
             dbPromise = null;
-            reject(new AIRuntimeError('AI_IDB_ERROR', t('ai.runtime.cacheOpen.error', null, 'AI 모델 캐시를 열지 못했습니다.'), req.error));
+            reject(makeIdbError(null, req.error, t('ai.runtime.cacheOpen.error', null, 'AI 모델 캐시를 열지 못했습니다.')));
           };
         });
       }
       return dbPromise;
     }
 
-    function reqPromise(req) {
-      return new Promise((resolve, reject) => {
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-    }
-
-    function txDone(tx) {
-      return new Promise((resolve, reject) => {
-        tx.oncomplete = () => resolve();
-        tx.onabort = () => reject(tx.error || new Error('IDB transaction aborted'));
-        tx.onerror = () => reject(tx.error || new Error('IDB transaction error'));
-      });
+    function runTx(stores, mode, fn) {
+      return openDb().then(db => new Promise((resolve, reject) => {
+        let settled = false;
+        let requestError = null;
+        let requestResult = null;
+        const done = (err, val) => {
+          if (settled) return;
+          settled = true;
+          if (err) reject(err);
+          else resolve(val);
+        };
+        let tx;
+        try {
+          tx = db.transaction(stores, mode);
+        } catch (syncErr) {
+          done(makeIdbError(null, syncErr, 'IDB transaction open failed'));
+          return;
+        }
+        tx.onabort = () => done(makeIdbError(tx.error, requestError, 'IDB transaction aborted'));
+        tx.onerror = () => {
+          if (!requestError && tx.error) requestError = tx.error;
+          if (mode === 'readonly') done(makeIdbError(tx.error, requestError, 'IDB transaction error'));
+        };
+        tx.oncomplete = () => done(null, mode === 'readonly' ? requestResult : undefined);
+        try {
+          const req = fn(tx);
+          if (req) {
+            req.onsuccess = () => { requestResult = req.result; };
+            req.onerror = () => {
+              requestError = req.error;
+              if (mode === 'readonly') done(makeIdbError(tx.error, req.error, 'IDB request error'));
+            };
+          }
+        } catch (syncErr) {
+          done(makeIdbError(tx.error, syncErr, 'IDB operation failed'));
+          try { tx.abort(); } catch { /* ignore */ }
+        }
+      }));
     }
 
     return {
       async getMeta(modelId) {
-        const db = await openDb();
-        const tx = db.transaction(CACHE_META_STORE, 'readonly');
-        const result = await reqPromise(tx.objectStore(CACHE_META_STORE).get(modelId));
+        const result = await runTx(CACHE_META_STORE, 'readonly', tx => tx.objectStore(CACHE_META_STORE).get(modelId));
         return result || null;
       },
       async putMeta(meta) {
-        const db = await openDb();
-        const tx = db.transaction(CACHE_META_STORE, 'readwrite');
-        tx.objectStore(CACHE_META_STORE).put({ ...meta });
-        await txDone(tx);
+        await runTx(CACHE_META_STORE, 'readwrite', tx => tx.objectStore(CACHE_META_STORE).put({ ...meta }));
       },
       async getChunk(key) {
-        const db = await openDb();
-        const tx = db.transaction(CACHE_STORE_NAME, 'readonly');
-        const result = await reqPromise(tx.objectStore(CACHE_STORE_NAME).get(key));
+        const result = await runTx(CACHE_STORE_NAME, 'readonly', tx => tx.objectStore(CACHE_STORE_NAME).get(key));
         return result ? toUint8Array(result) : null;
       },
       async putChunk(key, bytes) {
-        const db = await openDb();
-        const tx = db.transaction(CACHE_STORE_NAME, 'readwrite');
         const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        tx.objectStore(CACHE_STORE_NAME).put(copy, key);
-        await txDone(tx);
+        await runTx(CACHE_STORE_NAME, 'readwrite', tx => tx.objectStore(CACHE_STORE_NAME).put(copy, key));
       },
       async deleteChunks(keys) {
-        const db = await openDb();
-        const tx = db.transaction(CACHE_STORE_NAME, 'readwrite');
-        const chunks = tx.objectStore(CACHE_STORE_NAME);
-        for (const key of keys) chunks.delete(key);
-        await txDone(tx);
+        await runTx(CACHE_STORE_NAME, 'readwrite', tx => {
+          const chunks = tx.objectStore(CACHE_STORE_NAME);
+          for (const key of keys) chunks.delete(key);
+        });
       },
       async deleteModel(modelId) {
-        const db = await openDb();
         const meta = await this.getMeta(modelId);
-        const tx = db.transaction([CACHE_META_STORE, CACHE_STORE_NAME], 'readwrite');
-        const chunkStore = tx.objectStore(CACHE_STORE_NAME);
-        if (meta?.chunkKeys) {
-          for (const k of meta.chunkKeys) chunkStore.delete(k);
-        }
-        tx.objectStore(CACHE_META_STORE).delete(modelId);
-        await txDone(tx);
+        await runTx([CACHE_META_STORE, CACHE_STORE_NAME], 'readwrite', tx => {
+          const chunkStore = tx.objectStore(CACHE_STORE_NAME);
+          if (meta?.chunkKeys) {
+            for (const k of meta.chunkKeys) chunkStore.delete(k);
+          }
+          tx.objectStore(CACHE_META_STORE).delete(modelId);
+        });
       },
       async clear() {
-        const db = await openDb();
-        const tx = db.transaction([CACHE_META_STORE, CACHE_STORE_NAME], 'readwrite');
-        tx.objectStore(CACHE_META_STORE).clear();
-        tx.objectStore(CACHE_STORE_NAME).clear();
-        await txDone(tx);
+        await runTx([CACHE_META_STORE, CACHE_STORE_NAME], 'readwrite', tx => {
+          tx.objectStore(CACHE_META_STORE).clear();
+          tx.objectStore(CACHE_STORE_NAME).clear();
+        });
       },
       async list() {
-        const db = await openDb();
-        const tx = db.transaction(CACHE_META_STORE, 'readonly');
-        return (await reqPromise(tx.objectStore(CACHE_META_STORE).getAll())) || [];
+        return (await runTx(CACHE_META_STORE, 'readonly', tx => tx.objectStore(CACHE_META_STORE).getAll())) || [];
       },
       async usage() {
         const list = await this.list();
@@ -564,6 +617,7 @@
     let demotedTier = null;
     let wasmSingleThreadForSession = false;
     let lastError = null;
+    let lastStorageError = null;
     const workersByBackend = new Map();
     let workerRpcSeq = 0;
     let inThreadWebGpuDevice = null;
@@ -584,6 +638,26 @@
         at: Date.now(),
       };
       return lastError;
+    }
+
+    function recordStorageError(diag = {}) {
+      const err = diag.error || null;
+      lastStorageError = {
+        phase: String(diag.phase || 'unknown'),
+        dbName: String(diag.dbName || dbName),
+        storeName: String(diag.storeName || ''),
+        modelId: diag.modelId ? String(diag.modelId) : null,
+        partIndex: Number.isInteger(diag.partIndex) ? diag.partIndex : null,
+        requestedBytes: Number.isFinite(diag.requestedBytes) ? diag.requestedBytes : 0,
+        errorName: String(diag.errorName || err?.errorName || err?.name || 'Error'),
+        causeName: diag.causeName ?? (err?.cause?.name || null),
+        transactionErrorName: diag.transactionErrorName ?? (err?.transactionErrorName || null),
+        inferenceCompleted: Boolean(diag.inferenceCompleted),
+        elapsedMs: Number.isFinite(diag.elapsedMs) ? Math.round(diag.elapsedMs) : 0,
+        message: sanitizeDiagnosticMessage(diag.message || err?.message || ''),
+        at: Date.now(),
+      };
+      return lastStorageError;
     }
 
     function disableWebGpuForSession(reason = 'WebGPU execution failed', code = 'AI_WEBGPU_DISABLED') {
@@ -769,30 +843,73 @@
       }
 
       const work = (async () => {
+        const opStart = performance.now();
         const files = [...manifest.parts, ...manifest.externalData];
         const chunkKeys = files.map((part, idx) => `${modelId}:${manifest.version || '1'}:part-${idx}:${part.sha256}`);
-        const meta = await cache.getMeta(modelId);
-        let cacheHit = meta && meta.sha256 === manifest.sha256 && meta.bytes === manifest.totalBytes;
+        let meta = null;
+        let cacheReadable = true;
+        try {
+          meta = await cache.getMeta(modelId);
+        } catch (error) {
+          throwIfAborted(signal);
+          if (!isRecoverableStorageError(error, signal)) throw error;
+          cacheReadable = false;
+          recordStorageError({
+            phase: 'cache-read-meta',
+            dbName,
+            storeName: CACHE_META_STORE,
+            modelId,
+            partIndex: null,
+            requestedBytes: 0,
+            error,
+            inferenceCompleted: false,
+            elapsedMs: performance.now() - opStart,
+          });
+        }
+        let cacheHit = Boolean(cacheReadable && meta && meta.sha256 === manifest.sha256 && meta.bytes === manifest.totalBytes);
 
         const assembled = new Uint8Array(manifest.bytes);
         const externalData = [];
+        const partOffsets = [];
+        let writeOffset = 0;
+        let receivedBytes = 0;
         function append(i, chunk) {
           if (i < manifest.parts.length) {
+            partOffsets[i] = writeOffset;
             assembled.set(chunk, writeOffset);
             writeOffset += chunk.byteLength;
           } else {
             externalData.push({ path: files[i].path, data: chunk });
           }
         }
-        let writeOffset = 0;
-        let receivedBytes = 0;
 
         if (cacheHit) {
           let allChunksValid = true;
+          let storageReadFailed = false;
           for (let i = 0; i < files.length; i++) {
             throwIfAborted(signal);
             const part = files[i];
-            const chunk = await cache.getChunk(chunkKeys[i]);
+            let chunk = null;
+            try {
+              chunk = await cache.getChunk(chunkKeys[i]);
+            } catch (error) {
+              throwIfAborted(signal);
+              if (!isRecoverableStorageError(error, signal)) throw error;
+              storageReadFailed = true;
+              allChunksValid = false;
+              recordStorageError({
+                phase: 'cache-read-chunk',
+                dbName,
+                storeName: CACHE_STORE_NAME,
+                modelId,
+                partIndex: i,
+                requestedBytes: part.bytes,
+                error,
+                inferenceCompleted: false,
+                elapsedMs: performance.now() - opStart,
+              });
+              break;
+            }
             if (!chunk || chunk.byteLength !== part.bytes) {
               allChunksValid = false;
               break;
@@ -813,10 +930,13 @@
               return { bytes: assembled, externalData };
             }
           }
-          // Corrupt cache entry: purge immediately before refusing or redownloading.
-          await cache.deleteModel(modelId);
-          emit({ type: 'model-cache-purged', modelId, reason: 'hash-mismatch' });
+          if (!storageReadFailed) {
+            // Corrupt cache entry: purge immediately before refusing or redownloading.
+            try { await cache.deleteModel(modelId); } catch { /* Best-effort purge. */ }
+            emit({ type: 'model-cache-purged', modelId, reason: 'hash-mismatch' });
+          }
           externalData.length = 0;
+          partOffsets.length = 0;
           writeOffset = 0;
           receivedBytes = 0;
         }
@@ -825,37 +945,74 @@
           throw new AIRuntimeError('AI_MODEL_NOT_CACHED', t('ai.runtime.notCached.error', { model: modelId }, '모델이 캐시되어 있지 않습니다: {model}'));
         }
 
-        const writtenKeys = [];
+        // Download and verify ALL chunk hashes + assembled main-model SHA-256 FIRST
+        // before touching IndexedDB persistence.
+        for (let i = 0; i < files.length; i++) {
+          throwIfAborted(signal);
+          const part = files[i];
+          const chunk = await fetchChunkVerified(part, {
+            signal,
+            onBytes: n => {
+              receivedBytes += n;
+              onProgress?.({
+                phase: 'download',
+                modelId,
+                partIndex: i,
+                partCount: files.length,
+                loadedBytes: receivedBytes,
+                totalBytes: manifest.totalBytes,
+                value: Math.min(1, receivedBytes / manifest.totalBytes),
+              });
+            },
+          });
+          throwIfAborted(signal);
+          append(i, chunk);
+        }
+
+        const fullDigest = await sha256Hex(assembled);
+        throwIfAborted(signal);
+        if (fullDigest !== manifest.sha256) {
+          throw new AIRuntimeError('AI_HASH_MISMATCH', t('ai.runtime.hashMismatch.error', null, '모델 파일 무결성(SHA-256) 검증에 실패했습니다.'));
+        }
+
+        // Best-effort IDB persistence separated from inference:
+        // - Never blocks current inference on QuotaExceededError / IDB failure
+        // - Never caches unverified bytes
+        // - Never deletes pre-existing valid chunks shared by another tab
+        const newlyWrittenKeys = [];
+        let persistPhase = 'cache-write-chunk';
+        let persistStore = CACHE_STORE_NAME;
+        let persistPartIndex = null;
+        let persistRequestedBytes = manifest.totalBytes;
         try {
           for (let i = 0; i < files.length; i++) {
             throwIfAborted(signal);
             const part = files[i];
-            const chunk = await fetchChunkVerified(part, {
-              signal,
-              onBytes: n => {
-                receivedBytes += n;
-                onProgress?.({
-                  phase: 'download',
-                  modelId,
-                  partIndex: i,
-                  partCount: files.length,
-                  loadedBytes: receivedBytes,
-                  totalBytes: manifest.totalBytes,
-                  value: Math.min(1, receivedBytes / manifest.totalBytes),
-                });
-              },
-            });
-            throwIfAborted(signal);
-            await cache.putChunk(chunkKeys[i], chunk);
-            writtenKeys.push(chunkKeys[i]);
-            append(i, chunk);
+            persistPhase = 'cache-write-chunk';
+            persistStore = CACHE_STORE_NAME;
+            persistPartIndex = i;
+            persistRequestedBytes = part.bytes;
+            let alreadyPresent = false;
+            try {
+              const existingChunk = await cache.getChunk(chunkKeys[i]);
+              if (existingChunk && existingChunk.byteLength === part.bytes) {
+                alreadyPresent = true;
+              }
+            } catch {
+              alreadyPresent = false;
+            }
+            if (alreadyPresent) continue;
+            const chunkView = i < manifest.parts.length
+              ? assembled.subarray(partOffsets[i], partOffsets[i] + part.bytes)
+              : externalData[i - manifest.parts.length].data;
+            await cache.putChunk(chunkKeys[i], chunkView);
+            newlyWrittenKeys.push(chunkKeys[i]);
           }
-
-          const fullDigest = await sha256Hex(assembled);
           throwIfAborted(signal);
-          if (fullDigest !== manifest.sha256) {
-            throw new AIRuntimeError('AI_HASH_MISMATCH', t('ai.runtime.hashMismatch.error', null, '모델 파일 무결성(SHA-256) 검증에 실패했습니다.'));
-          }
+          persistPhase = 'cache-write-meta';
+          persistStore = CACHE_META_STORE;
+          persistPartIndex = null;
+          persistRequestedBytes = manifest.totalBytes;
           await cache.putMeta({
             modelId,
             featureId: manifest.featureId || '',
@@ -865,11 +1022,32 @@
             chunkKeys,
             cachedAt: Date.now(),
           });
+          emit({ type: 'model-cached', modelId, bytes: manifest.totalBytes });
         } catch (error) {
-          if (writtenKeys.length) await cache.deleteChunks(writtenKeys);
-          throw error;
+          if (newlyWrittenKeys.length && !(await cache.getMeta(modelId).catch(() => null))) {
+            try { await cache.deleteChunks(newlyWrittenKeys); } catch { /* Never clobber original error. */ }
+          }
+          if (isAbortError(error) || signal?.aborted) throw error;
+          if (!isRecoverableStorageError(error, signal)) throw error;
+          recordStorageError({
+            phase: persistPhase,
+            dbName,
+            storeName: persistStore,
+            modelId,
+            partIndex: persistPartIndex,
+            requestedBytes: persistRequestedBytes,
+            error,
+            inferenceCompleted: false,
+            elapsedMs: performance.now() - opStart,
+          });
+          emit({
+            type: 'model-cache-persist-skipped',
+            modelId,
+            reason: (typeof error?.code === 'string' && error.code) ? error.code : (error?.name || 'QuotaExceededError'),
+            requestedBytes: persistRequestedBytes,
+            phase: persistPhase,
+          });
         }
-        emit({ type: 'model-cached', modelId, bytes: manifest.totalBytes });
         return { bytes: assembled, externalData };
       })();
 
@@ -887,8 +1065,13 @@
 
     async function isModelCached(modelId) {
       const manifest = getManifest(modelId);
-      const meta = await cache.getMeta(modelId);
-      return Boolean(meta && meta.sha256 === manifest.sha256 && meta.bytes === manifest.totalBytes);
+      try {
+        const meta = await cache.getMeta(modelId);
+        return Boolean(meta && meta.sha256 === manifest.sha256 && meta.bytes === manifest.totalBytes);
+      } catch (error) {
+        if (isRecoverableStorageError(error)) return false;
+        throw error;
+      }
     }
 
     async function detectBackend({ refresh = false, signal } = {}) {
@@ -1473,6 +1656,9 @@
                 webgpuValidated = true;
                 cachedBackendProbe = null;
               }
+              if (lastStorageError && !lastStorageError.inferenceCompleted) {
+                lastStorageError = { ...lastStorageError, inferenceCompleted: true };
+              }
               return { outputs: workerOut.outputs, backend: entry.backend, ort: entry.ort };
             }
             operation = Promise.resolve(entry.session.run(feeds)).finally(retire);
@@ -1488,6 +1674,9 @@
             if (entry.backend === 'webgpu') {
               webgpuValidated = true;
               cachedBackendProbe = null;
+            }
+            if (lastStorageError && !lastStorageError.inferenceCompleted) {
+              lastStorageError = { ...lastStorageError, inferenceCompleted: true };
             }
             return { outputs, backend: entry.backend, ort: entry.ort };
           } catch (error) {
@@ -1547,6 +1736,7 @@
           effectiveTier,
           isolatedWorker: shouldUseWorker(),
           lastError,
+          lastStorageError,
         },
       };
     }
@@ -1590,7 +1780,9 @@
       get wasmSingleThreadForSession() { return wasmSingleThreadForSession; },
       get webgpuValidated() { return webgpuValidated; },
       get lastError() { return lastError; },
+      get lastStorageError() { return lastStorageError; },
       recordError,
+      recordStorageError,
       disableWebGpuForSession,
       getDiagnostics,
       getQualityTier,
@@ -1633,5 +1825,6 @@
     formatBytes,
     yieldToUi,
     isAbortError,
+    isRecoverableStorageError,
   });
 });

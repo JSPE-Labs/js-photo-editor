@@ -237,9 +237,61 @@
     }
   }
 
+  function workMatteRefs(work) {
+    if (!work?.steps) return new Set();
+    const masks = root.AdvancedColorEngine?.maskQueue
+      ? root.AdvancedColorEngine.maskQueue(work.steps).map(entry => entry.mask)
+      : [];
+    const refs = matteRefs([{ masks }]);
+    for (const step of work.steps) {
+      if (step?.settings?.masks) {
+        for (const r of matteRefs([step.settings])) refs.add(r);
+      }
+      if (step?.masks) {
+        for (const r of matteRefs([step])) refs.add(r);
+      }
+    }
+    return refs;
+  }
+
+  function pendingSessionOnlyRefs(work) {
+    const sessionOnly = root.JspeAIMaskSessionOnly;
+    if (!sessionOnly?.size || !work?.steps) return [];
+    const refs = workMatteRefs(work);
+    const pending = [];
+    for (const ref of refs) {
+      if (sessionOnly.has(ref)) pending.push(ref);
+    }
+    return pending;
+  }
+
+  async function ensureMattesPersisted(work, { maskStore = getMaskStore() } = {}) {
+    const pending = pendingSessionOnlyRefs(work);
+    if (!pending.length) return { ok: true, pendingRefs: [] };
+    const cache = root.JspeAIMaskCache;
+    const sessionOnly = root.JspeAIMaskSessionOnly;
+    const stillPending = [];
+    let lastErr = null;
+    for (const ref of pending) {
+      const payload = cache?.get(ref);
+      if (!payload) {
+        stillPending.push(ref);
+        continue;
+      }
+      try {
+        await maskStore.put(ref, payload);
+        sessionOnly.delete(ref);
+      } catch (err) {
+        lastErr = err;
+        stillPending.push(ref);
+      }
+    }
+    return { ok: stillPending.length === 0, pendingRefs: stillPending, error: lastErr };
+  }
+
   function restoreMattes(work) {
     if (!work?.steps) return;
-    const refs = matteRefs([{masks:root.AdvancedColorEngine.maskQueue(work.steps).map(entry => entry.mask)}]);
+    const refs = workMatteRefs(work);
     if (!refs.size) return;
     const cache = root.JspeAIMaskCache ??= new Map();
     return Promise.all([...refs].map(async ref => {
@@ -866,7 +918,10 @@
             ...plan, ...img, sourceHash: await aiRuntime.sha256Hex(img.rgba), payloadStore: getMaskStore(),
           });
           guard();
-          bridge.addMask(result.mask, result.payload, parentId, mode);
+          bridge.addMask(result.mask, result.payload, parentId, mode, {
+            persisted: result.persisted !== false,
+            storageReason: result.storageReason || null,
+          });
         } else if (healing) {
           const canvas = await heal(img, point, plan, Number(choice.value), guard);
           await saveCopy(canvas, photo, 'heal', guard);
@@ -889,6 +944,8 @@
       }
     };
     dialog.showModal();
+    if (healing) root.dispatchEvent?.(new CustomEvent('jspe:ai-heal-triggered', { detail: { phase: 'opened', photoId: photo?.id || null } }));
+    if (mask) root.dispatchEvent?.(new CustomEvent('jspe:ai-mask-triggered', { detail: { phase: 'opened', aiKind: choice.value, photoId: photo?.id || null } }));
     refresh();
   }
 
@@ -991,6 +1048,9 @@
     getMaskStore,
     attachMattes,
     restoreMattes,
+    workMatteRefs,
+    pendingSessionOnlyRefs,
+    ensureMattesPersisted,
     getHealStore,
     getCullCache,
     openCullingDialog,

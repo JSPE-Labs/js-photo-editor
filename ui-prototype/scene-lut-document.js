@@ -40,9 +40,7 @@
     return !!(s.exposure||s.lut&&(s.lutMix??1)>0||s.rawProfile&&(s.profileMix??1)>0||
       S.tone.validate(s)||S.balance.validate(s)||S.curves.validate(s)||S.oklab.validate({...s,colorMixer:mixer})||S.wheels.validate(s));
   }
-  function exportPlan(work,selected=work.steps.find(s=>s.id===work.activeId),nameOf=s=>s.customName||s.name||t('lut.document.initialCard.label', { id: s.id }, '새 작업 {id}')){
-    const index=work.steps.indexOf(selected);
-    if(index<0)fail('LUT_BAKE_UNREPRESENTABLE',t('lut.document.missingCard.error', null, '작업을 찾을 수 없습니다.'));
+  function collectGradingCards(orderedSteps,nameOf){
     const cards=[],steps=[];
     function collect(node,number){
       const name=nameOf(node),s=node.settings;
@@ -61,9 +59,22 @@
       }
       cards.push({number,name,included:!reason,reason,label:reason?t('lut.document.excluded.label', { number, name }, '#{number} {name} · 제외'):t('lut.document.included.label', { number, name }, '#{number} {name} · 포함')});
     }
-    work.steps.slice(index).reverse().forEach((step,i)=>collect(step,i+1));
+    orderedSteps.forEach((step,i)=>collect(step,i+1));
+    return {cards,steps};
+  }
+  function exportPlan(work,selected=work.steps.find(s=>s.id===work.activeId),nameOf=s=>s.customName||s.name||t('lut.document.initialCard.label', { id: s.id }, '새 작업 {id}')){
+    const index=work.steps.indexOf(selected);
+    if(index<0)fail('LUT_BAKE_UNREPRESENTABLE',t('lut.document.missingCard.error', null, '작업을 찾을 수 없습니다.'));
+    const {cards,steps}=collectGradingCards(work.steps.slice(index).reverse(),nameOf);
     const title=steps.length?nameOf(steps.at(-1)):'';
     return {cards,steps,title,filename:title?title.replace(/[<>:"/\\|?*]/g,'_')+'.cube':null,message:steps.length?'':t('lut.document.empty.message', null, '색보정 변경값이 있는 카드가 없습니다')};
+  }
+  function presetExportPlan(preset,nameOf=s=>s.customName||s.name||t('lut.document.initialCard.label', { id: s.id??'' }, '새 작업 {id}')){
+    if(!preset||!Array.isArray(preset.items)||!preset.items.length)fail('LUT_BAKE_UNREPRESENTABLE',t('lut.document.missingPreset.error', null, '프리셋을 찾을 수 없습니다.'));
+    if(E.processing.modelOf(preset)!==S.model)fail('LUT_BAKE_UNREPRESENTABLE',t('lut.document.presetSceneOnly.error', null, '선형 DWG 프리셋만 직접 .cube LUT로 내보낼 수 있습니다.'));
+    const {cards,steps}=collectGradingCards(preset.items,nameOf);
+    const title=String(preset.name||'JSPE Preset').trim()||'JSPE Preset';
+    return {cards,steps,title,filename:steps.length?title.replace(/[<>:"/\\|?*]/g,'_')+'.cube':null,message:steps.length?'':t('lut.document.presetEmpty.message', null, '이 프리셋에는 LUT로 변환할 색보정 단계가 없습니다.')};
   }
   function assertRepresentable(steps){
     if(!Array.isArray(steps)||!steps.length)fail('LUT_BAKE_UNREPRESENTABLE',t('lut.document.selectCard.error', null, 'LUT로 만들 작업을 선택하세요.'));
@@ -118,5 +129,5 @@
     }
     check();const lut={size,title,min:[...min],max:[...max],data,colorContract:c};S.lut.prepare(lut);return lut;
   }
-  return {exportPlan,hasGrading,get emptyMessage(){return t('lut.document.empty.label', null, '색보정 변경값이 있는 카드가 없습니다');},sizes,marker,descriptor,inspect,parse,serialize,assertRepresentable,assertExportable,bake,sha256};
+  return {exportPlan,presetExportPlan,hasGrading,get emptyMessage(){return t('lut.document.empty.label', null, '색보정 변경값이 있는 카드가 없습니다');},sizes,marker,descriptor,inspect,parse,serialize,assertRepresentable,assertExportable,bake,sha256};
 });

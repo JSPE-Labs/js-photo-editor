@@ -38,6 +38,10 @@
         <canvas hidden></canvas>
         <span><strong>${() => t('style.drop.label', null, '영상·이미지 선택')}</strong><small>${() => t('style.drop.hint', null, '또는 파일을 여기에 놓으세요')}</small><span class="style-frames" hidden></span></span>
       </button>
+      <section class="style-demo-refs" hidden>
+        <h3>${() => t('style.demoRefs.heading', null, '데모 사진에서 레퍼런스 선택')}</h3>
+        <div class="style-demo-refs-grid"></div>
+      </section>
       <section class="style-profile" hidden>
         <div class="style-graph"><h3>${() => t('style.curve.heading', null, '톤 커브')}</h3>
           <svg viewBox="-3 -3 206 126" role="img" aria-label="${() => t('style.curve.aria', null, '원본 대비 적용 강도별 톤 커브')}">
@@ -59,9 +63,77 @@
     document.body.append(dialog);
     const q = selector => dialog.querySelector(selector);
     const file = q('[type=file]'), drop = q('.style-drop'), canvas = q('canvas');
+    const demoRefsSection = q('.style-demo-refs'), demoRefsGrid = q('.style-demo-refs-grid');
     const slider = q('[type=range]'), status = q('[role=status]'), card = q('.style-profile');
     const actions = dialog.querySelectorAll('[data-action]');
-    let reference, selection, job;
+    let reference, selection, job, demoRefReqId = 0;
+    function demoRefUrl(rawPath) {
+      if (!rawPath) return '';
+      if (/^(?:https?:|data:|blob:|\/editor\/)/.test(rawPath)) return rawPath;
+      if (root.location?.pathname?.startsWith('/editor/') && rawPath.startsWith('/raw-samples/')) return '/editor' + rawPath;
+      return rawPath;
+    }
+    function pickDemoPhotos() {
+      if (root.editorMode === 'work') return [];
+      const source = (root.demoAssets?.initialPhotos?.length ? root.demoAssets.initialPhotos : root.PhotoSamples) || [];
+      const valid = source.filter(p => {
+        const src = p?.thumbnail || p?.url;
+        return typeof src === 'string' && src && !src.startsWith('data:image/svg');
+      });
+      if (!valid.length) return [];
+      const preferred = ['demo-012', 'demo-032', 'demo-041', 'demo-031', 'demo-051', 'demo-058'];
+      const chosen = [];
+      for (const id of preferred) {
+        const match = valid.find(p => p.id === id);
+        if (match) chosen.push(match);
+      }
+      for (const photo of valid) {
+        if (chosen.length >= 6) break;
+        if (!chosen.includes(photo)) chosen.push(photo);
+      }
+      return chosen.slice(0, 6);
+    }
+    function renderDemoRefs() {
+      const photos = pickDemoPhotos();
+      if (!photos.length) { demoRefsSection.hidden = true; demoRefsGrid.replaceChildren(); return; }
+      demoRefsSection.hidden = false;
+      demoRefsGrid.replaceChildren(...photos.map(photo => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'style-demo-ref';
+        btn.dataset.demoRefId = photo.id;
+        const label = (photo.filename || photo.id).replace(/\.[^.]+$/, '');
+        btn.title = t('style.demoRefs.pickTitle', { name: label }, '{name} 사진을 레퍼런스로 불러오기');
+        const img = document.createElement('img');
+        img.alt = label;
+        img.loading = 'lazy';
+        img.src = demoRefUrl(photo.thumbnail || photo.url);
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        btn.append(img, caption);
+        btn.onclick = async () => {
+          const reqId = ++demoRefReqId;
+          const thumbPath = photo.thumbnail || photo.url;
+          try {
+            let blob;
+            if (root.demoAssets?.read && /^\/(?:editor\/)?(?:raw-samples|originals)\//.test(thumbPath)) {
+              blob = await root.demoAssets.read(thumbPath);
+            } else {
+              const res = await fetch(demoRefUrl(thumbPath));
+              if (!res.ok) throw Error(t('style.demoRefs.fetchError', { status: res.status }, '데모 레퍼런스를 불러오지 못했습니다. HTTP {status}'));
+              blob = await res.blob();
+            }
+            if (reqId !== demoRefReqId || !dialog.open) return;
+            const refFile = new File([blob], label + '.jpg', { type: blob.type || 'image/jpeg' });
+            await load(refFile);
+          } catch (error) {
+            if (reqId !== demoRefReqId) return;
+            status.textContent = error.message;
+          }
+        };
+        return btn;
+      }));
+    }
     function refresh() {
       const amount = slider.valueAsNumber;
       q('output').value = Number(amount.toFixed(1)) + '%';
@@ -117,6 +189,7 @@
     });
     async function load(input) {
       if (!input) return;
+      demoRefReqId++;
       job?.abort();
       job = new AbortController();
       const {signal} = job;
@@ -161,6 +234,7 @@
         if (action === 'save') {
           save(T.generateCubeLUT(profile, {strength, title:name}), filename);
           status.textContent = t('style.download.status', { filename }, '{filename} · 다운로드 시작');
+          root.dispatchEvent?.(new CustomEvent('jspe:style-transfer-applied', { detail: { action: 'save', name, filename } }));
           return;
         }
         if (!selection || target()?.settings !== selection.settings) throw Error(t('style.target.changed', null, '작업이 변경되었습니다. 창을 다시 열어 주세요.'));
@@ -175,6 +249,7 @@
           patch = {lut, lutMix:strength};
         }
         if (await apply(patch) === false) throw Error(t('style.target.error', null, '현재 작업에 적용할 수 없습니다.'));
+        root.dispatchEvent?.(new CustomEvent('jspe:style-transfer-applied', { detail: { action, name, filename } }));
         dialog.close();
       } catch (error) { status.textContent = error.message; }
     };
@@ -189,11 +264,13 @@
     });
     q('[data-close]').onclick = () => dialog.close();
     dialog.onclose = () => {
+      demoRefReqId++;
       if (job) { job.abort(); job = null; dropHint=()=>t('style.drop.cancelled', null, '다른 파일 선택'); q('.style-drop small').textContent=dropHint(); }
       selection = null;
     };
     return () => {
       selection = target();
+      renderDemoRefs();
       explain();
       refresh();
       dialog.showModal();

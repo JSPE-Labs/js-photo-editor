@@ -633,6 +633,91 @@
     .preset-detail-actions button { border: 1px solid #555; background: #303030; color: #bbb; border-radius: 3px; padding: 7px 12px; font: 11px system-ui; cursor: pointer; }
     .preset-detail-actions .preset-detail-add { background: #444; color: #eee; border-color: #777; }
     .preset-detail-actions button:disabled { opacity: .4; cursor: default; }
+    .style-demo-refs:not([hidden]) { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--ui-border-strong, #46484e); border-radius: 6px; background: var(--ui-bg-surface, #1a1b1d); }
+    .style-demo-refs h3 { margin: 0 0 8px; font-size: 11px; color: var(--ui-text-muted, #b3b6bc); }
+    .style-demo-refs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; }
+    .style-transfer .style-demo-ref { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 4px; border: 1px solid var(--ui-border-strong, #45474d); border-radius: 5px; background: var(--ui-bg-control, #26282c); color: var(--ui-text-normal, #d8dae0); font-size: 10px; text-align: center; cursor: pointer; }
+    .style-transfer .style-demo-ref:hover { border-color: #94d6ff; }
+    .style-demo-ref img { width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 3px; background: #141517; display: block; }
+    .style-demo-ref span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .preset-stack-dialog { width: min(380px, calc(100vw - 32px)); max-height: 85dvh; overflow: auto; margin: auto; padding: 18px; background: var(--ui-bg-panel, #252525); color: var(--ui-text-normal, #ccc); border: 1px solid var(--ui-border-strong, #555); border-radius: 6px; font: 12px/1.45 system-ui; }
+    .preset-stack-dialog::backdrop { background: #0009; }
+    .preset-stack-dialog h2 { margin: 0 0 10px; font-size: 14px; color: var(--ui-text-title, #eee); }
+    .preset-stack-name-field { display: grid; gap: 4px; margin-bottom: 10px; }
+    .preset-stack-name-field span { font-size: 11px; color: var(--ui-text-muted, #aaa); }
+    .preset-stack-name-field input { box-sizing: border-box; width: 100%; padding: 6px 8px; background: var(--ui-bg-control, #1d1d1d); color: var(--ui-text-title, #eee); border: 1px solid var(--ui-border-strong, #555); border-radius: 4px; font: inherit; }
+    .preset-stack-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: 11px; color: var(--ui-text-muted, #aaa); }
+    .preset-stack-toolbar-actions { display: flex; gap: 4px; }
+    .preset-stack-toolbar button { padding: 3px 8px; border: 1px solid var(--ui-border-strong, #555); border-radius: 3px; background: var(--ui-bg-control, #303030); color: var(--ui-text-normal, #ccc); font: 11px system-ui; cursor: pointer; }
+    .preset-stack-cards { display: grid; gap: 5px; max-height: 240px; overflow: auto; padding: 6px; border: 1px solid var(--ui-border-soft, #3c3c3c); border-radius: 4px; background: var(--ui-bg-surface, #1d1d1d); }
+    .preset-stack-card-option { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 3px; cursor: pointer; }
+    .preset-stack-card-option:hover { background: var(--ui-bg-active, #353535); }
+    .preset-stack-card-option[data-disabled="true"] { opacity: .6; cursor: default; }
+    .preset-stack-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ui-text-title, #e6e6e6); }
+    .preset-stack-card-badge { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--ui-bg-control, #333); color: var(--ui-text-muted, #aaa); white-space: nowrap; }
+    .preset-stack-error { margin: 8px 0 0; color: #f0a49a; font-size: 11px; }
+    .preset-stack-dialog footer { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
+    .preset-stack-dialog footer button { padding: 6px 12px; border: 1px solid var(--ui-border-strong, #555); border-radius: 4px; background: var(--ui-bg-control, #333); color: var(--ui-text-normal, #ccc); font: 11px system-ui; cursor: pointer; }
+    .preset-stack-dialog footer button[type="submit"] { background: #3f6e97; border-color: #69a6db; color: #f5f9ff; font-weight: 600; }
+    .preset-stack-dialog footer button:disabled { opacity: .45; cursor: default; }
+    .sample-lut-menu { position: fixed; inset: auto; margin: 0; padding: 6px; min-width: 220px; max-width: min(290px, calc(100vw - 24px)); border: 1px solid var(--ui-border-strong, #555); border-radius: 5px; background: var(--ui-bg-surface, #272727); color: var(--ui-text-normal, #ddd); box-shadow: 0 8px 24px #0009; }
+    .sample-lut-menu header { padding: 3px 7px 6px; font: 600 11px system-ui; color: var(--ui-text-muted, #aaa); border-bottom: 1px solid var(--ui-border-soft, #3a3a3a); margin-bottom: 4px; }
+    .sample-lut-menu button { display: grid; gap: 2px; width: 100%; padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; font: 11px/1.35 system-ui; cursor: pointer; }
+    .sample-lut-menu button strong { font-weight: 600; color: var(--ui-text-title, #f0f0f0); }
+    .sample-lut-menu button small { color: var(--ui-text-muted, #a8a8a8); font-size: 10px; }
+    .sample-lut-menu button:hover, .sample-lut-menu button:focus-visible { outline: none; background: var(--ui-bg-active, #404040); }
+    .tutorial-coachmark { position: fixed; right: 20px; bottom: 110px; z-index: 45; width: min(336px, calc(100vw - 24px)); border: 1px solid var(--ui-border-active, #6e8db0); border-radius: 9px; background: var(--ui-bg-surface, #25272b); color: var(--ui-text-normal, #e0e3e8); box-shadow: 0 12px 34px rgba(0,0,0,.48); font: 12px/1.45 system-ui, sans-serif; pointer-events: auto; }
+    .tutorial-coachmark[data-collapsed="true"] { width: auto; max-width: min(290px, calc(100vw - 24px)); }
+    .tutorial-coachmark-header { display: flex; align-items: center; gap: 6px; padding: 9px 11px; border-bottom: 1px solid var(--ui-border-soft, #393d44); cursor: grab; user-select: none; }
+    .tutorial-coachmark[data-collapsed="true"] .tutorial-coachmark-header { border-bottom: 0; padding: 7px 10px; }
+    .tutorial-coachmark-badge { flex: none; padding: 2px 6px; border-radius: 999px; background: #2d5c86; color: #f2f8ff; font: 600 10px/1.3 system-ui; font-variant-numeric: tabular-nums; }
+    .tutorial-coachmark-title { flex: 1; min-width: 0; margin: 0; font: 600 12px/1.3 system-ui; color: var(--ui-text-title, #f5f7fa); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tutorial-coachmark-icon-btn { flex: none; width: 22px; height: 22px; padding: 0; border: 1px solid var(--ui-border-strong, #4a4e56); border-radius: 4px; background: var(--ui-bg-control, #32353b); color: var(--ui-text-normal, #d8dce2); font: 12px/1 system-ui; cursor: pointer; display: grid; place-items: center; }
+    .tutorial-coachmark-icon-btn:hover { background: var(--ui-bg-active, #464b54); color: var(--ui-text-title, #fff); }
+    .tutorial-coachmark-body { padding: 10px 12px 11px; display: grid; gap: 8px; }
+    .tutorial-coachmark[data-collapsed="true"] .tutorial-coachmark-body { display: none; }
+    .tutorial-coachmark-goal { margin: 0; font-size: 11px; color: var(--ui-text-muted, #aeb4be); }
+    .tutorial-coachmark-steps { display: flex; gap: 4px; align-items: center; }
+    .tutorial-step-dot { flex: 1; height: 6px; padding: 0; border: 0; border-radius: 999px; background: var(--ui-border-strong, #4a4d54); cursor: pointer; transition: background-color 140ms; }
+    .tutorial-step-dot[data-current="true"] { background: #5cb8ff; }
+    .tutorial-step-dot[data-done="true"] { background: #52c480; }
+    .tutorial-step-dot[data-current="true"][data-done="true"] { background: #6ee09b; box-shadow: 0 0 0 1px #dfffe9; }
+    .tutorial-step-card { display: grid; gap: 5px; padding: 9px 10px; border: 1px solid var(--ui-border-soft, #3c4047); border-radius: 6px; background: var(--ui-bg-panel, #1e2024); }
+    .tutorial-step-head { display: flex; align-items: flex-start; gap: 7px; }
+    .tutorial-step-check { flex: none; width: 18px; height: 18px; border-radius: 999px; border: 1.5px solid var(--ui-border-active, #777d88); display: grid; place-items: center; font: 700 11px/1 system-ui; color: transparent; margin-top: 1px; }
+    .tutorial-step-card[data-done="true"] .tutorial-step-check { background: #267b4b; border-color: #5cd68d; color: #f4fff8; }
+    .tutorial-step-heading { margin: 0; font: 600 12px/1.35 system-ui; color: var(--ui-text-title, #f4f6f9); }
+    .tutorial-step-desc { margin: 0; font-size: 11.5px; line-height: 1.48; color: var(--ui-text-normal, #d4d8df); }
+    .tutorial-step-note { margin: 0; padding: 5px 7px; border-left: 2px solid #5cb8ff; background: rgba(92,184,255,.1); font-size: 11px; color: var(--ui-text-normal, #cde4f7); border-radius: 0 4px 4px 0; }
+    .tutorial-step-status { margin: 0; font-size: 11px; color: #7ce2a4; font-weight: 600; }
+    .tutorial-coachmark-actions { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .tutorial-coachmark-actions button { padding: 5px 9px; border: 1px solid var(--ui-border-strong, #4e535c); border-radius: 5px; background: var(--ui-bg-control, #32363d); color: var(--ui-text-normal, #e0e3e8); font: 11px system-ui; cursor: pointer; }
+    .tutorial-coachmark-actions button:hover:not(:disabled) { background: var(--ui-bg-active, #464b54); color: var(--ui-text-title, #fff); border-color: var(--ui-border-active, #878e99); }
+    .tutorial-coachmark-actions button:disabled { opacity: .4; cursor: default; }
+    .tutorial-coachmark-actions .tutorial-btn-primary { background: #2d6291; border-color: #6ab2ee; color: #f6fbff; font-weight: 600; }
+    .tutorial-coachmark-actions .tutorial-btn-primary:hover:not(:disabled) { background: #3775ab; border-color: #8cc9fa; }
+    .tutorial-coachmark-secondary { display: flex; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid var(--ui-border-soft, #363a41); }
+    .tutorial-coachmark-secondary button { padding: 4px 7px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--ui-text-muted, #aeb5c0); font: 11px system-ui; cursor: pointer; }
+    .tutorial-coachmark-secondary button:hover { color: var(--ui-text-title, #fff); background: var(--ui-bg-control, #32363d); border-color: var(--ui-border-strong, #4d525b); }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-coachmark { background: #f6f7f9; color: #1f2329; border-color: #8ba8c7; box-shadow: 0 12px 30px rgba(0,0,0,.18); }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-step-card { background: #ffffff; border-color: #d6dbe3; }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-coachmark-title,
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-step-heading { color: #11151a; }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-coachmark-goal,
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-coachmark-secondary button { color: #4f5866; }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-step-desc { color: #262c34; }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-step-note { background: #e8f3fc; color: #123c60; border-left-color: #2074bd; }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-step-status { color: #166a3c; }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-coachmark-actions button,
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-coachmark-icon-btn { background: #e9edf2; border-color: #c2cad4; color: #1e242b; }
+    :root:is([data-theme="light"], [data-theme="light-gray"]) .tutorial-coachmark-actions .tutorial-btn-primary { background: #1d64a3; border-color: #155187; color: #ffffff; }
+    :root[data-theme="mid-gray"] .tutorial-coachmark { background: #474a4f; color: #f3f5f8; border-color: #9dc2e6; }
+    :root[data-theme="mid-gray"] .tutorial-step-card { background: #3c3f44; border-color: #666a70; }
+    :root:is([data-theme="oled-dark"], [data-theme="black"]) .tutorial-coachmark { background: #0c0d10; color: #e8ecf2; border-color: #4f7aa3; }
+    :root:is([data-theme="oled-dark"], [data-theme="black"]) .tutorial-step-card { background: #040507; border-color: #2a2e36; }
+    @keyframes jspe-tutorial-pulse { 0%, 100% { box-shadow: 0 0 0 2px #5cb8ff, 0 0 0 5px rgba(92,184,255,.28); } 50% { box-shadow: 0 0 0 2px #8fd0ff, 0 0 0 8px rgba(92,184,255,.12); } }
+    [data-tutorial-highlight="true"] { position: relative; z-index: 8; outline: 2px solid #5cb8ff !important; outline-offset: 1px; animation: jspe-tutorial-pulse 1.8s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) { [data-tutorial-highlight="true"] { animation: none; box-shadow: 0 0 0 3px rgba(92,184,255,.35); } }
     .mask-toolbar { display: flex; gap: 5px; align-items: center; padding: 6px 10px; flex-wrap: wrap; }
     .mask-toolbar button, .mask-actions button { background: #292929; color: #aaa; border: 1px solid #484848; border-radius: 3px; font: 10px system-ui; padding: 4px 7px; cursor: pointer; }
     .mask-toolbar button:disabled, .mask-actions button:disabled { opacity: .35; cursor: default; }
@@ -1114,7 +1199,7 @@
           <div class="stack-list"></div><p class="stack-lut-history" role="status" hidden></p>
           <div class="stack-origin" role="note" data-i18n-aria="stack.origin.aria" aria-label="원본 기준선" hidden data-i18n="stack.origin.label">원본</div>
         </section>
-        <section class="preset-panel" data-i18n-aria="preset.panel.aria" aria-label="작업 스택 프리셋"><div class="preset-heading"><h2 data-i18n="preset.panel.heading">프리셋</h2><button type="button" class="preset-new-folder" data-i18n-aria="preset.folder.createAria" aria-label="프리셋 폴더 만들기" data-i18n="preset.folder.create">＋ 폴더</button><button type="button" class="preset-save" data-i18n-title="preset.saveStep.title" title="선택한 작업 등록" data-i18n="preset.saveStep.button">＋ 작업</button><button type="button" class="preset-save-stack" data-i18n="preset.saveStack.button">＋ 스택</button></div><div class="preset-list"></div><div class="preset-lut-actions"><button type="button" class="lut-import" data-i18n-title="preset.lut.openTitle" title="LUT 불러오기" data-i18n="preset.lut.open">LUT 열기</button><button type="button" class="lut-export" data-i18n-title="preset.lut.saveTitle" title="작업 LUT 내보내기" data-i18n="preset.lut.save">LUT 저장</button><button type="button" class="style-import" aria-haspopup="dialog" data-i18n="preset.style.button">스타일 추출 · LUT</button><input type="file" class="lut-file" accept=".cube" hidden></div></section>
+        <section class="preset-panel" data-i18n-aria="preset.panel.aria" aria-label="작업 스택 프리셋"><div class="preset-heading"><h2 data-i18n="preset.panel.heading">프리셋</h2><button type="button" class="preset-new-folder" data-i18n-aria="preset.folder.createAria" aria-label="프리셋 폴더 만들기" data-i18n="preset.folder.create">＋ 폴더</button><button type="button" class="preset-save" data-i18n-title="preset.saveStep.title" title="선택한 작업 등록" data-i18n="preset.saveStep.button">＋ 작업</button><button type="button" class="preset-save-stack" data-i18n="preset.saveStack.button">＋ 스택</button></div><div class="preset-list"></div><div class="preset-lut-actions"><button type="button" class="lut-import" data-i18n-title="preset.lut.openTitle" title="LUT 불러오기" data-i18n="preset.lut.open">LUT 열기</button><button type="button" class="lut-sample-picker" aria-haspopup="menu" aria-expanded="false" data-i18n-title="preset.lut.sampleTitle" title="내장 샘플 LUT 불러오기" data-i18n="preset.lut.sample">샘플 LUT</button><button type="button" class="lut-export" data-i18n-title="preset.lut.saveTitle" title="작업 LUT 내보내기" data-i18n="preset.lut.save">LUT 저장</button><button type="button" class="style-import" aria-haspopup="dialog" data-i18n="preset.style.button">스타일 추출 · LUT</button><input type="file" class="lut-file" accept=".cube" hidden></div></section>
       </aside>
       <div class="panel-resize left-resize" role="separator" aria-orientation="vertical" data-i18n-aria="app.leftResize.aria" aria-label="왼쪽 바 너비 조절" tabindex="0"></div>
     <section tabindex="-1" class="live-view" data-original-label="원본" data-i18n-attr="data-original-label:liveView.originalBadge" data-i18n-aria="liveView.panel.aria" aria-label="라이브 뷰" data-fit="contain">
@@ -1184,6 +1269,7 @@
   <dialog class="stack-delete-dialog" aria-labelledby="stack-delete-title" aria-describedby="stack-delete-message stack-delete-hint"><h2 id="stack-delete-title" data-i18n="stack.delete.heading">작업 삭제</h2><p id="stack-delete-message"></p><p id="stack-delete-hint" data-i18n="stack.delete.hint">Shift+클릭으로 확인 없이 삭제</p><footer><button type="button" class="stack-delete-cancel" autofocus data-i18n="stack.delete.cancel">취소</button><button type="button" class="stack-delete-confirm" data-i18n="stack.delete.confirm">삭제</button></footer></dialog>
   <dialog class="preset-dialog" data-i18n-aria="preset.detail.aria" aria-label="프리셋 상세 보기"></dialog>
   <dialog class="folder-dialog" data-i18n-aria="preset.folder.dialogAria" aria-label="프리셋 폴더"></dialog>
+  <dialog class="preset-stack-dialog" data-i18n-aria="preset.saveStack.dialogAria" aria-label="스택 카드 선택하여 프리셋 저장"></dialog>
   <dialog id="ainr-modal" aria-labelledby="ainr-message" closedby="none">
     <p id="ainr-message" role="status"></p>
     <progress max="100" aria-labelledby="ainr-message"></progress>
@@ -1289,6 +1375,7 @@
   <script src="/ai-upscale.js"></script>
   <script defer src="/ai-ort-loader.js"></script>
   <script defer src="/ai-workspace-ui.js"></script>
+  <script type="module" src="/demo-tutorial.js"></script>
   <script src="/filmstrip-actions.js"></script>
   <style data-ui-module="v5-theme">
 :root {
@@ -2425,7 +2512,10 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if(!/^[a-f0-9]{64}$/.test(content))throw Error('Missing source digest');
         const decoder=raster?SceneRasterSource.version+':'+navigator.userAgent:
           (await import('/vendor/libraw-scene/decoder-version.js')).decoderVersion;
-        const producer=raster?SceneRasterSource.version:sourceDevelop.rawDelta?
+        const gpuProducer=raster?SceneRasterSource.version:sourceDevelop.rawDelta?'scene-webgpu-f32-normalized-gradient-c1-v1':'scene-webgpu-f32-gradient-c1-v1';
+        const cpuProducer=raster?SceneRasterSource.version:sourceDevelop.rawDelta?'scene-cpu-f32-normalized-gradient-c1-v1':'scene-cpu-f32-gradient-c1-v1';
+        const producer=raster?SceneRasterSource.version:(prefit||navigator.gpu&&scenePreview.canUseGpu()?gpuProducer:cpuProducer);
+        const _legacyProducer=raster?SceneRasterSource.version:sourceDevelop.rawDelta?
           'scene-webgpu-f32-normalized-gradient-c1-v1':'scene-webgpu-f32-gradient-c1-v1';
         const release=scenePreview.gpu.reserveHost(maxEdge*maxEdge*16*2);
         try{
@@ -2433,6 +2523,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
             coefficients:SceneColor.coefficientVersion,recovery:SceneColor.rawRecoveryVersion,
             wb:SceneSourceWB.key(sourceDevelop),delta:RawDeltaWork.key(sourceDevelop),
             sampling:`area-${maxEdge}-v1`,metadataVersion:2,dtype:'f32',storage:raster?'f32':'f16'},revision);
+          if(hit?.lease)hit.lease.producer=producer;
         }finally{release();}
         if(!hit.data&&prefit){
           prepared??=await readDemoFit(prefit,signal,maxEdge);
@@ -2451,7 +2542,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
             sourceStorage:colorContract.storage,colorContract:{...colorContract,storage:'f32'}};
           SceneColor.assertFrame(frame);
           if(!PreviewCache.equal(grid,fitGrid(width,height,maxEdge))||colorContract.decoder.version!==decoder||
-             !raster&&metadata.developBackend!==producer||!!sourceDevelop.rawDelta!==!!colorContract.sourceStage||
+             !raster&&metadata.developBackend!==(built?gpuProducer:producer)||!!sourceDevelop.rawDelta!==!!colorContract.sourceStage||
              colorContract.sourceStage&&colorContract.sourceStage.sourceHash!==content)throw Error('Invalid Fit contract');
           // A cached Fit has no authority to satisfy a source/ROI read.
           // Lazily acquire one normal handle, checked against the same recipe.
@@ -2509,7 +2600,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
               if(fileIdentity&&entry.lazyIdentity===fileIdentity)delete entry.lazyIdentity;
             }
           };
-          fitEntries.set(source,{frame,lease:hit.lease,scheduled:!built});
+          fitEntries.set(source,{frame,lease:hit.lease,scheduled:!built||(built&&metadata.developBackend!==producer)});
           return {source};
         }
       }catch{/* A cache miss must never block normal development. */}
@@ -2556,7 +2647,8 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
           }
           if(precision)lazyAttempted=true;
           const policy=coldBayer&&!precision?{retentionPolicy:'exact-bayer-cold-fit',fitGrid:{maxEdge}}:{};
-          return openRawProvider(provider,{sourceId:id,generation,file,processingModel,storage,...policy,...precision,...input},
+          const forceCpu=typeof v5Prefs!=='undefined'&&v5Prefs?.webGPU===false;
+          return openRawProvider(provider,{sourceId:id,generation,file,processingModel,storage,...policy,...(forceCpu?{forceCpu:true}:{}),...precision,...input},
             signal,{parentLease,warmFit:scene&&scenePreview.canUseGpu()});
         };
         const options={id,generation,maxEdge,raster,sourceDevelop,decode,signal,revision};
@@ -2582,7 +2674,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if(!raster&&!fileIdentity&&scenePreview.canUseGpu())scenePreview.warmWorker();
         if(RawDeltaWork.has(work))input=await rawDeltaInput(id,work,sourceDevelop);
         // A metadata miss can reuse its lease only for the same verified bytes.
-        if(!hit?.lease||fileIdentity?.sha256!==await catalogStore.fingerprint(file).catch(()=>null))
+        if(!hit?.lease||(prefit&&(!navigator.gpu||!scenePreview.canUseGpu()))||fileIdentity?.sha256!==await catalogStore.fingerprint(file).catch(()=>null))
           hit=await openSceneSource({...options,file});
         if(hit.source)return hit.source;
         signal.throwIfAborted();
@@ -3080,6 +3172,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         try{
           token.modal=beginNRModal(cachedFor(chosen));
           rawNRPreparation=token;
+          window.dispatchEvent(new CustomEvent('jspe:ainr-triggered',{detail:{photoId:id}}));
           render(chosen);
           let cached;
           if(!chosen.ready){
@@ -4522,6 +4615,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     }
     function deferFitSave(source,frame,cache){
       if(!cache?.lease||cache.scheduled||frame.sourceKey!==source.sourceKey)return;
+      if(source.metadata?.developBackend&&cache.lease.producer&&source.metadata.developBackend!==cache.lease.producer)return;
       const lease={...cache.lease},data=frame.data;
       // A single 2400px Fit can exceed the two-frame 1600px queue budget.
       const limit=Math.max(58*1024*1024,Math.min(data.byteLength,2400*2400*16));
@@ -5130,7 +5224,24 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       if(catalogStore.pending)throw catalogStore.error || Error(t('work.save.pending', null, '저장 실패한 변경을 먼저 재시도하세요.'));if(catalogStore.readOnly)throw catalogStore.error || Error(t('work.save.readOnly', null, '카탈로그가 읽기 전용입니다.'));
       const model=Object.hasOwn(work,'processingModel')?work.processingModel:ColorEngine.processing.legacyModel;const source=await workSourceRecord(id,retainedRaw?.processingModel===model?retainedRaw:null);if(WorkRecipes.pristineLegacy(work))ensurePhotoWork(id);if(imageWork.get(id)!==work){if(attempt)throw Error(t('work.save.stale', null, '작업이 바뀌어 저장을 다시 시도해야 합니다.'));return persistWork(id,attempt+1);}
       if(catalogStore.pending)await catalogStore.queue;
-      if(catalogStore.pending)throw catalogStore.error || Error(t('work.save.unsaved', null, '저장되지 않은 변경을 먼저 재시도하세요.'));const previous=catalogStore.work(id),record=WorkRecipes.record(work,source,previous),revision=workEditRevisions.get(id);
+      if(catalogStore.pending)throw catalogStore.error || Error(t('work.save.unsaved', null, '저장되지 않은 변경을 먼저 재시도하세요.'));
+      const mattePersist=await window.JspeAIWorkspaceUI?.ensureMattesPersisted?.(work);
+      if(mattePersist&&!mattePersist.ok){
+        dirtyWorks.add(id);
+        throw Object.assign(
+          Error(t('ai.mask.sessionOnlyNotice', null, '저장 공간이 부족해 AI 마스크를 이 탭에서만 유지하고 있습니다. 탭을 닫기 전에 저장을 재시도하거나 결과를 내보내세요.')),
+          {code:'AI_MASK_SESSION_ONLY',sessionOnly:true,pendingRefs:mattePersist.pendingRefs,cause:mattePersist.error}
+        );
+      }
+      const previous=catalogStore.work(id),record=WorkRecipes.record(work,source,previous),revision=workEditRevisions.get(id);
+      const concurrentPendingRefs=window.JspeAIWorkspaceUI?.pendingSessionOnlyRefs?.(work);
+      if(concurrentPendingRefs?.length){
+        dirtyWorks.add(id);
+        throw Object.assign(
+          Error(t('ai.mask.sessionOnlyNotice', null, '저장 공간이 부족해 AI 마스크를 이 탭에서만 유지하고 있습니다. 탭을 닫기 전에 저장을 재시도하거나 결과를 내보내세요.')),
+          {code:'AI_MASK_SESSION_ONLY',sessionOnly:true,pendingRefs:concurrentPendingRefs}
+        );
+      }
       if(!WorkRecipes.same(record,previous))await catalogStore.saveWork(id,record,workBaseRevision.get(id));
       if(imageWork.get(id)===work)workBaseRevision.set(id,catalogStore.workBase(id));
       if(imageWork.get(id)===work)savedWorkRecords.set(id,record);if(imageWork.get(id)===work&&workEditRevisions.get(id)===revision){dirtyWorks.delete(id);workSaveErrors.delete(id);}refreshWorkStatus();return record;
@@ -5150,7 +5261,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     function workPreviewStatus(id){
       const photo=samplePhotos.find(p=>p.id===id),messages=[],error=workSaveErrors.get(id)||catalogStore.error;
       if(workProfileJobs.has(id))messages.push(t('work.status.recovering', null, '현상 정책 복구 중 · 이전 편집 유지'));else if(savedWorkRecords.get(id)?.profileCompatibility?.version===1&&savedWorkRecords.get(id).profileCompatibility.lastTransition)messages.push(t('work.status.updated', null, '현상 정책 갱신 · 밝은 영역 표현이 달라질 수 있음 · 이전 편집 백업됨'));
-      if(error)messages.push(editedWorkPhotos.has(id)?t('work.status.changesFailed', null, '변경사항 저장 실패'):t('work.status.saveFailed', null, '저장 실패'));
+      if(error){if(error.code==='AI_MASK_SESSION_ONLY')messages.push(t('ai.mask.sessionOnlyShort', null, '저장 공간 부족 · AI 마스크 임시 유지 중'));else messages.push(editedWorkPhotos.has(id)?t('work.status.changesFailed', null, '변경사항 저장 실패'):t('work.status.saveFailed', null, '저장 실패'));}
       else if(editedWorkPhotos.has(id))messages.push(dirtyWorks.has(id)?t('work.status.saving', null, '변경사항 저장중'):t('work.status.saved', null, '변경사항 저장됨'));
       const execution=workExecutionErrors.get(id),missing=rawSources.has(id)&&!rawSources.get(id).file&&!photo?.rawUrl || photo?.restoredWork&&!rawSources.has(id)&&!gallerySources.has(id);
       if(workReadOnly.has(id)||blockedWorkPhoto===id)messages.push(t('work.status.blocked', null, '편집 실행 불가'));
@@ -5161,11 +5272,37 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       const reopening=pristineRawJobs.has(id),reopenError=pristineRawFailed(id);if(reopening)messages.push(t('work.status.reopening', null, '원본 DWG 다시 현상 중'));else if(advancedColorScience&&reopenError)messages.push(t('work.status.reopenFailed', null, '원본 DWG 다시 현상 실패'));const detail=error?.message||execution?.message||reopenError?.error.message||'';
       return {text:messages.join(' · '),detail};
     }
+    function syncAiMaskSessionNotice(id,error){
+      const existing=document.querySelector('[data-ai-mask-session-notice]');
+      const active=error?.code==='AI_MASK_SESSION_ONLY';
+      if(!active){existing?.remove();return;}
+      const noticeText=t('ai.mask.sessionOnlyNotice', null, '저장 공간이 부족해 AI 마스크를 이 탭에서만 유지하고 있습니다. 탭을 닫기 전에 저장을 재시도하거나 결과를 내보내세요.');
+      if(existing){
+        const p=existing.querySelector('span');if(p)p.textContent=noticeText;
+        existing.dataset.photoId=id;
+        return;
+      }
+      const banner=document.createElement('aside');
+      banner.className='jspe-gpu-guidance-banner';
+      banner.dataset.aiMaskSessionNotice='true';
+      banner.dataset.photoId=id;
+      banner.setAttribute('role','status');
+      const text=document.createElement('span');
+      text.textContent=noticeText;
+      const retryBtn=document.createElement('button');
+      retryBtn.type='button';
+      retryBtn.className='v5-button';
+      retryBtn.textContent=t('work.storage.retry', null, '저장 재시도');
+      retryBtn.addEventListener('click',()=>{flushWorkSaves({retry:true}).catch(()=>refreshWorkStatus());});
+      banner.append(text,retryBtn);
+      document.body.append(banner);
+    }
     function refreshWorkStatus(){
       const menu=queryUI('.work-storage-menu'),id=blockedWorkPhoto || selectedSample?.dataset.photoKey;if(!menu)return;menu.hidden=!id;
       if(!id){menu.open=false;updatePreviewInfo();return;}
       const work=imageWork.get(id),error=workSaveErrors.get(id)||catalogStore.error;
       menu.querySelector('.work-profile-retry').hidden=!workProfileFailures.has(id);menu.querySelector('.work-profile-cancel').hidden=!workProfileJobs.has(id);menu.querySelector('.work-save').disabled=!work;menu.querySelector('.work-retry').hidden=!error;menu.querySelector('.work-reconnect').disabled=!samplePhotos.some(p=>p.id===id);
+      syncAiMaskSessionNotice(id,error);
       // Keep raw backup available when an unknown stored version cannot be opened.
       updatePreviewInfo();
     }
@@ -5546,7 +5683,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     }
     function updatePresetActions() {
       const selected = !!selectedSample && workSupport(currentWork()).supported;
-      for(const selector of ['.preset-save','.preset-save-stack','.lut-export','.lut-import']){
+      for(const selector of ['.preset-save','.preset-save-stack','.lut-export','.lut-import','.lut-sample-picker']){
         const button=queryUI(selector);button.disabled=!selected||selector.startsWith('.preset-')&&(presetStorageLoading||!presetStorageReadable);button.title='';
       }
       queryUI('.preset-new-folder').disabled=presetStorageLoading||!presetStorageReadable;
@@ -5637,12 +5774,13 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       const version = ++presetDetailVersion;
       presetDialog.refreshLabels=()=>openPresetDetail(preset);
       presetDialog.onclose=()=>delete presetDialog.refreshLabels;
-      presetDialog.innerHTML = `<header class="preset-detail-heading"><h2></h2><button type="button" data-action="close-preset-detail" data-i18n-aria="preset.detail.close.aria" aria-label="프리셋 상세 닫기">×</button></header><p class="preset-detail-context" role="status"></p><div class="preset-comparison"><figure><figcaption>${escapeUI(t('preset.detail.before', null, '프리셋 적용 직전'))}</figcaption><div class="preset-thumbnail preset-before"><span>${escapeUI(t('preset.detail.beforeLoading', null, '불러오는 중…'))}</span></div></figure><figure><figcaption>${escapeUI(t('preset.detail.after', null, '프리셋 적용 후'))}</figcaption><div class="preset-thumbnail preset-after"><span>${escapeUI(t('preset.detail.afterLoading', null, '불러오는 중…'))}</span></div></figure></div><footer class="preset-detail-actions"><button type="button" class="preset-detail-cancel">${escapeUI(t('preset.detail.cancel', null, '닫기'))}</button><button type="button" class="preset-detail-add" disabled>${escapeUI(t('preset.detail.add', null, '작업 스택에 추가'))}</button></footer>`;
+      presetDialog.innerHTML = `<header class="preset-detail-heading"><h2></h2><button type="button" data-action="close-preset-detail" data-i18n-aria="preset.detail.close.aria" aria-label="프리셋 상세 닫기">×</button></header><p class="preset-detail-context" role="status"></p><div class="preset-comparison"><figure><figcaption>${escapeUI(t('preset.detail.before', null, '프리셋 적용 직전'))}</figcaption><div class="preset-thumbnail preset-before"><span>${escapeUI(t('preset.detail.beforeLoading', null, '불러오는 중…'))}</span></div></figure><figure><figcaption>${escapeUI(t('preset.detail.after', null, '프리셋 적용 후'))}</figcaption><div class="preset-thumbnail preset-after"><span>${escapeUI(t('preset.detail.afterLoading', null, '불러오는 중…'))}</span></div></figure></div><footer class="preset-detail-actions"><button type="button" class="preset-detail-export-lut">${escapeUI(t('preset.exportLut', null, 'LUT(.cube)로 만들기'))}</button><button type="button" class="preset-detail-cancel">${escapeUI(t('preset.detail.cancel', null, '닫기'))}</button><button type="button" class="preset-detail-add" disabled>${escapeUI(t('preset.detail.add', null, '작업 스택에 추가'))}</button></footer>`;
       window.JSPEi18n?.applyDOM(presetDialog);
       presetDialog.querySelector('h2').textContent = presetDisplayName(preset);
       const context = presetDialog.querySelector('.preset-detail-context'), add = presetDialog.querySelector('.preset-detail-add');
       for (const button of presetDialog.querySelectorAll('[data-action="close-preset-detail"], .preset-detail-cancel')) button.addEventListener('click', () => presetDialog.close());
       add.addEventListener('click', () => { applyPreset(preset); presetDialog.close(); });
+      presetDialog.querySelector('.preset-detail-export-lut')?.addEventListener('click', () => { presetDialog.close(); exportPresetLut(preset); });
       if (!presetDialog.open) presetDialog.showModal();
       try {
         let preview = preset.preview;
@@ -5722,7 +5860,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         const rename = document.createElement('button'); rename.type = 'button'; rename.className = 'preset-rename'; rename.title = t('preset.rename.title', null, '이름 바꾸기'); rename.innerHTML = renameIcon();
         rename.addEventListener('click', () => editRowName(row, apply, rename, presetDisplayName(preset), t('preset.rename.inputAria', null, '프리셋 이름'), value => { if (value !== presetDisplayName(preset)) { preset.name = value; WorkProperties.touch(preset); persistPresets(); } }, () => updatePresetName(preset, row)));
         const remove = document.createElement('button'); remove.className = 'preset-remove'; remove.textContent = '×'; remove.addEventListener('click', () => { presets = presets.filter(item => item !== preset); persistPresets(); renderPresets(); });
-        const presetProperties=event=>{if(editableContext(event.target))return;event.preventDefault();event.stopPropagation();const rect=row.getBoundingClientRect();openContextActions(apply,[[t('preset.menu.properties', null, '속성'),()=>showProperties(preset,preset.processingModel??'legacy-encoded-srgb-v1',presetDisplayName(preset),apply,true)]],event.type==='contextmenu'?event.clientX:rect.left,event.type==='contextmenu'?event.clientY:rect.bottom,t('preset.menu.aria', null, '프리셋 메뉴'));};
+        const presetProperties=event=>{if(editableContext(event.target))return;event.preventDefault();event.stopPropagation();const rect=row.getBoundingClientRect();openContextActions(apply,[[t('preset.exportLut', null, 'LUT(.cube)로 만들기'),()=>exportPresetLut(preset)],[t('preset.menu.properties', null, '속성'),()=>showProperties(preset,preset.processingModel??'legacy-encoded-srgb-v1',presetDisplayName(preset),apply,true)]],event.type==='contextmenu'?event.clientX:rect.left,event.type==='contextmenu'?event.clientY:rect.bottom,t('preset.menu.aria', null, '프리셋 메뉴'));};
         row.addEventListener('contextmenu',presetProperties);row.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey)presetProperties(event);});
         row.append(grip, apply, move, rename, remove); updatePresetName(preset, row); bodies.get(preset.folderId || null).append(row);
       }
@@ -5741,14 +5879,14 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       return {kind:'creation',sourceId,sourceLabel:photo.dataset.label,createdAt:Date.now(),
         before:presetThumbnail(before),after:presetThumbnail(after)};
     }
-    async function savePreset(wholeStack, stepId, {excludeRawNr=false}={}) {
+    async function savePreset(wholeStack, stepId, {excludeRawNr=false, selectedIds=null, customName=null}={}) {
       if(presetStorageLoading||!presetStorageReadable)return;
       if (!selectedSample) return;
       try{validateWork(currentWork());}catch(error){showProcessingError(error);return;}
       settingsHistory.boundary();
       const photo = selectedSample, work = currentWork(), index = work.steps.findIndex(step => step.id === (stepId ?? work.activeId));
       if (index < 0) return;
-      if(!excludeRawNr&&RawDeltaWork.has({steps:wholeStack?work.steps:[work.steps[index]]})){
+      if(!excludeRawNr&&RawDeltaWork.has({steps:wholeStack?(selectedIds?work.steps.filter(s=>selectedIds.includes(s.id)):work.steps):[work.steps[index]]})){
         showStackHint(t('preset.save.rawWarning', null, 'RAW 노이즈 감소는 원본 전용입니다. '),true);
         if(wholeStack&&work.steps.some(s=>s.type!==RawDeltaWork.type)){
           const action=document.createElement('button');
@@ -5760,10 +5898,10 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       }
       const destinationFolderId=selectedPresetFolderId;
       let items;
-      try{items=wholeStack?PresetModel.stackItems(work,{excludeRawNr}).items:structuredClone([work.steps[index]]);}
+      try{items=wholeStack?PresetModel.stackItems(work,{excludeRawNr,selectedIds}).items:structuredClone([work.steps[index]]);}
       catch(error){showStackHint(error.message,true);return;}
       const beforeSettings = isSceneWork(work) || wholeStack || index + 1 === work.steps.length ? [] : structuredClone(ColorEngine.settingsChain(work.steps, work.steps[index + 1].id));
-      const name = wholeStack ? t('preset.save.stackName', {number:presets.length + 1}, '저장한 스택 {number}') : stepName(work.steps[index]);
+      const name = (typeof customName === 'string' && customName.trim()) ? customName.trim() : (wholeStack ? t('preset.save.stackName', {number:presets.length + 1}, '저장한 스택 {number}') : stepName(work.steps[index]));
       try {
         if(isSceneWork(work)){
           // A missing input or unsupported preview must not discard a valid recipe.
@@ -5771,7 +5909,9 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
           const folder=presetLibrary.folders.find(item=>item.id===destinationFolderId);
           if(folder)folder.collapsed=false;
           const id=`saved-${Date.now()}-${presets.length}`;
-          presets.push(WorkProperties.created({processingModel:SceneWork.model,id,name,items,...(preview?{preview}:{}),folderId:folder?.id||null}));
+          const createdPreset=WorkProperties.created({processingModel:SceneWork.model,id,name,items,...(preview?{preview}:{}),folderId:folder?.id||null});
+          presets.push(createdPreset);
+          window.dispatchEvent(new CustomEvent('jspe:preset-saved',{detail:{preset:createdPreset,wholeStack,selectedIds}}));
           const pending=persistPresets();renderPresets();
           queryUI(`.preset-row[data-preset="${id}"]`)?.scrollIntoView({block:'nearest',inline:'nearest'});
           const saved=await pending;
@@ -5781,11 +5921,74 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         const base = await loadBaseFrame(photo), before = ColorEngine.render(base, beforeSettings), after = ColorEngine.render(before, items.flatMap(ColorEngine.operationSettings));
         const preview = { kind: 'creation', sourceId: photo.dataset.photoKey, sourceLabel: photo.dataset.label, createdAt: Date.now(), before: presetThumbnail(before), after: presetThumbnail(after) };
         const folder = presetLibrary.folders.find(item => item.id === destinationFolderId); if (folder) folder.collapsed = false;
-        presets.push(WorkProperties.created({ processingModel:ColorEngine.processing.modelOf(work), id: `saved-${Date.now()}-${presets.length}`, name, items, preview, folderId: folder?.id || null })); const pending = persistPresets(); renderPresets(); const saved=await pending; if (saved&&!presetDirty) showStackHint(t('preset.save.thumbnailSuccess', null, '적용 전후 썸네일과 함께 프리셋을 등록했습니다.'));
+        const createdPreset=WorkProperties.created({ processingModel:ColorEngine.processing.modelOf(work), id: `saved-${Date.now()}-${presets.length}`, name, items, preview, folderId: folder?.id || null }); presets.push(createdPreset); window.dispatchEvent(new CustomEvent('jspe:preset-saved',{detail:{preset:createdPreset,wholeStack,selectedIds}})); const pending = persistPresets(); renderPresets(); const saved=await pending; if (saved&&!presetDirty) showStackHint(t('preset.save.thumbnailSuccess', null, '적용 전후 썸네일과 함께 프리셋을 등록했습니다.'));
       } catch (error) { showStackHint(t('preset.save.thumbnailFailed', null, '썸네일을 만들지 못해 프리셋을 등록하지 못했습니다.'), true); }
     }
     queryUI('.preset-save').addEventListener('click', () => savePreset(false));
-    queryUI('.preset-save-stack').addEventListener('click', () => savePreset(true));
+    function openStackPresetDialog() {
+      if (presetStorageLoading || !presetStorageReadable || !selectedSample) return;
+      const work = currentWork();
+      if (work.steps.length <= 1) { savePreset(true); return; }
+      const dialog = queryUI('.preset-stack-dialog');
+      panelWindows.adoptAuxiliary(dialog, queryUI('.preset-panel'));
+      const defaultName = t('preset.save.stackName', { number: presets.length + 1 }, '저장한 스택 {number}');
+      dialog.innerHTML = `<form><h2>${escapeUI(t('preset.saveStack.dialogTitle', null, '스택 카드 선택하여 프리셋 저장'))}</h2><label class="preset-stack-name-field"><span>${escapeUI(t('preset.saveStack.nameLabel', null, '프리셋 이름'))}</span><input type="text" class="preset-stack-name" maxlength="80" required autocomplete="off"></label><div class="preset-stack-toolbar"><span class="preset-stack-count"></span><div class="preset-stack-toolbar-actions"><button type="button" data-stack-select="all">${escapeUI(t('preset.saveStack.selectAll', null, '전체 선택'))}</button><button type="button" data-stack-select="none">${escapeUI(t('preset.saveStack.selectNone', null, '선택 해제'))}</button></div></div><div class="preset-stack-cards"></div><p class="preset-stack-error" role="status" hidden></p><footer><button type="button" class="preset-stack-cancel">${escapeUI(t('preset.folder.cancel', null, '취소'))}</button><button type="submit" class="preset-stack-submit">${escapeUI(t('preset.saveStack.submit', null, '프리셋 저장'))}</button></footer></form>`;
+      const nameInput = dialog.querySelector('.preset-stack-name');
+      nameInput.value = defaultName;
+      const listHost = dialog.querySelector('.preset-stack-cards');
+      const countEl = dialog.querySelector('.preset-stack-count');
+      const errorEl = dialog.querySelector('.preset-stack-error');
+      const submitBtn = dialog.querySelector('.preset-stack-submit');
+      const checkboxes = [];
+      for (const step of work.steps) {
+        const isRawDelta = step.type === RawDeltaWork.type;
+        const isDisabled = step.enabled === false;
+        const row = document.createElement('label');
+        row.className = 'preset-stack-card-option';
+        row.dataset.stepId = String(step.id);
+        if (isRawDelta) row.dataset.disabled = 'true';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = String(step.id);
+        cb.disabled = isRawDelta;
+        cb.checked = !isRawDelta && !isDisabled;
+        const label = document.createElement('span');
+        label.className = 'preset-stack-card-name';
+        label.textContent = stepName(step);
+        row.append(cb, label);
+        if (isRawDelta || isDisabled) {
+          const badge = document.createElement('span');
+          badge.className = 'preset-stack-card-badge';
+          badge.textContent = isRawDelta ? t('preset.saveStack.rawExcluded', null, 'RAW 전용 · 제외') : t('preset.saveStack.disabledBadge', null, '비활성');
+          row.append(badge);
+        }
+        listHost.append(row);
+        if (!isRawDelta) checkboxes.push(cb);
+      }
+      const syncState = () => {
+        const checked = checkboxes.filter(cb => cb.checked).length;
+        countEl.textContent = t('preset.saveStack.selectedCount', { checked, total: checkboxes.length }, '카드 {checked} / {total}개 선택');
+        submitBtn.disabled = checked === 0 || !nameInput.value.trim();
+        if (checked > 0) errorEl.hidden = true;
+      };
+      for (const cb of checkboxes) cb.addEventListener('change', syncState);
+      nameInput.addEventListener('input', syncState);
+      dialog.querySelector('[data-stack-select="all"]').addEventListener('click', () => { checkboxes.forEach(cb => { cb.checked = true; }); syncState(); });
+      dialog.querySelector('[data-stack-select="none"]').addEventListener('click', () => { checkboxes.forEach(cb => { cb.checked = false; }); syncState(); });
+      dialog.querySelector('.preset-stack-cancel').addEventListener('click', () => dialog.close());
+      dialog.querySelector('form').addEventListener('submit', async event => {
+        event.preventDefault();
+        const selectedIds = checkboxes.filter(cb => cb.checked).map(cb => Number(cb.value));
+        if (!selectedIds.length) { errorEl.hidden = false; errorEl.textContent = t('preset.saveStack.emptyError', null, '최소 1개 이상의 카드를 선택하세요.'); return; }
+        dialog.close();
+        await savePreset(true, null, { excludeRawNr: true, selectedIds, customName: nameInput.value });
+      });
+      syncState();
+      dialog.showModal();
+      nameInput.focus();
+      nameInput.select();
+    }
+    queryUI('.preset-save-stack').addEventListener('click', openStackPresetDialog);
     const openStyleTransfer = StyleTransferUI.create({
       target() {
         if (!colorUI.controller.hasSelection() || mergeSourceId !== null) return null;
@@ -5813,7 +6016,84 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     });
     queryUI('.style-import').addEventListener('click', openStyleTransfer);
     queryUI('.lut-import').addEventListener('click', () => queryUI('.lut-file').click());
-    const sceneLutUI=new SceneLutUI({context:()=>selectedSample?{work:currentWork()}:null,name:stepName,error:message=>showStackHint(message,true),enqueue:job=>appShell.enqueueLut(job),add:(lut,name)=>{settingsHistory.boundary();const step=addWorkStep();step.name=name;colorUI.controller.edit(settings=>settings.lut=lut);renderStack();renderTools();showStackHint(t('preset.lut.sceneImported', null, 'LUT를 새 작업으로 불러왔습니다.'));}});
+    const sceneLutUI=new SceneLutUI({context:()=>selectedSample?{work:currentWork()}:null,name:stepName,error:message=>showStackHint(message,true),enqueue:job=>appShell.enqueueLut(job),onPresetLutExported:detail=>window.dispatchEvent(new CustomEvent('jspe:preset-lut-exported',{detail})),add:(lut,name)=>{settingsHistory.boundary();const step=addWorkStep();step.name=name;colorUI.controller.edit(settings=>settings.lut=lut);renderStack();renderTools();showStackHint(t('preset.lut.sceneImported', null, 'LUT를 새 작업으로 불러왔습니다.'));window.dispatchEvent(new CustomEvent('jspe:lut-applied',{detail:{name,title:lut.title||name}}));}});
+    function exportPresetLut(preset) {
+      if (!preset) return;
+      settingsHistory.boundary();
+      sceneLutUI.exportPreset(preset, presetDisplayName(preset));
+    }
+    const bundledSampleLuts = [
+      { file: 'warm-film.cube', name: () => t('preset.lut.sampleWarm.name', null, 'Warm Film'), desc: () => t('preset.lut.sampleWarm.desc', null, '따뜻한 골든 필름 커브와 부드러운 하이라이트 롤오프') },
+      { file: 'cool-twilight.cube', name: () => t('preset.lut.sampleCool.name', null, 'Cool Twilight'), desc: () => t('preset.lut.sampleCool.desc', null, '시네마틱 틸 섀도우와 깔끔한 하이라이트') },
+      { file: 'matte-editorial.cube', name: () => t('preset.lut.sampleMatte.name', null, 'Matte Editorial'), desc: () => t('preset.lut.sampleMatte.desc', null, '리프트된 매트 블랙과 은은한 따뜻한 미드톤') },
+    ];
+    const sampleLutMenu = document.createElement('div');
+    sampleLutMenu.className = 'sample-lut-menu'; sampleLutMenu.id = 'sample-lut-menu';
+    sampleLutMenu.setAttribute('popover', 'auto'); sampleLutMenu.setAttribute('role', 'menu');
+    sampleLutMenu.setAttribute('aria-label', t('preset.lut.sampleMenuAria', null, '샘플 LUT 선택'));
+    document.body.append(sampleLutMenu);
+    let sampleLutOwner = null;
+    sampleLutMenu.addEventListener('toggle', event => { if (event.newState === 'closed') sampleLutOwner?.setAttribute('aria-expanded', 'false'); });
+    async function loadBundledSampleLut(item) {
+      if (!selectedSample) return;
+      const photo = selectedSample;
+      const prefixes = [location.pathname.startsWith('/editor/') ? '/editor/sample-luts/' : '/sample-luts/', './sample-luts/'];
+      let text = null;
+      for (const prefix of prefixes) {
+        try {
+          const response = await fetch(prefix + item.file);
+          if (response.ok) { text = await response.text(); break; }
+        } catch {}
+      }
+      if (!text) { showStackHint(t('preset.lut.sampleLoadError', null, '샘플 LUT 파일을 불러오지 못했습니다.'), true); return; }
+      if (photo !== selectedSample) return;
+      const label = item.name();
+      if (isSceneWork(currentWork())) {
+        await sceneLutUI.applyBundled(text, { filename: item.file, label });
+      } else {
+        const lut = ColorEngine.parseCube(text);
+        const step = addWorkStep(); step.name = label;
+        colorUI.controller.edit(settings => settings.lut = lut);
+        renderStack(); renderTools();
+        showStackHint(t('preset.lut.imported', null, 'LUT를 새 작업으로 불러왔습니다.'));
+        window.dispatchEvent(new CustomEvent('jspe:lut-applied', { detail: { name: label, filename: item.file, bundled: true } }));
+      }
+    }
+    queryUI('.lut-sample-picker').addEventListener('click', event => {
+      const button = event.currentTarget;
+      const wasOpen = sampleLutMenu.matches(':popover-open') && sampleLutOwner === button;
+      if (sampleLutMenu.matches(':popover-open')) sampleLutMenu.hidePopover();
+      if (wasOpen || !selectedSample) return;
+      panelWindows.adoptAuxiliary(sampleLutMenu, button);
+      sampleLutOwner = button;
+      sampleLutMenu.setAttribute('aria-label', t('preset.lut.sampleMenuAria', null, '샘플 LUT 선택'));
+      sampleLutMenu.replaceChildren();
+      const header = document.createElement('header');
+      header.textContent = t('preset.lut.sampleMenuHeading', null, '내장 샘플 LUT (.cube · 17³)');
+      sampleLutMenu.append(header);
+      for (const item of bundledSampleLuts) {
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.setAttribute('role', 'menuitem');
+        option.dataset.sampleLut = item.file;
+        const titleEl = document.createElement('strong'); titleEl.textContent = item.name();
+        const descEl = document.createElement('small'); descEl.textContent = item.desc();
+        option.append(titleEl, descEl);
+        option.addEventListener('click', () => { sampleLutMenu.hidePopover(); void loadBundledSampleLut(item); });
+        sampleLutMenu.append(option);
+      }
+      const view = button.ownerDocument.defaultView, bounds = button.getBoundingClientRect(), margin = UIScale.pixels(8);
+      sampleLutMenu.style.left = `${Math.max(margin, Math.min(bounds.left, view.innerWidth - UIScale.pixels(250) - margin))}px`;
+      sampleLutMenu.style.top = `${Math.max(margin, Math.min(bounds.top - UIScale.pixels(180), view.innerHeight - UIScale.pixels(200) - margin))}px`;
+      button.setAttribute('aria-expanded', 'true');
+      sampleLutMenu.showPopover();
+      const menuRect = sampleLutMenu.getBoundingClientRect();
+      const topAbove = bounds.top - menuRect.height - UIScale.pixels(4);
+      const topBelow = bounds.bottom + UIScale.pixels(4);
+      sampleLutMenu.style.top = `${topAbove >= margin ? topAbove : Math.min(topBelow, view.innerHeight - menuRect.height - margin)}px`;
+      sampleLutMenu.style.left = `${Math.max(margin, Math.min(bounds.left, view.innerWidth - menuRect.width - margin))}px`;
+      sampleLutMenu.querySelector('button')?.focus();
+    });
     queryUI('.lut-file').addEventListener('change', async event => {
       const file = event.target.files[0]; if (!file || !selectedSample) return;
       const photo = selectedSample;
@@ -5822,7 +6102,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if (file.size > 10000000) throw new Error(t('preset.lut.size', null, 'LUT 파일은 10MB 이하만 지원합니다.'));
         const text=await file.text();if(text.includes(SceneLutDocument.marker))throw Error(t('preset.lut.sceneRequired', null, '색공간 계약이 있는 LUT는 scene Work에서 불러오세요. 기존 SDR LUT로 자동 재해석하지 않습니다.'));
         const lut = ColorEngine.parseCube(text); if (photo !== selectedSample) throw new Error(t('preset.lut.photoChanged', null, '사진이 바뀌었습니다. 다시 불러오세요.'));
-        const step = addWorkStep(); step.name = file.name; colorUI.controller.edit(settings => settings.lut = lut); renderStack(); renderTools(); showStackHint(t('preset.lut.imported', null, 'LUT를 새 작업으로 불러왔습니다.'));
+        const step = addWorkStep(); step.name = file.name; colorUI.controller.edit(settings => settings.lut = lut); renderStack(); renderTools(); showStackHint(t('preset.lut.imported', null, 'LUT를 새 작업으로 불러왔습니다.')); window.dispatchEvent(new CustomEvent('jspe:lut-applied',{detail:{name:file.name}}));
       } catch (error) { showStackHint(error.message, true); } finally { event.target.value = ''; }
     });
     function exportWorkLut(step,expectedWork){
@@ -7198,9 +7478,21 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       },
       registerDerivedPhoto: file => appShell.controller.openGalleryPhoto(file),
       canEditMasks: () => colorUI.controller.canEditMasks(),
-      addMask(mask, payload, parentId, mode) {
+      addMask(mask, payload, parentId, mode, meta = {}) {
         if (rawExportLock || !colorUI.controller.canEditMasks()) throw new DOMException('Edit unavailable','AbortError');
         (window.JspeAIMaskCache ??= new Map()).set(mask.payloadRef, payload);
+        const sessionOnly = (window.JspeAIMaskSessionOnly ??= new Set());
+        if (meta?.persisted === false) sessionOnly.add(mask.payloadRef);
+        else sessionOnly.delete(mask.payloadRef);
+        if (meta?.persisted === false) {
+          const id = selectedSample?.dataset?.photoKey;
+          if (id) {
+            workSaveErrors.set(id, Object.assign(
+              Error(t('ai.mask.sessionOnlyNotice', null, '저장 공간이 부족해 AI 마스크를 이 탭에서만 유지하고 있습니다. 탭을 닫기 전에 저장을 재시도하거나 결과를 내보내세요.')),
+              { code: 'AI_MASK_SESSION_ONLY', sessionOnly: true, pendingRefs: [mask.payloadRef] }
+            ));
+          }
+        }
         if (parentId) {
           mask.mode = mode;
           delete mask.space;
@@ -7225,9 +7517,119 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     photoMarkingUI = new window.PhotoMarkingUI(appShell.sourceBar,catalogStore,()=>samplePhotos.find(photo=>photo.id===selectedSample?.dataset.photoKey));
     catalogStore.subscribe(()=>{restoreImportedCatalogPhotos();syncLibraryMembership();refreshCatalogMarkings();syncCatalogCollections();thumbnailManager.refresh();});
     catalogReady.then(()=>{restoreWorkPhotos();catalogPhotosReady=true;restoreImportedCatalogPhotos();syncLibraryMembership();refreshCatalogMarkings();syncCatalogCollections();refreshWorkStatus();thumbnailManager.refresh();});
-    if(window.editorMode==='demo')catalogReady.then(()=>{
+    async function ensureDemoPhotoLoaded(photoId) {
+      if (!photoId) return false;
+      await catalogReady;
+      while (!thumbnailManager.rows.has(photoId) && pendingDemoTiers.length) {
+        if (!pendingDemoTiers.some(tier => tier.some(p => p.id === photoId))) break;
+        await loadDemoTier({ currentTarget: loadMoreButton || { disabled: false } });
+      }
+      return thumbnailManager.rows.has(photoId);
+    }
+    const demoTutorialIds = new Set(['basic', 'color', 'mask', 'lut', 'ai']);
+    if (window.editorMode === 'demo') {
+      window.jspeTutorialBridge = Object.freeze({
+        ready: () => Promise.all([catalogReady, presetStorageReady, window.JSPEi18n?.ready]),
+        ensureDemoPhotoLoaded,
+        async selectPhoto(id) {
+          if (rawExportLock || !id) return false;
+          await ensureDemoPhotoLoaded(id);
+          const node = thumbnailManager.rows.get(id)?.node;
+          if (!node) return false;
+          if (node.hidden) selectLibrarySource('all');
+          node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          node.click();
+          return true;
+        },
+        getSelectedPhotoId: () => selectedSample?.dataset.photoKey || null,
+        getWork: id => id ? imageWork.get(id) : (selectedSample ? currentWork() : null),
+        seedWork(photoId, buildWork) {
+          if (!photoId || typeof buildWork !== 'function') return null;
+          const work = buildWork({
+            SceneWork,
+            SceneColor,
+            ColorEngine,
+            WorkProperties,
+            V5Settings,
+            v5Prefs,
+          });
+          if (!work) return null;
+          validateWork(work);
+          imageWork.set(photoId, work);
+          savedWorkRecords.delete(photoId);
+          queueWorkSave(photoId);
+          if (selectedSample?.dataset.photoKey === photoId) {
+            settingsHistory.boundary();
+            settingsHistory.prune();
+            syncUndoControls();
+            renderStack();
+            renderTools();
+            applyCurrentSettings();
+          }
+          return work;
+        },
+        resetWork(photoId) {
+          if (!photoId) return null;
+          const fresh = WorkRecipes.automatic(SceneWork.create());
+          syncRawProfile(photoId, fresh);
+          validateWork(fresh);
+          imageWork.set(photoId, fresh);
+          savedWorkRecords.delete(photoId);
+          queueWorkSave(photoId);
+          if (selectedSample?.dataset.photoKey === photoId) {
+            settingsHistory.boundary();
+            settingsHistory.prune();
+            syncUndoControls();
+            renderStack();
+            renderTools();
+            applyCurrentSettings();
+          }
+          return fresh;
+        },
+        getActiveTool: () => activeTool,
+        setActiveTool(tool) {
+          const tab = toolTabs.find(item => item.dataset.tool === tool);
+          if (tab) { tab.click(); return true; }
+          return false;
+        },
+        openBottomAdvancedCurve(channel = 'ls') {
+          setBottomOpen(true);
+          colorUI.bottomTool = 'curves';
+          colorUI.advanced = channel;
+          const bottomContent = queryUI('.bottom-drawer-content');
+          if (bottomContent) colorUI.mountBottom(bottomContent);
+          return true;
+        },
+        openPerformanceSettings() {
+          appShell.openSettings('performance');
+          return true;
+        },
+        isSettingsOpen(page = null) {
+          const open = !!appShell.dialog?.open;
+          if (!open) return false;
+          return page ? appShell.dialog.dataset.page === page : true;
+        },
+        getPresetCount: () => presets.length,
+        getPresets: () => presets,
+        hasRawDelta: work => !!work && RawDeltaWork.has(work),
+        query: selector => queryUI(selector),
+        queryAll: selector => queryUIAll(selector),
+      });
+    }
+    if(window.editorMode==='demo')catalogReady.then(async()=>{
       if(photoSelection)return;
       let id;
+      const params=new URLSearchParams(window.location.search);
+      const tutorialId=params.get('tutorial');
+      if(tutorialId&&demoTutorialIds.has(tutorialId))return;
+      const requestedPhoto=params.get('photo');
+      if(requestedPhoto){
+        const loaded=await ensureDemoPhotoLoaded(requestedPhoto);
+        if(loaded&&!photoSelection){
+          const node=thumbnailManager.rows.get(requestedPhoto)?.node;
+          if(node){if(node.hidden)selectLibrarySource('all');node.click();return;}
+        }
+      }
       try{id=localStorage.getItem('active-photo');}catch{return;}
       const node=thumbnailManager.rows.get(id)?.node;
       if(node&&!node.hidden)node.click();
