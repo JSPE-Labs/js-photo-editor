@@ -19,8 +19,23 @@
     return downloadBaseUrl?.replace(/\/+$/, '') || (pathname?.startsWith('/editor/') ? '/editor' : '');
   }
 
-  function createOrtLoader({ runtime, basePath = resolveAssetBase(), importModule = url => import(url) }) {
-    return async ({ signal, onProgress, budget }) => {
+  function resolveWorkerAssets({ basePath = resolveAssetBase(), origin = globalThis.location?.href } = {}) {
+    const prefix = basePath.replace(/\/+$/, '');
+    const localVendor = new URL(prefix + vendor, origin);
+    const workerUrl = new URL(prefix + '/ai-ort-worker.mjs', origin);
+    if (globalThis.location?.origin && (localVendor.origin !== globalThis.location.origin || workerUrl.origin !== globalThis.location.origin)) {
+      throw Error('Expected local ORT modules');
+    }
+    return {
+      workerUrl: workerUrl.href,
+      ortModuleUrl: new URL('ort.webgpu.min.mjs', localVendor).href,
+      wasmMjsUrl: new URL('ort-wasm-simd-threaded.asyncify.mjs', localVendor).href,
+      wasmManifestId: ASYNCIFY_WASM_MANIFEST.modelId,
+    };
+  }
+
+  function createOrtLoader({ runtime, basePath = resolveAssetBase(), importModule = url => import(url), useWorker = typeof Worker === 'function' }) {
+    const loader = async ({ signal, onProgress, budget }) => {
       if (globalThis.ort?.InferenceSession?.create && globalThis.ort.Tensor) return globalThis.ort;
       const wasmBinary = await runtime.loadModelBytes(ASYNCIFY_WASM_MANIFEST.modelId, { signal, onProgress });
       signal?.throwIfAborted();
@@ -34,6 +49,8 @@
       });
       return ort;
     };
+    loader.getWorkerConfig = () => useWorker ? resolveWorkerAssets({ basePath }) : null;
+    return loader;
   }
 
   async function probeModelHost({ fetch = globalThis.fetch, baseUrl = resolveAssetBase(), signal } = {}) {
@@ -44,5 +61,5 @@
     return { available: data.available === true, ortWasmAvailable: data.ortWasmAvailable === true,
       models: data.models ?? data.modelCount ?? 0 };
   }
-  return Object.freeze({ ORT_VERSION, ASYNCIFY_WASM_MANIFEST, resolveAssetBase, createOrtLoader, probeModelHost });
+  return Object.freeze({ ORT_VERSION, ASYNCIFY_WASM_MANIFEST, resolveAssetBase, resolveWorkerAssets, createOrtLoader, probeModelHost });
 });

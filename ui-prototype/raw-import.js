@@ -6,9 +6,9 @@
   };
   const extension=/\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw|3fr|iiq|rwl|kdc|mos)$/i;
   const maxFileBytes=256*1024*1024;
-  // Only scene DNG gets the larger envelope. Legacy decode, mobile and
-  // browser raster imports keep their existing file-size limits.
-  const sceneFileLimit=name=>/\.dng$/i.test(name)?512*1024*1024:maxFileBytes;
+  // Only scene DNG gets the larger envelope (a 45–61 MP 32-bit Linear DNG is 515–700 MiB).
+  // Legacy decode, mobile and browser raster imports keep their existing file-size limits.
+  const sceneFileLimit=name=>/\.dng$/i.test(name)?1024*1024*1024:maxFileBytes;
   function decode(file,options={}) {
     if(!extension.test(file.name))return Promise.reject(Error(t('raw.import.file.error', null, 'RAW 파일을 선택하세요.')));
     if(file.size>maxFileBytes)return Promise.reject(Error(t('raw.import.size.error', null, '현재 RAW 파일 제한은 256 MiB입니다.')));

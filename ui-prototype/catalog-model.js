@@ -39,6 +39,18 @@
     for(const c of doc.collections)if(names(c.name)!==c.name||!Array.isArray(c.assetIds)||c.assetIds.some(a=>!assets.has(a))||new Set(c.assetIds).size!==c.assetIds.length)fail(t('catalog.model.collectionError', null, '컬렉션 값 또는 참조가 올바르지 않습니다.'));
     return doc;
   }
+  function isLegacyDemoSeed(asset){
+    if(!asset||typeof asset.assetId!=='string'||!asset.assetId.startsWith('jspe-seed:'))return false;
+    const seedKey=asset.identity?.seedKey;
+    if(typeof seedKey!=='string'||!/^(photo|raw-default|demo)-\d{3}$/.test(seedKey))return false;
+    if(asset.assetId!==`jspe-seed:${seedKey}`)return false;
+    if(asset.jspeLibrary?.direct)return false;
+    if(asset.identity?.sha256)return false;
+    if(asset.fileHandle||asset.sourcePath)return false;
+    const locators=Array.isArray(asset.locators)?asset.locators:[];
+    if(locators.some(loc=>loc?.rootId&&loc.rootId!=='seed-library'))return false;
+    return true;
+  }
   function create(catalogId=uuid()){return {schemaVersion:schema?.currentVersion('catalog')??1,catalogId,revision:0,assets:[],annotations:{},tags:[],collections:[],extensions:{}};}
   function register(doc,photo,{sha256,assetId=uuid(),seed=false}={}){
     if(photo.isVirtualCopy)fail(t('catalog.model.registerCopy', null, '가상 사본을 별도 원본으로 등록할 수 없습니다.'));
@@ -144,5 +156,5 @@
   }
   function legacyLoad(value){const input=typeof value==='string'?JSON.parse(value):clone(value);if(Array.isArray(input)){const doc=create();for(const photo of input)register(doc,photo,{seed:true});return validate(doc);}return validate(input);}
   function serialize(doc){return JSON.stringify(validate(doc),null,2);}
-  return {createVirtualCopy,listVirtualCopies,deleteVirtualCopy,deletePhoto,sourceAssetId,create,validate,load,loadWithMeta,serialize,register,annotation,patch,patchMany,addTag,collection,names};
+  return {createVirtualCopy,listVirtualCopies,deleteVirtualCopy,deletePhoto,sourceAssetId,isLegacyDemoSeed,create,validate,load,loadWithMeta,serialize,register,annotation,patch,patchMany,addTag,collection,names};
 });

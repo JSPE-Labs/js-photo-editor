@@ -639,6 +639,16 @@
     let blinkSuspected = false;
     let embedding = null;
     let backend = 'classical';
+    let modelError = null;
+    const recordModelErr = (stage, err) => {
+      if (!modelError) {
+        modelError = {
+          stage,
+          code: err?.code || 'AI_INFERENCE_FAILED',
+          message: err?.message || String(err),
+        };
+      }
+    };
 
     if (useModels && aiRuntime) {
       const faceModel = models.face || 'yunet-2023mar-v1';
@@ -685,6 +695,7 @@
         }
       } catch (err) {
         if (err?.name === 'AbortError' || err?.code === 'AI_ABORTED') throw err;
+        recordModelErr('face', err);
         // Keep classical sharpness/descriptor intact if optional face model is unavailable.
       }
 
@@ -717,6 +728,7 @@
         }
       } catch (err) {
         if (err?.name === 'AbortError' || err?.code === 'AI_ABORTED') throw err;
+        recordModelErr('embedding', err);
       }
     }
 
@@ -733,7 +745,7 @@
       analyzerVersion,
     };
     if (resultCache && cacheKey && (!useModels || embedding)) await resultCache.set(cacheKey, record);
-    return { ...record, photoId, captureTimeMs, fromCache: false };
+    return { ...record, ...(modelError ? { modelError } : {}), photoId, captureTimeMs, fromCache: false };
   }
 
   return Object.freeze({

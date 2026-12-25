@@ -54,9 +54,36 @@ function gemm(k,n,fold=false) {
 const stripeRows=64;
 const bindingTableSha256='31410d52c53be54a9b60d5c03210ee132161e490c76bce17b628b37637d7e2c7';
 const MAX_DISPATCHES_PER_SUBMIT=24;
+const CONSERVATIVE_DISPATCHES_PER_SUBMIT=8;
 const GPU_INIT_TIMEOUT_MS=15000;
 const GPU_SUBMIT_TIMEOUT_MS=30000;
 const GPU_MAP_TIMEOUT_MS=60000;
+
+export function isIntegratedGpuAdapter(info){
+  if(!info||typeof info!=='object')return false;
+  if(info.isFallbackAdapter)return true;
+  const vendor=String(info.vendor||'').toLowerCase();
+  const desc=String(info.description||'').toLowerCase();
+  const arch=String(info.architecture||'').toLowerCase();
+  const dev=String(info.device||'').toLowerCase();
+  const text=`${vendor} ${desc} ${arch} ${dev}`;
+  if(/\b(nvidia|geforce|rtx|gtx|quadro|tesla|titan)\b/.test(text))return false;
+  if(/\b(rx\s*\d{3,4}|radeon\s+pro|radeon\s+vii|firepro|instinct|w\d{4})\b/.test(text))return false;
+  if(/\barc(?:\(tm\))?\s*(?:[ab][357]\d{2}|pro\s*[ab]?\d{2,3})\b/.test(text))return false;
+  if(/\b(intel|uhd|iris|hd\s*graphics|xe\s*graphics|arc\(tm\)\s*graphics|alder|raptor|meteor|lunar|arrow|tiger|ice|comet|coffee)\b/.test(text))return true;
+  if(/\b(amd|radeon|ati)\b/.test(text)){
+    if(/radeon\(tm\)\s*graphics|\bradeon\s+graphics\b|\bvega\s*\d|\b[678]\d0m\b|\b(cezanne|rembrandt|phoenix|hawk\s*point|strix|renoir|lucienne|barcelo|mendocino|picasso|raven)\b/.test(text))return true;
+    // Generic AMD adapter with no discrete RX/Pro model identifier is treated conservatively as iGPU.
+    if(!desc||desc==='amd'||/^amd\s+radeon(?:\(tm\))?\s*graphics?$/i.test(desc.trim()))return true;
+  }
+  if(/\b(microsoft\s+basic|warp|swiftshader|llvmpipe|qualcomm|adreno|mali)\b/.test(text))return true;
+  return false;
+}
+
+export function selectDispatchChunkSize(mode,adapterInfo){
+  if(mode==='mini'||mode==='nano'||isIntegratedGpuAdapter(adapterInfo))return CONSERVATIVE_DISPATCHES_PER_SUBMIT;
+  return MAX_DISPATCHES_PER_SUBMIT;
+}
 
 function withTimeout(promise,ms,message,code){
   let timer;
@@ -139,6 +166,7 @@ export class WebDirectMixedAinr {
       const d=await withTimeout(devicePromise,GPU_INIT_TIMEOUT_MS,'WebGPU requestDevice timed out','WEB_NR_GPU_TIMEOUT');
       if(this.closed){d.destroy();throw Error('Mixed session closed');}
       this.device=d;
+      this.maxDispatchesPerSubmit=selectDispatchChunkSize(this.mode,adapter.info);
       this.engine=createEngine(d,this);
       await this.engine.uploadWeights();
       this.pending.clear();
@@ -147,7 +175,8 @@ export class WebDirectMixedAinr {
         computeQualified:false,available:false,parameters:136,parameterF16:74,parameterF32:62,
         parameterBytes:this.parameterBytes,f16DeviceSupport:true,offsetSamplingFinalSum:'F32',
         bindingLimitBytes:d.limits.maxStorageBufferBindingSize,workingBudgetBytes:this.workingBudgetBytes,
-        stripeRows,neighbourRows:16,adapterInfo:{vendor,architecture,description}});
+        stripeRows,neighbourRows:16,maxDispatchesPerSubmit:this.maxDispatchesPerSubmit,
+        adapterInfo:{vendor,architecture,description}});
     }catch(error){this.free();throw error;}
   }
   async infer_tile(input,height,width){
@@ -520,11 +549,12 @@ function createEngine(d,session) {
       d.queue.writeBuffer(plan.input,0,x);
     });
     const {output,read,commands}=plan;
+    const chunkSize=Math.max(1,session.maxDispatchesPerSubmit||MAX_DISPATCHES_PER_SUBMIT);
     // Submit compute dispatches in bounded chunks so WDDM can preempt between
     // command buffers instead of holding the GPU in one monolithic pass.
-    for(let offset=0;offset<commands.length;offset+=MAX_DISPATCHES_PER_SUBMIT){
+    for(let offset=0;offset<commands.length;offset+=chunkSize){
       if(session.closed||failure)throw failure||Error('Mixed session closed');
-      const end=Math.min(offset+MAX_DISPATCHES_PER_SUBMIT,commands.length);
+      const end=Math.min(offset+chunkSize,commands.length);
       const isLast=end===commands.length;
       await checked(()=>{
         const e=d.createCommandEncoder(),pass=e.beginComputePass();

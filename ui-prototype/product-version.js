@@ -3848,6 +3848,44 @@
         "recordSha256": "7b4bb44db47996a1e8dd13a6b9f974522cfa956dbed97c28ca41df33b804a2ae"
       }
     }
+  },
+  {
+    "version": "0.40.1",
+    "date": "2026-12-25",
+    "suffix": "A",
+    "integrationId": "v0401-ai-ainr-dng-desktop-fixes",
+    "baseCommit": "0add3ded07ebbcb1d12c49c10722de59f1004e71",
+    "bump": "patch",
+    "components": {
+      "ui": {
+        "version": "0.17.1",
+        "recordSha256": "af1aa6101c37c941dd18b071036119882d17be3102e6049df81deff1188b264b"
+      },
+      "edit": {
+        "version": "0.13.1",
+        "recordSha256": "273292d2d935424c47ad3ef20fc6f3f0debac34437daf36bbd5d79747fd836d8"
+      },
+      "image": {
+        "version": "0.26.1",
+        "recordSha256": "53ea0aa85a8f9a659150a0c302ce27c35cec45c3c8b1056bc097cd17959d0cd5"
+      },
+      "render": {
+        "version": "0.16.1",
+        "recordSha256": "ac71aa5b558659fefa9188faca86cac14df5779b0e2a02fe3533b34b50d408c3"
+      },
+      "io": {
+        "version": "0.22.1",
+        "recordSha256": "0bd833bd7108ffa5573f28b20c826680b983bd04b37bcd8f5bd20506c0266e2d"
+      },
+      "web": {
+        "version": "0.12.1",
+        "recordSha256": "342e7c0c6a23d321f4b8b714fc87675373c5304a3a3b8b8d77e0ca89d310e415"
+      },
+      "windows": {
+        "version": "0.15.1",
+        "recordSha256": "973c18dfb034e640f90c9b4ae89327ffab4fee8c249c15532ab5708e31e0bd50"
+      }
+    }
   }
 ].map(Object.freeze));
   const current = releases.at(-1) || null;

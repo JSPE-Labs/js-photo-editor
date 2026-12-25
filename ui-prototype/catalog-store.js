@@ -269,6 +269,42 @@
       for(const [id,key] of this.bindings)if(removed.includes(key))this.bindings.delete(id);
       return removed;
     }
+    async pruneLegacyWorkSeeds(){
+      return this.enqueue(async()=>{
+        for(let attempt=0;attempt<2;attempt++){
+          if(this.readOnly||this.pending||!this.document)return [];
+          const obsolete=this.document.assets.filter(M.isLegacyDemoSeed);
+          if(!obsolete.length)return [];
+          const draft=structuredClone(this.document),expected=draft.revision,removed=[];
+          for(const {assetId} of obsolete)removed.push(...M.deletePhoto(draft,assetId));
+          draft.revision=expected+1;
+          M.validate(draft);
+          try{
+            await this.adapter.commit(draft,expected);
+          }catch(error){
+            if(error?.code==='CONFLICT'){
+              try{
+                const latest=await this.adapter.read();
+                if(latest!=null){
+                  const loaded=M.loadWithMeta(latest).value;
+                  if(loaded.catalogId!==this.document.catalogId||loaded.revision>this.document.revision){
+                    this.document=loaded;this.savedDocument=structuredClone(loaded);this.emit();
+                  }
+                }
+              }catch(syncError){this.setError(syncError);this.emit();throw syncError;}
+              if(attempt===0)continue;
+              return [];
+            }
+            this.setError(error);this.emit();throw error;
+          }
+          this.document=draft;this.savedDocument=structuredClone(draft);this.error=null;
+          for(const [id,key] of this.bindings)if(removed.includes(key))this.bindings.delete(id);
+          this.channel?.postMessage({revision:draft.revision});this.emit();
+          return removed;
+        }
+        return [];
+      });
+    }
     get(photoId){const a=M.annotation(this.document,this.assetId(photoId));return {...a,tags:structuredClone(a.tagIds.map(id=>this.document.tags.find(t=>t.tagId===id)).filter(Boolean))};}
     async change(mutator){return this.enqueue(async()=>{
       if(this.readOnly)throw this.error||Error(t('catalog.store.readOnly', null, '카탈로그가 읽기 전용입니다.'));if(this.pending)throw Error(t('catalog.store.dirty', null, '저장되지 않은 변경이 있습니다. 먼저 재시도하거나 사본을 저장하세요.'));

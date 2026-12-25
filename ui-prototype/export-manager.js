@@ -348,7 +348,7 @@
       for(const key of ['iptc','xmp','gps'])this.field(key).closest('label').hidden=dng;
       if(dng){
         const range=o.bitDepth===16?t('export.dng.integerHint', null, '16bit는 0~1로 제한합니다. 음수와 1 초과 값은 32bit float를 선택하세요.'):t('export.dng.floatHint', null, '32bit float는 음수와 1 초과 값을 보존합니다.');
-        this.find('.export-color-hint').textContent=range+t('export.dng.reopenHint', null, ' JSPE에서 다시 열려면 압축 안 함과 256MiB 이하 파일을 사용하세요.');
+        this.find('.export-color-hint').textContent=range+t('export.dng.reopenHint', null, ' 외부 앱 호환성에는 압축 안 함을 권장하며, JSPE는 압축 안 함과 Deflate를 모두 다시 열 수 있습니다.');
       }
       if(this.hasScene()&&s.format==='jpeg')this.find('.export-color-hint').textContent+=t('export.jpeg.alphaHint', null, ' JPEG은 투명도를 보존하지 않으므로 알파가 있는 원본은 다른 형식을 선택하세요.');
       this.field('icc').closest('label').hidden=color.mode!=='sdr';this.field('icc').closest('label').lastChild.textContent=t('export.icc.gamut', { gamut: ExportColor.spaces[color.gamut].name }, '출력 {gamut} 프로파일(ICC) 포함');

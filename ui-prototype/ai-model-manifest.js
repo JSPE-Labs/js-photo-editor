@@ -519,20 +519,38 @@
   function resolveEffectiveTier(preferredTier = 'auto', probe = null) {
     const mode = QUALITY_TIERS.includes(preferredTier) ? preferredTier : 'auto';
     if (mode === 'lite') return 'lite';
-    const hasWebGpu = Boolean(probe?.webgpu);
+    const hasWebGpu = Boolean(probe?.webgpu) && !probe?.webgpuDisabledForSession;
     const hasF16 = probe?.shaderF16 !== false;
-    const isFallback = Boolean(probe?.isFallback);
+    const isFallback = Boolean(probe?.isFallback || probe?.isFallbackAdapter);
     if (mode === 'high') {
       return probe && !hasWebGpu ? 'lite' : 'high';
     }
+    if (!hasWebGpu || !hasF16 || isFallback || probe?.demotedTier === 'lite') return 'lite';
     const devMemGiB = Number(globalThis.navigator?.deviceMemory) || 8;
-    return (hasWebGpu && hasF16 && !isFallback && devMemGiB >= 6) ? 'high' : 'lite';
+    if (devMemGiB < 6) return 'lite';
+    // Validation-based tiering: discrete GPUs run 'high' immediately; integrated/unknown
+    // GPUs start conservatively in 'lite' until a lightweight WebGPU validation succeeds
+    // with adequate buffer limits, without blind vendor blacklisting.
+    const gpuClass = probe?.gpuClass;
+    if (gpuClass === 'integrated' || gpuClass === 'unknown') {
+      if (!probe?.webgpuValidated) return 'lite';
+      const maxBuf = Number(probe?.adapterLimits?.maxBufferSize);
+      const maxBind = Number(probe?.adapterLimits?.maxStorageBufferBindingSize);
+      if ((Number.isFinite(maxBuf) && maxBuf < 512 * 1024 * 1024) ||
+          (Number.isFinite(maxBind) && maxBind < 256 * 1024 * 1024)) {
+        return 'lite';
+      }
+    }
+    return 'high';
   }
 
-  function selectModelId({ featureId, role, tier = 'lite', backend = 'webgpu' } = {}) {
+  function selectModelId({ featureId, role, tier = 'lite', backend = 'webgpu', shaderF16 = true } = {}) {
     const resolvedTier = tier === 'high' ? 'high' : 'lite';
-    if (featureId === 'JSPE-F051' && backend === 'wasm') {
+    if (featureId === 'JSPE-F051' && (backend === 'wasm' || shaderF16 === false)) {
       return TIER_ROUTES[resolvedTier]['JSPE-F051:upscale-wasm'];
+    }
+    if (featureId === 'JSPE-F052' && role === 'healing' && backend === 'wasm') {
+      return 'structure-patch';
     }
     const key = `${featureId}:${role}`;
     return TIER_ROUTES[resolvedTier][key] || TIER_ROUTES.lite[key] || null;

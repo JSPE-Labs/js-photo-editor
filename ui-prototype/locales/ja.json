@@ -2238,7 +2238,7 @@
   "export.srgb.hint": "sRGB ピクセルを記録し、ICC プロファイルは省略します。",
   "export.dng.integerHint": "16bitでは値が0〜1に制限されます。負の値や1を超える値を保持するには32bit floatを選択してください。",
   "export.dng.floatHint": "32bit floatは負の値や1を超える値を保持します。",
-  "export.dng.reopenHint": "JSPEで再度開くには、非圧縮かつ256MiB以下のファイルを使用してください。",
+  "export.dng.reopenHint": " 外部アプリ互換性には非圧縮を推奨します。JSPEは非圧縮とDeflateの両方を再度開けます。",
   "export.jpeg.alphaHint": "JPEGは透明度を保持できないため、アルファチャンネルを含む画像は別の形式を選択してください。",
   "export.icc.gamut": "出力 {gamut} プロファイル (ICC) を埋め込む",
   "export.compression.lossy": "非可逆",
@@ -3930,5 +3930,17 @@
   "ai.workspace.createMask": "マスクを作成",
   "ai.cull.offline": "基本解析のみ実行します。目つぶり検出と AI 類似度は利用できません。",
   "ai.mask.missing": "保存した AI マスクデータが見つかりません。",
-  "ai.cull.skipped.status": "解析できなかった写真 {count}枚"
+  "ai.cull.skipped.status": "解析できなかった写真 {count}枚",
+  "ai.gpu.unknown": "不明",
+  "ai.gpu.guidance.title": "現在のアクティブ GPU: {gpu} ({backend})",
+  "ai.gpu.guidance.steps": "高性能な外付け GPU を使うには: Windows の設定 → システム → ディスプレイ → グラフィック → Chrome → 高パフォーマンス",
+  "ai.gpu.guidance.dontShowAgain": "今後表示しない",
+  "ai.gpu.status.checking": "GPU・AI バックエンドを確認中…",
+  "ai.gpu.copyDiagnostics.label": "診断情報をコピー",
+  "ai.gpu.copyDiagnostics.copied": "診断情報をコピーしました",
+  "ai.gpu.status.unavailable": "GPU 情報なし · AI バックエンド: 未接続",
+  "ai.gpu.status.summary": "GPU: {gpu} · AI バックエンド: {backend}",
+  "ai.upscale.wasmFallback.status": "WebGPU エラーのため WASM (FP32) アップスケーリングに自動切り替えしました。",
+  "ai.heal.fallbackNotice.status": "WebGPU AI 修復の代わりにオフライン構造パッチへ自動切り替えしました。",
+  "ai.heal.preparingPreview.status": "編集プレビューを準備中…"
 }

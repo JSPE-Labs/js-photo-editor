@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import { routes as aiParts } from '../ui-prototype/ai-delivery.mjs';
 import vm from 'node:vm';
-import {adaptIndex,transforms} from './frontend-transforms.mjs';
+import {adaptIndex,adaptPhotoCatalogJson,adaptPhotoCatalogJs,transforms} from './frontend-transforms.mjs';
 import {runtimeFiles,selectRuntimeFiles,releaseNotices,selectVendorNoticeFiles,verifyRuntimeFiles,sha256,desktopRuntimeFiles,runtimeAssetName,runtimeDependencyGraph,verifyRuntimeDependencies,writeRuntimeAddition} from './runtime-manifest.mjs';
 const here=path.dirname(fileURLToPath(import.meta.url)),root=path.dirname(here);
 const config=JSON.parse(await readFile(path.join(here,'source.json'),'utf8')),ref=config.frontendCommit;
@@ -52,6 +52,8 @@ for(const name of selected){const relative=name.slice('ui-prototype/'.length),ta
   manifest.overrides[relative]={...override,sha256:sha256(bytes)};
  }
  if(relative==='index.html')bytes=Buffer.from(adaptIndex(bytes.toString('utf8')));
+ else if(relative==='photo-catalog.json')bytes=Buffer.from(adaptPhotoCatalogJson());
+ else if(relative==='photo-catalog.js')bytes=Buffer.from(adaptPhotoCatalogJs(bytes.toString('utf8')));
  await writeFile(target,bytes);
 }
 manifest.additions={};
@@ -62,23 +64,7 @@ for(const [name,entry]of Object.entries(config.sourceAdditions||{})){
   if(entry.expectedSha256&&sha256(bytes)!==entry.expectedSha256)throw Error('Fixed source addition changed: '+name);
   manifest.additions[name]=sha256(bytes);await writeRuntimeAddition(frontend,name,bytes);
 }
-const catalog=JSON.parse(await readFile(path.join(frontend,'photo-catalog.json'),'utf8'));
-const common=git('rev-parse','--path-format=absolute','--git-common-dir').toString().trim();
-const assetRoot=process.env.JSPE_SAMPLE_ASSETS||path.join(path.dirname(common),'ui-prototype/assets/photo-examples');
-await mkdir(path.join(frontend,'samples'),{recursive:true});
-for(const photo of catalog)for(const route of [photo.url,photo.thumbnail]){
- if(!/^\/samples\/photo-\d{3}(?:-thumb)?\.jpg$/.test(route))throw Error('Unexpected sample route');
- const source=path.join(assetRoot,path.basename(route));if(!existsSync(source))throw Error(`Missing sample asset ${source}`);
- await copyFile(source,path.join(frontend,route.slice(1)));manifest.localAssets.push(route);
-}
-const rawModule=git('show',`${ref}:ui-prototype/default-raw-catalog.mjs`).toString();
-const {defaultRawInputs}=await import('data:text/javascript;base64,'+Buffer.from(rawModule).toString('base64'));
-const routes={};
-for(const input of defaultRawInputs){routes[`/raw-samples/${input.id}.arw`]={path:input.source,mime:'application/octet-stream'};routes[`/raw-samples/${input.id}.jpg`]={path:input.jpeg,mime:'image/jpeg'};}
-try{const inventory=JSON.parse(git('show',`${ref}:ui-prototype/evidence/real-photo-catalog.json`).toString());
- for(const p of catalog){const item=inventory.entries.find(e=>e.id===p.id&&e.filename===p.filename);if(item)routes[`/originals/${p.id}.jpg`]={path:item.source,mime:'image/jpeg'};}
-}catch{ /* A build without this optional inventory can still edit bundled previews. */ }
-await writeFile(path.join(frontend,'local-inputs.json'),JSON.stringify({raw:defaultRawInputs,routes,aiParts:Object.fromEntries(aiParts)},null,2));
+await writeFile(path.join(frontend,'local-inputs.json'),JSON.stringify({raw:[],routes:{},aiParts:Object.fromEntries(aiParts)},null,2));
 for(const name of desktopRuntimeFiles)await copyFile(path.join(here,name),path.join(frontend,name));
 manifest.runtimeDependencies=runtimeDependencyGraph(config.runtimeDependencies,names);
 const dependencies=await verifyRuntimeDependencies(frontend,manifest.runtimeDependencies);

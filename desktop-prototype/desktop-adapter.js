@@ -65,6 +65,16 @@ if (pinnedMark && !document.querySelector('[data-home-link]')) {
     info.prepend(item);
   });
 }
+// Ensure the empty-workspace demo link opens the external browser even on pinned frontends.
+const startDemoLink = document.querySelector('.work-start a[href="/editor/?demo=1"]');
+if (startDemoLink && !startDemoLink.dataset.desktopDemoBound && window.__TAURI__?.core?.invoke) {
+  startDemoLink.dataset.desktopDemoBound = '1';
+  startDemoLink.href = 'https://jspe.app/editor/?demo=1';
+  startDemoLink.addEventListener('click', event => {
+    event.preventDefault();
+    window.__TAURI__.core.invoke('desktop_open_homepage', { demo: true }).catch(console.error);
+  });
+}
 // Host raw-source workers in the window; custom-protocol nested workers fail here.
 globalThis.PhotoExportPlatform=Object.freeze({rawSourceOwner:'window'});
 (async()=>{
@@ -80,27 +90,23 @@ globalThis.PhotoExportPlatform=Object.freeze({rawSourceOwner:'window'});
  document.documentElement.dataset.desktopBuild=info.commit;
  if(!window.__JSPE_SELF_TEST__)return;
  const checks=[],record=(name,passed,detail)=>{checks.push({name,passed,detail});if(!passed)throw Error(name);};
- const wait=async fn=>{const until=performance.now()+90000;while(!fn()){if(performance.now()>until)throw Error('Desktop verification timeout');await new Promise(r=>setTimeout(r,20));}};
  let error;
  try{
   record('secure isolated desktop origin',isSecureContext&&crossOriginIsolated&&typeof SharedArrayBuffer==='function',{origin:location.origin,isSecureContext,crossOriginIsolated});
   record('merged controls loaded',!!window.PhotoCatalog&&!!window.ExportSettings&&!!window.RawRegionProvider);
+  record('desktop starts in clean work mode',window.editorMode==='work'&&Array.isArray(window.PhotoSamples)&&window.PhotoSamples.length===0,{editorMode:window.editorMode,samples:window.PhotoSamples?.length});
   await catalogReady;
-  const probeId=window.PhotoSamples[0].id;
+  const start=document.querySelector('.work-start');
+  record('empty workspace start panel visible',!!start&&!start.hidden&&document.querySelectorAll('.sample').length===0);
+  const tagId='jspe-desktop-self-test',tagName='jspe-desktop-self-test';
   const reopening=localStorage.getItem('jspe-desktop-reopen')==='seeded';
   if(reopening){
-   record('catalog survives process restart',catalogStore.get(probeId).rating===3);
+   record('catalog survives process restart',catalogStore.document.tags.some(t=>t.tagId===tagId&&t.name===tagName));
   }else{
-   await catalogStore.patch(probeId,{rating:3});
+   await catalogStore.change(doc=>{if(!doc.tags.some(t=>t.tagId===tagId))doc.tags.push({tagId,name:tagName});});
    localStorage.setItem('jspe-desktop-reopen','seeded');
-   record('catalog persistence seeded',catalogStore.get(probeId).rating===3);
+   record('catalog persistence seeded',catalogStore.document.tags.some(t=>t.tagId===tagId&&t.name===tagName));
   }
-  const raws=Array.from(document.querySelectorAll('.sample')).filter(s=>s.dataset.label.endsWith('.ARW'));
-  record('default RAW entries available',raws.length>=3,{count:raws.length});
-  raws[0].click();await wait(()=>!!rawSources.get(raws[0].dataset.photoKey)?.metadata&&Number(liveImage.dataset.renderVersion)===previewVersion);
-  record('actual RAW decode reached native desktop window',rawSources.get(raws[0].dataset.photoKey).metadata.camera_model==='ILCE-6600');
-  const exposure=document.querySelector('[data-setting="exposure"]');exposure.value='.3';exposure.dispatchEvent(new Event('input',{bubbles:true}));await wait(()=>Number(liveImage.dataset.renderVersion)===previewVersion);
-  record('editing result published',currentWork().steps[0].settings.exposure===.3,{backend:liveImage.dataset.renderBackend});
   localStorage.setItem('jspe-desktop-probe','desktop-storage');record('desktop origin storage',localStorage.getItem('jspe-desktop-probe')==='desktop-storage');localStorage.removeItem('jspe-desktop-probe');
  }catch(e){error=String(e.stack||e);if(!checks.some(c=>!c.passed))checks.push({name:'verification execution',passed:false});}
  const result={commit:info.commit,population:checks.length,passed:checks.filter(c=>c.passed).length,failed:checks.filter(c=>!c.passed).length,checks,error,userAgent:navigator.userAgent};

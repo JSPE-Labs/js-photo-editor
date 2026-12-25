@@ -1360,6 +1360,24 @@
 :root body :is(.settings-note,.tool-note) {color:var(--ui-text-muted)}
 :root body button:not(:disabled){cursor:pointer}
 :root body button:disabled {cursor:default}
+.jspe-gpu-guidance-banner {
+  position:fixed; top:38px; right:16px; z-index:20; max-width:min(440px,calc(100vw - 32px));
+  padding:12px 14px; border:1px solid var(--ui-border-strong,#555); border-radius:6px;
+  background:var(--ui-bg-surface,#272727); color:var(--ui-text-normal,#ddd);
+  box-shadow:0 8px 28px rgba(0,0,0,.45); font:12px/1.45 system-ui,sans-serif;
+  display:grid; gap:6px;
+}
+body:has(dialog[open]) .jspe-gpu-guidance-banner { display:none; }
+.jspe-gpu-guidance-title { color:var(--ui-text-title,#f2f2f2); font-size:12px; }
+.jspe-gpu-guidance-steps { margin:0; color:var(--ui-text-muted,#aaa); font-size:11px; }
+.jspe-gpu-guidance-actions { display:flex; justify-content:flex-end; gap:6px; margin-top:2px; }
+.ai-gpu-status-bar {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+  margin:6px 0 8px; padding:6px 8px; border:1px solid var(--ui-border-soft,#3a3a3a);
+  border-radius:4px; background:var(--ui-bg-control,#2d2d2d); font:11px/1.4 system-ui,sans-serif;
+}
+.ai-gpu-status-text { color:var(--ui-text-muted,#bbb); min-width:0; overflow-wrap:anywhere; }
+.ai-copy-diagnostics { flex:none; font-size:11px; }
 ::-webkit-scrollbar {width:5px;height:5px}
 ::-webkit-scrollbar-thumb {background:#626262;border-radius:3px}
   </style>
@@ -1759,7 +1777,10 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       ? new window.IndexedCatalogAdapter('jspe-photo-catalog-demo-v1') : undefined);
     const rawDefaults=RawDefaultProfile.library(localStorage,StorageSchema,()=>presets);
     const catalogReady = Promise.all([catalogStore.init(samplePhotos),rawDefaults.ready]).then(async ([store])=>{
-      try { await window.demoAssets?.pruneCatalog(store); }
+      try {
+        await window.demoAssets?.pruneCatalog(store);
+        if (window.editorMode === 'work' && !store.readOnly) await store.pruneLegacyWorkSeeds();
+      }
       catch (error) { showProcessingError(error); }
       return store;
     });
@@ -2914,6 +2935,8 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       if(id&&(await nrResults(id,imageWork.get(id))).length)return;
       if(selectedSample===sample&&!modelPaused&&state.provider===mixed&&!state.ready&&state.preparable&&state.capability?.runtimeCandidate?.ready!==false)loadDefaultNRModel(mixed);
     }
+    const lastRawNRErrors = new Map();
+    window.jspeDiagnostics = window.jspeDiagnostics || { ainr: { lastError: null } };
     function mountLocalNR(container,work,store){
       const id=selectedSample?.dataset.photoKey,file=rawSources.get(id)?.file;
       if(!file){
@@ -3014,10 +3037,11 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if(fallbackBlocked)status.textContent=t('ai.status.cpuBlocked', null, '자동 CPU 전환이 꺼져 있습니다. 실행 모드를 직접 선택하세요.');
         if(state?.provider&&!state.rows.some(row=>row.pending)&&compare)compare.select(cached||results[0]);
         if(modelError&&!modelPending&&!cached)status.textContent=modelError;
+        else if(lastRawNRErrors.has(id)&&!busy&&!preparing){status.dataset.ready='false';status.textContent=lastRawNRErrors.get(id);}
       };
       const refresh=()=>selector.refresh(rawNRModeChosen?rawNRMode:'legacy',rawNRProviderPreference,render,hardware?.mode);
       function changeSelection(){
-        rawNRChoiceRevision++;selector.invalidate();modelError='';
+        rawNRChoiceRevision++;selector.invalidate();modelError='';lastRawNRErrors.delete(id);
         render(null);void prepare();
       }
       mode.onchange=()=>{
@@ -3045,8 +3069,8 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         catch(error){if(current()&&error.name!=='AbortError')modelError=t('ai.model.invalid', null, '지원되는 Web 모델 파일을 선택하세요.');}
         finally{if(modelOwner===modelAborter)modelOwner=null;modelPending=false;modelAborter=null;if(current())await refresh();}
       };
-      off.onclick=()=>{rawNRPreparation=null;return applyRawDelta({strength:0}).catch(e=>showStackHint(e.message,true));};cancel.onclick=()=>{if(modelPending){modelAborter?.abort();rawNRChoiceRevision++;modelPending=false;}cancelPhotoNR(true);renderTools(true);};
-      apply.onclick=async()=>{if(defaultNRModel?.error)modelError='';if(modelError&&!cachedFor(selection)){showStackHint(modelError,true);return;}const strength=section.querySelector('[data-nr-strength]').valueAsNumber;if(!Number.isFinite(strength)||strength<0||strength>200){showStackHint(t('ai.strength.invalid', null, '강도를 0~200%로 입력하세요.'),true);return;}if(strength===0){await off.onclick();return;}if(!ACSDefaultPolicy.ainrEligibility(acsDeviceInfo).eligible){showStackHint(rawNRDeviceMessage(),true);return;}
+      off.onclick=()=>{rawNRPreparation=null;lastRawNRErrors.delete(id);return applyRawDelta({strength:0}).catch(e=>showStackHint(e.message,true));};cancel.onclick=()=>{if(modelPending){modelAborter?.abort();rawNRChoiceRevision++;modelPending=false;}cancelPhotoNR(true);renderTools(true);};
+      apply.onclick=async()=>{lastRawNRErrors.delete(id);if(defaultNRModel?.error)modelError='';if(modelError&&!cachedFor(selection)){showStackHint(modelError,true);return;}const strength=section.querySelector('[data-nr-strength]').valueAsNumber;if(!Number.isFinite(strength)||strength<0||strength>200){showStackHint(t('ai.strength.invalid', null, '강도를 0~200%로 입력하세요.'),true);return;}if(strength===0){await off.onclick();return;}if(!ACSDefaultPolicy.ainrEligibility(acsDeviceInfo).eligible){showStackHint(rawNRDeviceMessage(),true);return;}
         let chosen=selection;
         const runtime=chosen?.provider,selectedMode=rawNRMode;
         if(rawNRPreparation||activeNRTask||rawDeltaJob||(!chosen?.ready&&!cachedFor(chosen)&&!canLoad(chosen))||chosen.mode!==selectedMode||!AINRRuntime.registered(runtime))return;
@@ -3108,10 +3132,14 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
                 {signal,progress,task:job,selectionCurrent:()=>current()&&(!executionSelection||currentCaptured(executionSelection))}));
               return true;
             }catch(error){
-              if(error.code==='NR_PROFILE_UNSUPPORTED'&&runtime.modelKind==='selected-mixed'&&current()){
+              if(error?.name!=='AbortError'){
+                const message=error?.message||String(error);
+                const sanitize=window.JspeAIRuntime?.sanitizeDiagnosticMessage||(v=>String(v||''));
+                window.jspeDiagnostics.ainr.lastError={code:error?.code||'WEB_NR_EXECUTION',message:sanitize(message),at:Date.now()};
+                lastRawNRErrors.set(id,message);
                 const note=container.querySelector('[data-nr-status]');
-                if(note){note.dataset.ready='false';note.textContent=error.message;}
-                showStackHint(error.message,true);
+                if(note){note.dataset.ready='false';note.textContent=message;}
+                showStackHint(message,true);
               }
               throw error;
             }finally{
@@ -4366,7 +4394,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
               if(current()){liveImage.dataset.analysisError=error.message;publish(null);}
             }finally{liveProgress.end(operation);if(current())queueDetailPreview();}
           });
-        } catch (error) { liveProgress.end(operation,error);if(version!==previewVersion||selectedSample!==sample)return;clearUnconfirmedPreview(sample,error);if(error.name==='AbortError'){if(rawSources.has(sample.dataset.photoKey))workProfileFailures.set(sample.dataset.photoKey,{work:currentWork(),file:rawSources.get(sample.dataset.photoKey)?.file,error});refreshWorkStatus();return;}console.error('Preview rendering failed', error);workExecutionErrors.set(sample.dataset.photoKey,error);refreshWorkStatus();showStackHint(t('liveView.open.failed', {error:error.message || error}, '사진을 열지 못했습니다: {error}'),true); }
+        } catch (error) { liveProgress.end(operation,error);if(version!==previewVersion||selectedSample!==sample)return;clearUnconfirmedPreview(sample,error);if(error.name==='AbortError'){if(rawSources.has(sample.dataset.photoKey))workProfileFailures.set(sample.dataset.photoKey,{work:currentWork(),file:rawSources.get(sample.dataset.photoKey)?.file,error});refreshWorkStatus();return;}console.error('Preview rendering failed', error);workExecutionErrors.set(sample.dataset.photoKey,error);refreshWorkStatus();showStackHint(t('liveView.open.failed', {error:formatErrorText(error)}, '사진을 열지 못했습니다: {error}'),true); }
       });
     }
     function frameCanvas(frame) {
@@ -4714,10 +4742,22 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     }
     let stackHintToken = 0;
     let stackHintLabel = null;
+    function formatErrorText(error) {
+      if (error == null) return '';
+      if (typeof error === 'string') return error.trim() === '[object Object]' ? 'RAW decoding failed' : error;
+      if (typeof error === 'object') {
+        const msg = typeof error.message === 'string' ? error.message.trim() : '';
+        if (msg && msg !== '[object Object]') return msg;
+        try { const text = String(error); if (text && text !== '[object Object]') return text; } catch {}
+        return 'RAW decoding failed';
+      }
+      return String(error);
+    }
     function showStackHint(message, persistent = false) {
       const token = ++stackHintToken;
       stackHintLabel = typeof message === 'function' ? message : null;
       if (stackHintLabel) message = stackHintLabel();
+      message = formatErrorText(message);
       stackHint.textContent = message;
       stackHint.hidden = !message;
       if (message && mergeSourceId === null && !persistent) setTimeout(() => {
@@ -4727,7 +4767,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         }
       }, 2000);
     }
-    function showProcessingError(error,filename='') {const message=(filename?filename+' · ':'')+error.message;showStackHint(message,true);const notice=queryUI('.processing-blocked');notice.textContent=message;notice.hidden=false;}
+    function showProcessingError(error,filename='') {const message=(filename?filename+' · ':'')+formatErrorText(error);showStackHint(message,true);const notice=queryUI('.processing-blocked');notice.textContent=message;notice.hidden=false;}
     const sceneOperationCount=work=>ColorEngine.settingsChain(work.steps,work.steps[0].id).length;
     function updateStackActions() {
       syncAutoButtons();
@@ -5140,7 +5180,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
           // An older catalog can contain edits for a tier that has not been opened yet.
           if(pendingDemoTiers.some(tier=>tier.some(p=>p.id===asset.identity?.seedKey)))continue;
           // Do not restore samples saved by the former combined beta into real work.
-          if(window.editorMode==='work'&&/^(photo|raw-default)-\d{3}$/.test(id))continue;
+          if(window.editorMode==='work'&&(PhotoCatalog.isLegacyDemoSeed(asset)||asset.assetId?.startsWith('jspe-seed:')&&/^(photo|raw-default|demo)-\d{3}$/.test(id)))continue;
           if(samplePhotos.some(p=>p.id===id))continue;
           const placeholder=placeholderRestored();
           photo={id,filename:source.filename,folder:source.folder,width:source.width||300,height:source.height||200,url:placeholder,thumbnail:placeholder,restoredWork:true,format:asset.media.format};localizedThumbnails.set(photo,placeholderRestored);samplePhotos.push(photo);catalogStore.bindings.set(id,assetId);if(source.kind==='raw')rawSources.set(id,{photo,file:null});appendPhoto(photo,samplePhotos.length-1);librarySources.find(s=>s.id==='all').photoIds.push(id);
@@ -6906,6 +6946,16 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         if(action==='library')appShell.openLibrary(button,{browseSources:true});
         else appShell.libraryDialog.querySelector('[data-library-direct="'+action+'"]').click();
       };
+      const demoLink=start.querySelector('a[href="/editor/?demo=1"]');
+      if(demoLink){
+        demoLink.dataset.desktopDemoBound='1';
+        if(window.__TAURI__?.core?.invoke)demoLink.href='https://jspe.app/editor/?demo=1';
+        demoLink.addEventListener('click',event=>{
+          if(!window.__TAURI__?.core?.invoke)return;
+          event.preventDefault();
+          window.__TAURI__.core.invoke('desktop_open_homepage',{demo:true}).catch(console.error);
+        });
+      }
     }
     liveProgress.bindQueue(appShell.workQueue);
     syncUndoControls = () => appShell.refreshUndoState();
@@ -7028,37 +7078,83 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         const fit = officialFit?.canvas;
         const display = officialFit?.job?.effective;
         const mapping = display?.mappingParameters;
-        const referenceSdr = display?.previewRange === 'sdr' && display.mode === 'sdr' &&
-          display.colorSpace === 'srgb' && display.displaySpace === 'srgb' && !display.displayProfile &&
-          display.brightness === 100 && mapping?.range === 'sdr' && mapping.method === 'system' &&
-          mapping.gain === 1 && mapping.renderTransform === 'filmic';
-        if (!hasCrop && referenceSdr && scale < 1 && fit && officialFit.source === source && officialFit.version === previewVersion &&
-            fit.width >= width && fit.height >= height && PreviewCache.equal(officialFit.settings, chain) &&
-            fit === liveImage.querySelector(':scope > canvas:not(.detail-preview)')) {
+        const fitMatches = !hasCrop && scale < 1 && fit && officialFit.source === source && officialFit.version === previewVersion &&
+          fit.width >= width && fit.height >= height && PreviewCache.equal(officialFit.settings, chain) &&
+          fit === liveImage.querySelector(':scope > canvas:not(.detail-preview)');
+        const renderCanvasToRgba = raster => {
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(raster, 0, 0, width, height);
+          return { width, height, rgba: ctx.getImageData(0, 0, width, height).data };
+        };
+        const renderSceneFrameCpuToRgba = async linearFrame => {
+          const evaluated = await SceneWork.referenceAsync(linearFrame, settings, { storage: 'f32' });
+          if (cancelled()) throw new DOMException('Source changed', 'AbortError');
+          const copy = ScenePresentation.display(evaluated, { mode: 'sdr', colorSpace: 'srgb' });
+          const srgbBytes = Uint8ClampedArray.from(copy.data, v => v * 255);
+          if (copy.width === width && copy.height === height) return { width, height, rgba: srgbBytes };
+          if (typeof document !== 'undefined' && typeof ImageData !== 'undefined') {
+            const srcCanvas = document.createElement('canvas');
+            srcCanvas.width = copy.width;
+            srcCanvas.height = copy.height;
+            srcCanvas.getContext('2d').putImageData(new ImageData(srgbBytes, copy.width, copy.height), 0, 0);
+            return renderCanvasToRgba(srcCanvas);
+          }
+          // Pure JS bilinear resample fallback for non-DOM environments.
+          const out = new Uint8ClampedArray(width * height * 4);
+          for (let y = 0; y < height; y++) {
+            const sy = Math.min(copy.height - 1, Math.floor(((y + 0.5) / height) * copy.height));
+            for (let x = 0; x < width; x++) {
+              const sx = Math.min(copy.width - 1, Math.floor(((x + 0.5) / width) * copy.width));
+              const sp = (sy * copy.width + sx) * 4, dp = (y * width + x) * 4;
+              out[dp] = srgbBytes[sp]; out[dp + 1] = srgbBytes[sp + 1]; out[dp + 2] = srgbBytes[sp + 2]; out[dp + 3] = srgbBytes[sp + 3];
+            }
+          }
+          return { width, height, rgba: out };
+        };
+        const isReusableSrgbFit = () => Boolean(
+          fitMatches && !hasCrop && scale < 1 &&
+          officialFit?.canvas === fit && officialFit?.version === previewVersion && !officialFit?.job &&
+          typeof fit?.getContext === 'function' && fit.getContext('2d') &&
+          (!fit.dataset?.colorSpace || fit.dataset.colorSpace === 'srgb') &&
+          fit.dataset?.toneMapping !== 'extended' && fit.dataset?.previewRange !== 'extended'
+        );
+        if (fitMatches) {
           const snapshot = officialFit;
           const valid = () => !cancelled() && officialFit === snapshot && snapshot.version === previewVersion;
-          let raster = fit;
-          // A presented WebGPU canvas no longer owns its swap texture. Read
-          // the retained scene through the same sRGB path as the histogram.
-          if (scene) {
+          // scenePreview.gpu.analyze(snapshot.job) always maps to sRGB SDR (even on P3/wide-gamut/HDR displays).
+          const analyzableGpuJob = scene && snapshot.job && (!mapping?.renderTransform || mapping.renderTransform === 'filmic');
+          if (analyzableGpuJob) {
             const frame = await runScenePreview('analysis', valid, () => scenePreview.gpu.analyze(snapshot.job));
             if (!valid()) throw new DOMException('Source changed', 'AbortError');
             if (frame) {
-              raster = document.createElement('canvas');
+              const raster = document.createElement('canvas');
               raster.width = frame.width;
               raster.height = frame.height;
               raster.getContext('2d').putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0);
+              return renderCanvasToRgba(raster);
             }
           }
-          if (raster.getContext('2d')) {
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(raster, 0, 0, width, height);
-            return { width, height, rgba:ctx.getImageData(0, 0, width, height).data };
+          // CPU preview / WebGPU-disabled / non-scene: reuse settled sRGB SDR 2D canvas directly.
+          if (isReusableSrgbFit()) {
+            return renderCanvasToRgba(fit);
           }
+        }
+        // When WebGPU is disabled or a provisional prefit RAW (.jspefit) has not settled officialFit yet
+        // (e.g. immediately after adding an AI mask or in a compact viewport), reuse the cached linear
+        // fitEntries frame for scaled requests instead of stalling to download and demosaic the full RAW.
+        const cachedFitFrame = typeof fitEntries !== 'undefined' ? fitEntries?.get?.(source)?.frame : null;
+        const canReuseCachedFitFrame = Boolean(
+          scene && !hasCrop && cachedFitFrame && scale < 1 &&
+          cachedFitFrame.width >= width && cachedFitFrame.height >= height &&
+          !settings.some(s => s.optics?.lensfun)
+        );
+        const cpuOnlyMode = typeof v5Prefs !== 'undefined' && v5Prefs?.webGPU === false;
+        if (canReuseCachedFitFrame && (cpuOnlyMode || source.provisionalIdentity)) {
+          return renderSceneFrameCpuToRgba(cachedFitFrame);
         }
 
         if(source.provisionalIdentity)await source.ensureFile(signal);
@@ -7089,6 +7185,15 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
             }
           }
           return { width, height, rgba };
+        } catch (err) {
+          if (err?.name === 'AbortError' || err?.code === 'AI_ABORTED' || cancelled()) throw err;
+          const gpuUnavailable = ['SCENE_GPU_UNAVAILABLE', 'SCENE_GPU_LOST', 'SCENE_GPU_TIMEOUT'].includes(err?.code) ||
+            /no webgpu adapter|requires webgpu|scene gpu lost/i.test(String(err?.message || ''));
+          if (scene && gpuUnavailable) {
+            if (canReuseCachedFitFrame) return renderSceneFrameCpuToRgba(cachedFitFrame);
+            if (isReusableSrgbFit()) return renderCanvasToRgba(fit);
+          }
+          throw err;
         } finally { renderer.dispose(); }
       },
       registerDerivedPhoto: file => appShell.controller.openGalleryPhoto(file),

@@ -1,4 +1,5 @@
 import './raw-frame.js';
+import { formatRawDecodeError } from './linear-dng-reader.mjs';
 
 let source = null;
 let running = null;
@@ -32,9 +33,12 @@ async function loadScene(){
 const loading=self.name==='scene-region'?loadScene():null;
 loading?.catch(()=>{}); // Report failures through the init response below.
 const matches = message => source && message.sourceId === source.sourceId && message.generation === source.generation;
-const fail = (message,error) => self.postMessage({type:'error',sourceKey:message.sourceKey,sourceId:message.sourceId,generation:message.generation,
-  jobId:message.jobId,requestId:message.requestId,error:{name:error.name||'Error',code:error.code||'SAMPLE_FAILED',
-    message:String(error.message||error),maxOutputPixels:error.maxOutputPixels}});
+const fail = (message,error) => {
+  const formatted = formatRawDecodeError(error);
+  self.postMessage({type:'error',sourceKey:message.sourceKey,sourceId:message.sourceId,generation:message.generation,
+    jobId:message.jobId,requestId:message.requestId,error:{name:error?.name||'Error',code:error?.code||'SAMPLE_FAILED',
+      message:formatted.message,maxOutputPixels:error?.maxOutputPixels}});
+};
 
 self.onmessage = async ({data:message}) => {
   if(message.type==='warm-mosaic'&&!source&&!initializing){

@@ -17,7 +17,87 @@ import './web-nr-mixed-graph.js';
 const C=globalThis.WebNRCore;
 const hash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
 const controller=new AbortController(),{signal}=controller;
-const checkedFetch=async(path,expected)=>{const response=await fetch(path,{cache:'no-store',signal});if(!response.ok)throw Error(t('webnr.mixedWorker.assetError', { path }, 'Browser runtime asset unavailable: {path}'));const bytes=await response.arrayBuffer();if(expected&&await hash(bytes)!==expected)throw Error(t('webnr.mixedWorker.hashError', null, 'Browser runtime asset hash differs'));return bytes;};
+const checkedFetch=async(path,expected,fetchFn=fetch,abortSignal=signal)=>{
+  const response=await fetchFn(path,{cache:'no-store',signal:abortSignal});
+  if(!response.ok)throw Object.assign(Error(t('webnr.mixedWorker.assetError', { path }, 'Browser runtime asset unavailable: {path}')+` (HTTP ${response.status})`),{code:'WEB_NR_ASSET_HTTP',status:response.status});
+  const bytes=await response.arrayBuffer();
+  if(expected&&await hash(bytes)!==expected)throw Object.assign(Error(t('webnr.mixedWorker.hashError', null, 'Browser runtime asset hash differs')),{code:'WEB_NR_ASSET_HASH'});
+  return bytes;
+};
+
+export async function fetchBurnWasm(wasmPath,expectedSha256,{fetchFn=fetch,abortSignal=signal,pathname=globalThis.location?.pathname||''}={}){
+  let directError=null;
+  try{
+    return await checkedFetch(wasmPath,expectedSha256,fetchFn,abortSignal);
+  }catch(error){
+    if(abortSignal?.aborted||error.name==='AbortError')throw error;
+    directError=error;
+    // Only fall back to split static parts when single-file is missing/unavailable (e.g. HTTP 404/503 on Pages).
+    if(error.code==='WEB_NR_ASSET_HASH')throw error;
+  }
+  const prefersEditor=pathname.startsWith('/editor/');
+  const manifestPaths=prefersEditor
+    ?['/editor/web-nr/mixed-runtime-parts/manifest.json','/web-nr/mixed-runtime-parts/manifest.json']
+    :['/web-nr/mixed-runtime-parts/manifest.json','/editor/web-nr/mixed-runtime-parts/manifest.json'];
+  let manifest=null,manifestError=null;
+  for(const manifestPath of manifestPaths){
+    try{
+      const res=await fetchFn(manifestPath,{cache:'no-store',signal:abortSignal});
+      if(!res.ok){manifestError=Error(`HTTP ${res.status} (${manifestPath})`);continue;}
+      manifest=await res.json();
+      break;
+    }catch(error){
+      if(abortSignal?.aborted||error.name==='AbortError')throw error;
+      manifestError=error;
+    }
+  }
+  if(!manifest){
+    throw Object.assign(Error(`${directError.message}; split manifest unavailable: ${manifestError?.message||'not found'}`),{code:directError.code||'WEB_NR_ASSET_HTTP'});
+  }
+  if(!Array.isArray(manifest.parts)||!manifest.parts.length||manifest.parts.length>8||
+     !Number.isSafeInteger(manifest.bytes)||manifest.bytes<=0||manifest.bytes>64*1024*1024||
+     (expectedSha256&&manifest.sha256!==expectedSha256)){
+    throw Object.assign(Error(t('webnr.mixedWorker.hashError', null, 'Browser runtime asset hash differs')),{code:'WEB_NR_ASSET_HASH'});
+  }
+  const assembled=new Uint8Array(manifest.bytes);
+  let offset=0;
+  for(const part of manifest.parts){
+    const partUrl=typeof part==='string'?part:part?.url;
+    if(typeof partUrl!=='string'||!/^\/(?:editor\/)?web-nr\/mixed-runtime-parts\/part-\d{2}\.bin$/.test(partUrl)){
+      throw Object.assign(Error(t('webnr.mixedWorker.assetError', { path: String(partUrl) }, 'Browser runtime asset unavailable: {path}')),{code:'WEB_NR_ASSET_INVALID'});
+    }
+    const partBytes=new Uint8Array(await checkedFetch(partUrl,part?.sha256||null,fetchFn,abortSignal));
+    if(part?.bytes!==undefined&&partBytes.byteLength!==part.bytes){
+      throw Object.assign(Error(t('webnr.mixedWorker.hashError', null, 'Browser runtime asset hash differs')),{code:'WEB_NR_ASSET_SIZE'});
+    }
+    if(offset+partBytes.byteLength>assembled.byteLength){
+      throw Object.assign(Error(t('webnr.mixedWorker.hashError', null, 'Browser runtime asset hash differs')),{code:'WEB_NR_ASSET_SIZE'});
+    }
+    assembled.set(partBytes,offset);
+    offset+=partBytes.byteLength;
+  }
+  if(offset!==manifest.bytes){
+    throw Object.assign(Error(t('webnr.mixedWorker.hashError', null, 'Browser runtime asset hash differs')),{code:'WEB_NR_ASSET_SIZE'});
+  }
+  if(expectedSha256&&await hash(assembled)!==expectedSha256){
+    throw Object.assign(Error(t('webnr.mixedWorker.hashError', null, 'Browser runtime asset hash differs')),{code:'WEB_NR_ASSET_HASH'});
+  }
+  return assembled.buffer;
+}
+
+export function formatPrecisionError(max,relative,adapterInfo){
+  const adapterLabel=adapterInfo?[adapterInfo.vendor,adapterInfo.description||adapterInfo.architecture].filter(Boolean).join(' '):'';
+  const detail=`max=${max.toExponential(3)}, rel=${relative.toExponential(3)}${adapterLabel?', adapter='+adapterLabel:''}`;
+  return `${t('webnr.mixedWorker.precisionError', null, 'WebGPU model numerical admission failed')} (${detail})`;
+}
+
+export function combineFallbackErrors(directError,burnError){
+  return Object.assign(
+    Error(`Direct WebGPU: ${directError.message} | Burn WASM: ${burnError.message}`),
+    {code:directError.code||burnError.code||'WEB_NR_EXECUTION',directError:directError.message,burnError:burnError.message}
+  );
+}
+
 async function admit({modelBundle,runtime,request,workingBudgetBytes,disableDirect},progress){
  const start=performance.now(),engines=AINRExecution.mixedBackends;
  const probe=runtime.probe,input=new Float32Array(await checkedFetch(probe.inputPath,probe.inputSha256));
@@ -31,7 +111,7 @@ async function admit({modelBundle,runtime,request,workingBudgetBytes,disableDire
    const provider=direct?engines:runtime;
    await checkedFetch(provider.modulePath,provider.moduleSha256);
    const binding=await import(provider.modulePath);
-   if(!direct)await binding.default({module_or_path:await checkedFetch(runtime.wasmPath,runtime.wasmSha256)});
+   if(!direct)await binding.default({module_or_path:await fetchBurnWasm(runtime.wasmPath,runtime.wasmSha256)});
    mixed=await WebNRMixedGraph.prepare({...modelBundle,mode:request.execution.mode,engineModule:binding,workingBudgetBytes,signal});
    progress(t('webnr.mixedWorker.gpuPhase', null, 'WebGPU 준비'));
    const initialized=await mixed.initializeDiagnostic();
@@ -41,7 +121,11 @@ async function admit({modelBundle,runtime,request,workingBudgetBytes,disableDire
    let squared=0,energy=0,max=0;
    for(let i=0;i<actual.length;i++){const d=actual[i]-expected[i];if(!Number.isFinite(actual[i]))throw Error(t('webnr.mixedWorker.nonfiniteError', null, 'Nonfinite WebGPU probe'));max=Math.max(max,Math.abs(d));squared+=d*d;energy+=expected[i]*expected[i];}
    const relative=energy?Math.sqrt(squared/energy):Math.sqrt(squared);
-   if(max>0.0005||relative>0.0001)throw Object.assign(Error(t('webnr.mixedWorker.precisionError', null, 'WebGPU model numerical admission failed')),{code:'WEB_NR_PRECISION'});
+   if(max>0.0005||relative>0.0001){
+    const info=initialized?.adapterInfo||null;
+    console.warn('[WebNR] WEB_NR_PRECISION admission failed:',{direct,max,relative,adapterInfo:info});
+    throw Object.assign(Error(formatPrecisionError(max,relative,info)),{code:'WEB_NR_PRECISION',maxAbs:max,relativeRMSE:relative,adapterInfo:info});
+   }
    const resources={...initialized,core:256,halo:128,parameterInputClosure:mixed.parameterInputClosure,
     inputSourceSha256s:[...modelBundle.files.keys()].sort(),directFallback};
    const admission={modelCalls:1,...(direct?{moduleSha256:engines.moduleSha256}:{wasmSha256:runtime.wasmSha256}),
@@ -49,18 +133,25 @@ async function admit({modelBundle,runtime,request,workingBudgetBytes,disableDire
    return {mixed,resources,admission};
   }catch(error){mixed?.close();throw error;}
  }
+ let directError=null;
  if(primary&&!disableDirect){
   try{return await attempt(true);}
   catch(error){
    if(signal.aborted||error.name==='AbortError')throw error;
+   directError=error;
    directFallback='rejected';
-   console.warn('Direct WebGPU admission failed, retrying with Burn',error.message);
+   console.warn('Direct WebGPU admission failed, retrying with Burn:',error.message);
   }
  }
- return attempt(false);
+ try{
+  return await attempt(false);
+ }catch(burnError){
+  if(signal.aborted||burnError.name==='AbortError'||!directError)throw burnError;
+  throw combineFallbackErrors(directError,burnError);
+ }
 }
 
-self.onmessage=async({data:job})=>{
+if(typeof self!=='undefined')self.onmessage=async({data:job})=>{
  if(job.type==='cancel'){controller.abort();return;}
  try{
   if(job.type!=='infer')throw Error(t('webnr.mixedWorker.operationError', null, 'Unknown browser NR operation'));

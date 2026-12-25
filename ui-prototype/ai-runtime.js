@@ -37,6 +37,115 @@
     return error?.name === 'AbortError' || error?.code === 'AI_ABORTED';
   }
 
+  function sanitizeDiagnosticMessage(msg) {
+    return String(msg || '')
+      .replace(/[A-Za-z]:[\\/][^\s"'<>|]+/g, '<local-path>')
+      .replace(/\/(?:Users|home)\/[^\s"'<>|]+/g, '<local-path>')
+      .slice(0, 400);
+  }
+
+  function classifyGpuAdapter(info, isFallbackAdapter = false) {
+    if (isFallbackAdapter || info?.isFallbackAdapter) return 'fallback';
+    if (!info || typeof info !== 'object') return 'unknown';
+    const vendor = String(info.vendor || '').toLowerCase();
+    const desc = String(info.description || '').toLowerCase();
+    const arch = String(info.architecture || '').toLowerCase();
+    const dev = String(info.device || '').toLowerCase();
+    const text = `${vendor} ${desc} ${arch} ${dev}`.trim();
+    if (!text) return 'unknown';
+    // Discrete NVIDIA / AMD RX / Radeon Pro / Intel discrete Arc A/B/Pro.
+    if (/\b(nvidia|geforce|rtx|gtx|quadro|tesla|titan)\b/.test(text)) return 'discrete';
+    if (/\b(rx\s*\d{3,4}|radeon\s+pro|radeon\s+vii|firepro|instinct|w\d{4})\b/.test(text)) return 'discrete';
+    if (/\barc(?:\(tm\))?\s*(?:[ab][357]\d{2}|pro\s*[ab]?\d{2,3})\b/.test(text)) return 'discrete';
+    // Integrated Intel / AMD / mobile / software adapters.
+    if (/\b(microsoft\s+basic|warp|swiftshader|llvmpipe)\b/.test(text)) return 'fallback';
+    if (/\b(intel|uhd|iris|hd\s*graphics|xe\s*graphics|arc\(tm\)\s*graphics|alder|raptor|meteor|lunar|arrow|tiger|ice|comet|coffee)\b/.test(text)) {
+      return 'integrated';
+    }
+    if (/\b(amd|radeon|ati)\b/.test(text)) {
+      if (/radeon\(tm\)\s*graphics|\bradeon\s+graphics\b|\bvega\s*\d|\b[678]\d0m\b|\b(cezanne|rembrandt|phoenix|hawk\s*point|strix|renoir|lucienne|barcelo|mendocino|picasso|raven)\b/.test(text)) {
+        return 'integrated';
+      }
+      if (!desc || desc === 'amd' || /^amd\s+radeon(?:\(tm\))?\s*graphics?$/i.test(desc.trim())) {
+        return 'integrated';
+      }
+      return 'unknown';
+    }
+    if (/\b(qualcomm|adreno|mali|apple)\b/.test(text)) return 'integrated';
+    return 'unknown';
+  }
+
+  function isWebGpuPoisonError(error) {
+    if (!error) return false;
+    if (['AI_INIT_TIMEOUT', 'AI_RUN_TIMEOUT', 'AI_DEVICE_LOST', 'AI_WEBGPU_UNAVAILABLE'].includes(error.code)) {
+      return true;
+    }
+    const msg = String(error.message || '').toLowerCase();
+    return msg.includes('device lost') ||
+      msg.includes('another webgpu ep inference session is being created') ||
+      msg.includes("previous call to 'initwasm()' failed") ||
+      msg.includes('initwasm') ||
+      msg.includes('out of memory') ||
+      /\boom\b/.test(msg) ||
+      msg.includes('webgpu') ||
+      msg.includes('d3d12') ||
+      msg.includes('vk_error');
+  }
+
+  function isWasmThreadInitError(error) {
+    if (!error) return false;
+    if (error.code === 'AI_INIT_TIMEOUT' || error.code === 'AI_RUN_TIMEOUT') return true;
+    const msg = String(error.message || '').toLowerCase();
+    return msg.includes('initwasm') ||
+      msg.includes('pthread') ||
+      msg.includes('sharedarraybuffer') ||
+      msg.includes('wasm') ||
+      msg.includes('worker') ||
+      msg.includes('memory') ||
+      msg.includes('thread');
+  }
+
+  class WorkerTensor {
+    constructor(type, data, dims) {
+      this.type = type;
+      this.data = data;
+      this.dims = dims ? [...dims] : [data?.length ?? 0];
+    }
+  }
+
+  function cloneFeedData(data) {
+    if (!data) return data;
+    if (ArrayBuffer.isView(data) && typeof data.slice === 'function') return data.slice();
+    if (data instanceof ArrayBuffer) return data.slice(0);
+    return data;
+  }
+
+  function cloneBytes(data) {
+    if (!data) return null;
+    if (data instanceof Uint8Array) return data.slice();
+    if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+    return null;
+  }
+
+  function buildConservativeWebGpuLimits(adapterLimits) {
+    if (!adapterLimits) return undefined;
+    const limits = {};
+    const caps = {
+      maxBufferSize: 1024 * 1024 * 1024,
+      maxStorageBufferBindingSize: 512 * 1024 * 1024,
+      maxStorageBuffersPerShaderStage: 10,
+      maxComputeWorkgroupStorageSize: 32768,
+      maxComputeInvocationsPerWorkgroup: 1024,
+      maxComputeWorkgroupsPerDimension: 65535,
+    };
+    for (const [key, cap] of Object.entries(caps)) {
+      const val = Number(adapterLimits[key]);
+      if (Number.isFinite(val) && val > 0) limits[key] = Math.min(val, cap);
+    }
+    return Object.keys(limits).length ? limits : undefined;
+  }
+
   function throwIfAborted(signal) {
     if (signal?.aborted) {
       throw new AIRuntimeError('AI_ABORTED', t('ai.runtime.aborted.error', null, 'AI 작업이 취소되었습니다.'));
@@ -112,8 +221,13 @@
     const maxCpuThreads = Math.max(1, Math.min(fallbackThreads, Number(prefsBudget?.cpuThreads) || fallbackThreads));
     const vramBudgetPercent = Math.max(20, Math.min(80, Number(prefsBudget?.vramBudgetPercent) || DEFAULT_MAX_VRAM_FRACTION * 100));
     const targetDutyFraction = Math.max(0.1, Math.min(0.85, Number(prefsBudget?.targetDutyFraction) || 0.8));
+    const isDesktopTauriProtocol = globalThis.location?.protocol === 'jspe:' ||
+      Boolean(globalThis.__TAURI__ || globalThis.__TAURI_INTERNALS__);
     // Cap ORT WASM worker threads at 4 for memory stability and UI responsiveness while always leaving >=4 cores free.
-    const ortWasmThreads = globalThis.crossOriginIsolated ? Math.max(1, Math.min(4, maxCpuThreads)) : 1;
+    // On Desktop Tauri / WebView2 custom protocol (jspe://), nested pthread workers inside a Dedicated Worker fail/hang.
+    const ortWasmThreads = (globalThis.crossOriginIsolated && !isDesktopTauriProtocol)
+      ? Math.max(1, Math.min(4, maxCpuThreads))
+      : 1;
     return Object.freeze({
       hardwareConcurrency: hw,
       reservedCores: Math.min(RESERVED_CPU_CORES, hw - 1),
@@ -441,6 +555,18 @@
     let ortModulePromise = null;
     let ortLoader = options.ortLoader || null;
     let cachedBackendProbe = null;
+    const initTimeoutMs = Math.max(50, Number(options.initTimeoutMs) || DEFAULT_INIT_TIMEOUT_MS);
+    const defaultRunTimeoutMs = Math.max(50, Number(options.runTimeoutMs) || DEFAULT_RUN_TIMEOUT_MS);
+    const workerFactory = options.workerFactory || null;
+    const useWorkerOption = options.useWorker;
+    let webgpuDisabledForSession = false;
+    let webgpuValidated = false;
+    let demotedTier = null;
+    let wasmSingleThreadForSession = false;
+    let lastError = null;
+    const workersByBackend = new Map();
+    let workerRpcSeq = 0;
+    let inThreadWebGpuDevice = null;
     const TIER_STORAGE_KEY = demoMode ? 'jspe-ai-quality-tier-demo' : 'jspe-ai-quality-tier';
     const VALID_TIERS = ['auto', 'lite', 'high'];
     let qualityTier = (() => {
@@ -450,6 +576,26 @@
       } catch { /* ignore storage restrictions */ }
       return options.qualityTier && VALID_TIERS.includes(options.qualityTier) ? options.qualityTier : 'auto';
     })();
+
+    function recordError(code, message) {
+      lastError = {
+        code: String(code || 'AI_ERROR'),
+        message: sanitizeDiagnosticMessage(message),
+        at: Date.now(),
+      };
+      return lastError;
+    }
+
+    function disableWebGpuForSession(reason = 'WebGPU execution failed', code = 'AI_WEBGPU_DISABLED') {
+      const changed = !webgpuDisabledForSession;
+      webgpuDisabledForSession = true;
+      demotedTier = 'lite';
+      cachedBackendProbe = null;
+      recordError(code, reason);
+      if (changed) {
+        emit({ type: 'webgpu-disabled', code, message: sanitizeDiagnosticMessage(reason) });
+      }
+    }
 
     function getQualityTier() {
       return qualityTier;
@@ -474,10 +620,17 @@
           webgpu: probe.webgpu,
           shaderF16: probe.shaderF16,
           isFallback: probe.isFallbackAdapter,
+          isFallbackAdapter: probe.isFallbackAdapter,
+          gpuClass: probe.gpuClass,
+          adapterLimits: probe.adapterLimits,
+          webgpuValidated: probe.webgpuValidated,
+          webgpuDisabledForSession: probe.webgpuDisabledForSession,
+          demotedTier: probe.demotedTier,
         });
       }
-      if (qualityTier === 'lite') return 'lite';
+      if (qualityTier === 'lite' || probe.webgpuDisabledForSession) return 'lite';
       if (qualityTier === 'high') return probe.webgpu ? 'high' : 'lite';
+      if (probe.demotedTier === 'lite') return 'lite';
       return (probe.webgpu && probe.shaderF16 && !probe.isFallbackAdapter) ? 'high' : 'lite';
     }
 
@@ -487,7 +640,9 @@
       const ep = backend || probe.preferredBackend || 'wasm';
       const manifestApi = globalThis.JspeAIModelManifest;
       if (manifestApi?.selectModelId) {
-        return manifestApi.selectModelId({ featureId, role, tier: effectiveTier, backend: ep });
+        return manifestApi.selectModelId({
+          featureId, role, tier: effectiveTier, backend: ep, shaderF16: probe.shaderF16,
+        });
       }
       return null;
     }
@@ -739,7 +894,12 @@
     async function detectBackend({ refresh = false, signal } = {}) {
       throwIfAborted(signal);
       const budget = getExecutionBudget('webgpu');
-      if (!refresh && cachedBackendProbe?.budget.forceCpu === budget.forceCpu) {
+      if (!refresh && cachedBackendProbe &&
+          cachedBackendProbe.budget.forceCpu === budget.forceCpu &&
+          cachedBackendProbe.webgpuDisabledForSession === webgpuDisabledForSession &&
+          cachedBackendProbe.webgpuValidated === webgpuValidated &&
+          cachedBackendProbe.demotedTier === demotedTier &&
+          cachedBackendProbe.wasmSingleThreadForSession === wasmSingleThreadForSession) {
         return Object.freeze({ ...cachedBackendProbe, budget });
       }
       const result = {
@@ -750,6 +910,12 @@
         crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
         preferredBackend: 'unavailable',
         adapterInfo: null,
+        adapterLimits: null,
+        gpuClass: 'unknown',
+        webgpuDisabledForSession,
+        webgpuValidated,
+        demotedTier,
+        wasmSingleThreadForSession,
         budget,
       };
       if (!budget.forceCpu && globalThis.navigator?.gpu?.requestAdapter) {
@@ -767,8 +933,16 @@
               vendor: adapter.info.vendor || '',
               architecture: adapter.info.architecture || '',
               description: adapter.info.description || '',
+              device: adapter.info.device || '',
             } : null;
-            result.webgpu = !result.isFallbackAdapter;
+            result.adapterLimits = adapter.limits ? {
+              maxBufferSize: adapter.limits.maxBufferSize,
+              maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+              maxComputeWorkgroupStorageSize: adapter.limits.maxComputeWorkgroupStorageSize,
+              maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage,
+            } : null;
+            result.gpuClass = classifyGpuAdapter(result.adapterInfo, result.isFallbackAdapter);
+            result.webgpu = !result.isFallbackAdapter && !webgpuDisabledForSession;
           }
         } catch {
           throwIfAborted(signal);
@@ -780,6 +954,186 @@
       return cachedBackendProbe;
     }
 
+    function getWorkerConfig() {
+      if (useWorkerOption === false) return null;
+      if (typeof ortLoader?.getWorkerConfig === 'function') {
+        const cfg = ortLoader.getWorkerConfig();
+        if (cfg) return cfg;
+      }
+      if (workerFactory) {
+        return {
+          workerUrl: '/ai-ort-worker.mjs',
+          ortModuleUrl: '/vendor/onnxruntime-web/ort.webgpu.min.mjs',
+          wasmMjsUrl: '/vendor/onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs',
+          wasmManifestId: null,
+        };
+      }
+      return null;
+    }
+
+    function shouldUseWorker() {
+      if (useWorkerOption === false) return false;
+      // Honor an explicitly pre-injected in-memory ORT module (e.g. test stand-in) unless a custom workerFactory is supplied.
+      if (!workerFactory && globalThis.ort?.InferenceSession?.create && globalThis.ort.Tensor) return false;
+      const cfg = getWorkerConfig();
+      if (!cfg) return false;
+      return typeof workerFactory === 'function' || typeof globalThis.Worker === 'function';
+    }
+
+    function isWorkerActive(workerState) {
+      return Boolean(workerState && workersByBackend.get(workerState.backend) === workerState);
+    }
+
+    function terminateWorker(workerState, reason) {
+      if (!workerState) return;
+      if (workersByBackend.get(workerState.backend) === workerState) {
+        workersByBackend.delete(workerState.backend);
+      }
+      const err = reason instanceof Error
+        ? reason
+        : new AIRuntimeError('AI_WORKER_TERMINATED', String(reason || 'AI worker terminated'));
+      for (const pending of workerState.pending.values()) {
+        pending.reject(err);
+      }
+      workerState.pending.clear();
+      for (const [id, entry] of [...sessions.entries()]) {
+        if (entry.workerRef === workerState) sessions.delete(id);
+      }
+      try { workerState.worker.terminate?.(); } catch { /* ignore */ }
+      emit({ type: 'worker-terminated', backend: workerState.backend, numThreads: workerState.numThreads, message: err.message });
+    }
+
+    function terminateAllWorkers(reason) {
+      for (const workerState of [...workersByBackend.values()]) {
+        terminateWorker(workerState, reason);
+      }
+    }
+
+    function sendWorkerRpc(workerState, payload, { timeoutMs = initTimeoutMs, timeoutCode = 'AI_INIT_TIMEOUT', timeoutMessage = t('ai.runtime.initTimeout.error', null, 'AI 모델 초기화 시간이 초과되었습니다.'), signal = null, transfers = [] } = {}) {
+      throwIfAborted(signal);
+      if (!isWorkerActive(workerState)) {
+        return Promise.reject(new AIRuntimeError('AI_WORKER_TERMINATED', 'AI worker no longer active'));
+      }
+      const id = ++workerRpcSeq;
+      const rawPromise = new Promise((resolve, reject) => {
+        workerState.pending.set(id, { resolve, reject });
+        try {
+          workerState.worker.postMessage({ id, ...payload }, transfers);
+        } catch (err) {
+          workerState.pending.delete(id);
+          reject(err);
+        }
+      });
+      return withTimeout(rawPromise, timeoutMs, timeoutCode, timeoutMessage, signal).catch(error => {
+        workerState.pending.delete(id);
+        throw error;
+      });
+    }
+
+    async function ensureWorkerReady(backend, { wasmBinary = null, workerConfig, signal, onProgress } = {}) {
+      const budget = getExecutionBudget(backend);
+      const desiredThreads = backend === 'wasm'
+        ? (wasmSingleThreadForSession ? 1 : budget.ortWasmThreads)
+        : 1;
+      const existing = workersByBackend.get(backend);
+      if (existing && existing.ready && (backend !== 'wasm' || existing.numThreads === desiredThreads)) {
+        return existing;
+      }
+      if (existing) {
+        terminateWorker(existing, 'Recreating AI worker');
+      }
+      const create = workerFactory || (url => new globalThis.Worker(url, { type: 'module' }));
+      const worker = create(workerConfig.workerUrl, { backend, numThreads: desiredThreads });
+      const workerState = {
+        worker,
+        backend,
+        numThreads: desiredThreads,
+        ready: false,
+        pending: new Map(),
+        sessionIds: new Set(),
+      };
+      worker.onmessage = event => {
+        const data = event?.data;
+        if (!data) return;
+        if (data.type === 'device-lost') {
+          const lostErr = new AIRuntimeError('AI_DEVICE_LOST', data.message || 'WebGPU device lost');
+          disableWebGpuForSession(lostErr.message, 'AI_DEVICE_LOST');
+          terminateWorker(workerState, lostErr);
+          return;
+        }
+        if (data.type === 'gpu-error') {
+          recordError('AI_GPU_ERROR', data.message || 'WebGPU error');
+          return;
+        }
+        const pending = workerState.pending.get(data.id);
+        if (!pending) return;
+        workerState.pending.delete(data.id);
+        if (data.ok) {
+          pending.resolve(data.result);
+        } else {
+          const e = data.error || {};
+          pending.reject(new AIRuntimeError(e.code || 'AI_WORKER_ERROR', e.message || 'AI worker error'));
+        }
+      };
+      worker.onerror = event => {
+        const err = new AIRuntimeError('AI_WORKER_CRASH', event?.message || 'AI worker error');
+        terminateWorker(workerState, err);
+      };
+      workersByBackend.set(backend, workerState);
+      onProgress?.({ phase: 'session-init', backend, value: null });
+      try {
+        const binaryCopy = (wasmBinary && wasmBinary.byteLength > 0) ? cloneBytes(wasmBinary) : null;
+        const initTransfers = binaryCopy?.buffer instanceof ArrayBuffer ? [binaryCopy.buffer] : [];
+        await sendWorkerRpc(workerState, {
+          type: 'init',
+          ortModuleUrl: workerConfig.ortModuleUrl,
+          wasmMjsUrl: workerConfig.wasmMjsUrl,
+          wasmBinary: binaryCopy,
+          backend,
+          numThreads: desiredThreads,
+        }, {
+          timeoutMs: initTimeoutMs,
+          timeoutCode: 'AI_INIT_TIMEOUT',
+          timeoutMessage: t('ai.runtime.initTimeout.error', null, 'AI 모델 초기화 시간이 초과되었습니다.'),
+          signal,
+          transfers: initTransfers,
+        });
+        workerState.ready = true;
+        return workerState;
+      } catch (error) {
+        terminateWorker(workerState, error);
+        throw error;
+      }
+    }
+
+    async function getInThreadWebGpuDevice() {
+      if (inThreadWebGpuDevice && !inThreadWebGpuDevice._lost) return inThreadWebGpuDevice;
+      if (!globalThis.navigator?.gpu?.requestAdapter) return null;
+      const adapter = await withTimeout(
+        globalThis.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }),
+        10_000,
+        'AI_GPU_TIMEOUT',
+        'WebGPU requestAdapter timed out'
+      );
+      if (!adapter || adapter.isFallbackAdapter || adapter.info?.isFallbackAdapter) return null;
+      const requiredFeatures = adapter.features?.has?.('shader-f16') ? ['shader-f16'] : [];
+      const requiredLimits = buildConservativeWebGpuLimits(adapter.limits);
+      let device;
+      try {
+        device = await adapter.requestDevice({
+          ...(requiredFeatures.length ? { requiredFeatures } : {}),
+          ...(requiredLimits ? { requiredLimits } : {}),
+        });
+      } catch {
+        device = await adapter.requestDevice(requiredFeatures.length ? { requiredFeatures } : undefined);
+      }
+      if (device) {
+        device.lost?.then?.(() => { device._lost = true; });
+        inThreadWebGpuDevice = device;
+      }
+      return device;
+    }
+
     async function ensureOrt({ backend = 'webgpu', signal, onProgress } = {}) {
       if (ortModulePromise) return ortModulePromise;
       if (!ortLoader) {
@@ -787,13 +1141,13 @@
       }
       ortModulePromise = (async () => {
         try {
-          const ort = await ortLoader({ backend, budget: getExecutionBudget(backend), signal, onProgress, runtime });
+          const budget = getExecutionBudget(backend);
+          const ort = await ortLoader({ backend, budget, signal, onProgress, runtime });
           if (!ort?.InferenceSession?.create || !ort?.Tensor) {
             throw new AIRuntimeError('AI_INVALID_ORT', 'Invalid ONNX Runtime module');
           }
-          const budget = getExecutionBudget(backend);
           if (ort.env?.wasm) {
-            ort.env.wasm.numThreads = budget.ortWasmThreads;
+            ort.env.wasm.numThreads = wasmSingleThreadForSession ? 1 : budget.ortWasmThreads;
             ort.env.wasm.proxy = false;
           }
           return ort;
@@ -819,7 +1173,12 @@
       if (entry.inFlight || !entry.pendingRelease) return;
       entry.pendingRelease = false;
       try {
-        await entry.session.release?.();
+        if (entry.workerRef && isWorkerActive(entry.workerRef)) {
+          entry.workerRef.sessionIds.delete(entry.modelId);
+          await sendWorkerRpc(entry.workerRef, { type: 'release-session', modelId: entry.modelId }, { timeoutMs: 5000 }).catch(() => {});
+        } else {
+          await entry.session?.release?.();
+        }
       } catch { /* Best-effort session cleanup. */ }
       emit({ type: 'session-released', modelId: entry.modelId });
     }
@@ -834,9 +1193,14 @@
 
     async function disposeAllSessions() {
       await Promise.all([...sessions.keys()].map(releaseSession));
+      terminateAllWorkers('Disposing all AI sessions');
+      if (inThreadWebGpuDevice) {
+        try { inThreadWebGpuDevice.destroy?.(); } catch { /* best-effort */ }
+        inThreadWebGpuDevice = null;
+      }
     }
 
-    // ORT does not interrupt submitted GPU work. On cancellation keep the
+    // ORT does not interrupt submitted GPU work in-thread. On cancellation keep the
     // coordinator lease until the outstanding call retires, and dispose late sessions.
     async function runOrt(operation, gpuLease, timeout, code, message, signal, cleanup) {
       try {
@@ -845,7 +1209,7 @@
         if (isAbortError(error) || error.code === code) {
           const retired = Promise.resolve(operation).then(cleanup || (() => {})).catch(() => {});
           // A stalled backend must not permanently lock RAW, preview and AINR.
-          gpuLease?.onDrain(() => withTimeout(retired, DEFAULT_INIT_TIMEOUT_MS, code, message));
+          gpuLease?.onDrain(() => withTimeout(retired, initTimeoutMs, code, message));
         }
         throw error;
       }
@@ -855,13 +1219,17 @@
       const manifest = getManifest(modelId);
       throwIfAborted(signal);
       const cached = sessions.get(modelId);
+      const forceCpu = getExecutionBudget().forceCpu || webgpuDisabledForSession;
       if (cached && cached.sha256 === manifest.sha256 &&
-          !(cached.backend === 'webgpu' && getExecutionBudget().forceCpu)) return { cached };
+          !(cached.backend === 'webgpu' && forceCpu) &&
+          (!cached.workerRef || isWorkerActive(cached.workerRef))) {
+        return { cached };
+      }
       if (cached) await releaseSession(modelId);
       const probe = await detectBackend({ signal });
       throwIfAborted(signal);
       const candidates = (preferredProviders || manifest.executionProviders).filter(ep => {
-        if (ep === 'webgpu') return probe.webgpu;
+        if (ep === 'webgpu') return probe.webgpu && !webgpuDisabledForSession;
         if (ep === 'wasm') return probe.wasm;
         return false;
       });
@@ -872,10 +1240,114 @@
       const { bytes, externalData } = await loadModelFiles(modelId, { signal, onProgress });
       throwIfAborted(signal);
 
+      if (shouldUseWorker()) {
+        const workerConfig = getWorkerConfig();
+        let wasmBinary = null;
+        const needsWorkerInit = candidates.some(ep => !workersByBackend.get(ep)?.ready);
+        if (needsWorkerInit && workerConfig.wasmManifestId && registry.has(workerConfig.wasmManifestId)) {
+          wasmBinary = await loadModelBytes(workerConfig.wasmManifestId, { signal, onProgress });
+          throwIfAborted(signal);
+        }
+        return { bytes, externalData, candidates, workerMode: true, workerConfig, wasmBinary, sha256: manifest.sha256 };
+      }
+
       // The loader also fetches and verifies the split ORT WASM binary.
       const ort = await withTimeout(ensureOrt({ backend: candidates[0], signal, onProgress }),
-        DEFAULT_INIT_TIMEOUT_MS + 2 * DEFAULT_DOWNLOAD_TIMEOUT_MS, 'AI_INIT_TIMEOUT', t('ai.runtime.initTimeout.error'), signal);
-      return { bytes, externalData, candidates, ort, sha256: manifest.sha256 };
+        initTimeoutMs + 2 * DEFAULT_DOWNLOAD_TIMEOUT_MS, 'AI_INIT_TIMEOUT', t('ai.runtime.initTimeout.error', null, 'AI 모델 초기화 시간이 초과되었습니다.'), signal);
+      return { bytes, externalData, candidates, ort, workerMode: false, sha256: manifest.sha256 };
+    }
+
+    async function createWorkerSessionWithRecovery(modelId, plan, { signal, onProgress }) {
+      const { bytes, externalData, candidates, workerConfig, wasmBinary } = plan;
+      let lastErr = null;
+      const proxyOrt = { Tensor: WorkerTensor };
+
+      for (const ep of candidates) {
+        if (ep === 'webgpu' && webgpuDisabledForSession) continue;
+        const attemptBackend = async targetEp => {
+          throwIfAborted(signal);
+          onProgress?.({ phase: 'session-init', modelId, backend: targetEp, value: null });
+          const workerState = await ensureWorkerReady(targetEp, { wasmBinary, workerConfig, signal, onProgress });
+          await evictIfNeeded(modelId);
+          throwIfAborted(signal);
+          const modelBytesCopy = cloneBytes(bytes);
+          const extPayload = externalData.map(item => ({ path: item.path, data: cloneBytes(item.data) }));
+          const sessionTransfers = [];
+          if (modelBytesCopy?.buffer instanceof ArrayBuffer) sessionTransfers.push(modelBytesCopy.buffer);
+          for (const item of extPayload) {
+            if (item.data?.buffer instanceof ArrayBuffer && !sessionTransfers.includes(item.data.buffer)) {
+              sessionTransfers.push(item.data.buffer);
+            }
+          }
+          const meta = await sendWorkerRpc(workerState, {
+            type: 'create-session',
+            modelId,
+            bytes: modelBytesCopy,
+            externalData: extPayload,
+            backend: targetEp,
+          }, {
+            timeoutMs: initTimeoutMs,
+            timeoutCode: 'AI_INIT_TIMEOUT',
+            timeoutMessage: t('ai.runtime.initTimeout.error', null, 'AI 모델 초기화 시간이 초과되었습니다.'),
+            signal,
+            transfers: sessionTransfers,
+          });
+          workerState.sessionIds.add(modelId);
+          const entry = {
+            modelId,
+            sha256: plan.sha256,
+            backend: targetEp,
+            workerRef: workerState,
+            session: { inputNames: meta.inputNames || [], outputNames: meta.outputNames || [] },
+            ort: proxyOrt,
+            lastUsed: Date.now(),
+            inFlight: 0,
+            pendingRelease: false,
+            activeRuns: new Set(),
+          };
+          sessions.set(modelId, entry);
+          emit({
+            type: 'session-created',
+            modelId,
+            backend: targetEp,
+            isolatedWorker: true,
+            usedExplicitDevice: Boolean(meta.usedExplicitDevice),
+          });
+          return entry;
+        };
+
+        try {
+          return await attemptBackend(ep);
+        } catch (error) {
+          lastErr = error;
+          if (isAbortError(error) || signal?.aborted) {
+            terminateWorker(workersByBackend.get(ep), error);
+            throw error;
+          }
+          // Physically terminate hung/poisoned worker immediately — ZERO 30s gpuLease.onDrain freeze!
+          terminateWorker(workersByBackend.get(ep), error);
+          recordError(error.code || 'AI_INIT_FAILED', error.message || String(error));
+          if (ep === 'webgpu') {
+            disableWebGpuForSession(error.message || String(error), error.code || 'AI_WEBGPU_FAILED');
+            emit({ type: 'backend-fallback', modelId, failedBackend: ep, message: error?.message || String(error) });
+            continue;
+          }
+          if (ep === 'wasm' && !wasmSingleThreadForSession && getExecutionBudget('wasm').ortWasmThreads > 1 && isWasmThreadInitError(error)) {
+            wasmSingleThreadForSession = true;
+            cachedBackendProbe = null;
+            emit({ type: 'wasm-single-thread-fallback', modelId, message: error?.message || String(error) });
+            try {
+              return await attemptBackend('wasm');
+            } catch (singleErr) {
+              lastErr = singleErr;
+              terminateWorker(workersByBackend.get('wasm'), singleErr);
+              recordError(singleErr.code || 'AI_INIT_FAILED', singleErr.message || String(singleErr));
+            }
+          }
+          emit({ type: 'backend-fallback', modelId, failedBackend: ep, message: error?.message || String(error) });
+        }
+      }
+      throw lastErr || new AIRuntimeError('AI_INIT_FAILED', t('ai.runtime.initFailed.error', null, 'AI 세션을 시작하지 못했습니다.'));
     }
 
     async function getOrCreateSession(modelId, options = {}, prepared) {
@@ -883,28 +1355,41 @@
       const plan = prepared ?? await prepareSession(modelId, options);
       throwIfAborted(signal);
       const cached = sessions.get(modelId);
-      if (cached) {
+      if (cached && (!cached.workerRef || isWorkerActive(cached.workerRef))) {
         cached.lastUsed = Date.now();
         return cached;
       }
       // A queued warm session may have been evicted. Retry preparation outside the lease.
       if (plan.cached) return null;
+      if (plan.workerMode) {
+        return createWorkerSessionWithRecovery(modelId, plan, { signal, onProgress });
+      }
       const { bytes, externalData, candidates, ort } = plan;
       let lastError = null;
       for (const ep of candidates) {
+        if (ep === 'webgpu' && webgpuDisabledForSession) continue;
         try {
           throwIfAborted(signal);
           onProgress?.({ phase: 'session-init', modelId, backend: ep, value: null });
           await evictIfNeeded(modelId);
           throwIfAborted(signal);
+          let epOption = ep;
+          if (ep === 'webgpu' && typeof globalThis.GPUDevice !== 'undefined') {
+            try {
+              const device = await getInThreadWebGpuDevice();
+              if (device && device instanceof globalThis.GPUDevice) {
+                epOption = { name: 'webgpu', device };
+              }
+            } catch { /* fall back to string EP name */ }
+          }
           const session = await runOrt(
             ort.InferenceSession.create(bytes, {
-              executionProviders: [ep],
+              executionProviders: [epOption],
               logSeverityLevel: 3, // ORT writes routine CPU shape placement warnings to stderr.
               graphOptimizationLevel: 'all',
               ...(externalData.length ? { externalData } : {}),
             }), gpuLease,
-            DEFAULT_INIT_TIMEOUT_MS,
+            initTimeoutMs,
             'AI_INIT_TIMEOUT',
             t('ai.runtime.initTimeout.error', null, 'AI 모델 초기화 시간이 초과되었습니다.'),
             signal, late => late.release?.()
@@ -919,28 +1404,33 @@
         } catch (error) {
           lastError = error;
           throwIfAborted(signal);
-          if (isAbortError(error) || error.code === 'AI_INIT_TIMEOUT') throw error;
+          if (isAbortError(error)) throw error;
+          recordError(error.code || 'AI_INIT_FAILED', error.message || String(error));
+          if (ep === 'webgpu' && isWebGpuPoisonError(error)) {
+            disableWebGpuForSession(error.message || String(error), error.code || 'AI_WEBGPU_FAILED');
+          }
           emit({ type: 'backend-fallback', modelId, failedBackend: ep, message: error?.message || String(error) });
         }
       }
       throw lastError || new AIRuntimeError('AI_INIT_FAILED', t('ai.runtime.initFailed.error', null, 'AI 세션을 시작하지 못했습니다.'));
     }
 
-    async function runInference(modelId, feedsBuilder, { signal: callerSignal, onProgress, timeoutMs = DEFAULT_RUN_TIMEOUT_MS, priority = 0, preferredProviders } = {}) {
+    async function runInference(modelId, feedsBuilder, { signal: callerSignal, onProgress, timeoutMs = defaultRunTimeoutMs, priority = 0, preferredProviders } = {}) {
       for (;;) {
         const plan = await prepareSession(modelId, { signal: callerSignal, onProgress, preferredProviders });
         const result = await scheduler.run(`ai:${modelId}`, async ({ signal: leaseSignal, gpuLease } = {}) => {
           const signal = callerSignal && leaseSignal && callerSignal !== leaseSignal
             ? AbortSignal.any([callerSignal, leaseSignal]) : leaseSignal || callerSignal;
           throwIfAborted(signal);
-          if (getExecutionBudget().forceCpu && (plan.candidates?.includes('webgpu') || sessions.get(modelId)?.backend === 'webgpu')) return null;
+          const forceCpu = getExecutionBudget().forceCpu || webgpuDisabledForSession;
+          if (forceCpu && (plan.candidates?.includes('webgpu') || sessions.get(modelId)?.backend === 'webgpu')) return null;
           const entry = await getOrCreateSession(modelId, { signal, gpuLease, onProgress }, plan);
           if (!entry || sessions.get(modelId) !== entry) return null;
           throwIfAborted(signal);
           entry.inFlight++;
           entry.lastUsed = Date.now();
-          // Pin during feed construction too, but start the timeout only at submission.
           let operation;
+          let ranInference = false;
           const retire = () => {
             entry.activeRuns.delete(operation);
             entry.inFlight--;
@@ -951,6 +1441,40 @@
             onProgress?.({ phase: 'inference', modelId, backend: entry.backend });
             const feeds = await feedsBuilder(entry.ort, entry.session, signal);
             throwIfAborted(signal);
+            ranInference = true;
+            if (entry.workerRef) {
+              const serializedFeeds = {};
+              const runTransfers = [];
+              for (const [name, tensor] of Object.entries(feeds || {})) {
+                const cloned = cloneFeedData(tensor.data);
+                serializedFeeds[name] = {
+                  type: tensor.type,
+                  dims: [...(tensor.dims || [])],
+                  data: cloned,
+                };
+                const buf = cloned instanceof ArrayBuffer ? cloned : cloned?.buffer;
+                if (buf instanceof ArrayBuffer && !runTransfers.includes(buf)) runTransfers.push(buf);
+              }
+              operation = sendWorkerRpc(entry.workerRef, {
+                type: 'run',
+                modelId,
+                feeds: serializedFeeds,
+              }, {
+                timeoutMs,
+                timeoutCode: 'AI_RUN_TIMEOUT',
+                timeoutMessage: t('ai.runtime.runTimeout.error', null, 'AI 추론 시간이 초과되었습니다.'),
+                signal,
+                transfers: runTransfers,
+              }).finally(retire);
+              entry.activeRuns.add(operation);
+              const workerOut = await operation;
+              throwIfAborted(signal);
+              if (entry.backend === 'webgpu') {
+                webgpuValidated = true;
+                cachedBackendProbe = null;
+              }
+              return { outputs: workerOut.outputs, backend: entry.backend, ort: entry.ort };
+            }
             operation = Promise.resolve(entry.session.run(feeds)).finally(retire);
             entry.activeRuns.add(operation);
             const outputs = await runOrt(
@@ -961,13 +1485,33 @@
               signal
             );
             throwIfAborted(signal);
+            if (entry.backend === 'webgpu') {
+              webgpuValidated = true;
+              cachedBackendProbe = null;
+            }
             return { outputs, backend: entry.backend, ort: entry.ort };
           } catch (error) {
-            // Synchronous submission or feed failures have no promise to drain.
             if (!operation) await retire();
-            const msg = String(error?.message || '').toLowerCase();
-            if (isAbortError(error) || error?.code === 'AI_RUN_TIMEOUT' ||
-                (entry.backend === 'webgpu' && (msg.includes('device') || msg.includes('lost') || msg.includes('webgpu')))) {
+            if (isAbortError(error) || signal?.aborted) {
+              if (entry.workerRef) terminateWorker(entry.workerRef, error);
+              else if (sessions.get(modelId) === entry) await releaseSession(modelId);
+              throw error;
+            }
+            recordError(error.code || 'AI_RUN_FAILED', error.message || String(error));
+            if (ranInference && entry.backend === 'webgpu') {
+              if (entry.workerRef) terminateWorker(entry.workerRef, error);
+              else if (sessions.get(modelId) === entry) await releaseSession(modelId);
+              disableWebGpuForSession(error.message || String(error), error.code || 'AI_WEBGPU_FAILED');
+              // If WASM is an allowed provider for this model, loop once to retry transparently on a fresh WASM worker!
+              const manifest = getManifest(modelId);
+              const allowed = preferredProviders || manifest.executionProviders;
+              if (allowed.includes('wasm') && typeof WebAssembly === 'object') {
+                emit({ type: 'backend-fallback', modelId, failedBackend: 'webgpu', message: error?.message || String(error) });
+                return null;
+              }
+            } else if (entry.workerRef) {
+              terminateWorker(entry.workerRef, error);
+            } else if (error?.code === 'AI_RUN_TIMEOUT') {
               cachedBackendProbe = null;
               if (sessions.get(modelId) === entry) await releaseSession(modelId);
             }
@@ -976,6 +1520,35 @@
         }, { signal: callerSignal, priority });
         if (result) return result;
       }
+    }
+
+    async function getDiagnostics() {
+      const probe = await detectBackend();
+      const effectiveTier = await resolveEffectiveTier();
+      return {
+        gpu: {
+          vendor: probe.adapterInfo?.vendor || '',
+          architecture: probe.adapterInfo?.architecture || '',
+          description: probe.adapterInfo?.description || '',
+          device: probe.adapterInfo?.device || '',
+          gpuClass: probe.gpuClass,
+          isFallbackAdapter: probe.isFallbackAdapter,
+          limits: probe.adapterLimits || null,
+        },
+        ai: {
+          preferredBackend: probe.preferredBackend,
+          shaderF16: probe.shaderF16,
+          crossOriginIsolated: probe.crossOriginIsolated,
+          webgpuDisabledForSession,
+          wasmSingleThreadForSession,
+          webgpuValidated,
+          demotedTier,
+          qualityTier,
+          effectiveTier,
+          isolatedWorker: shouldUseWorker(),
+          lastError,
+        },
+      };
     }
 
     async function deleteCachedModel(modelId) {
@@ -1011,8 +1584,15 @@
       ensureOrt,
       setModelHostAvailable(flag) { modelHostAvailable = Boolean(flag); },
       setOrtLoader,
-      get hasOrtLoader() { return Boolean(ortLoader); },
+      get hasOrtLoader() { return Boolean(ortLoader || workerFactory); },
       get hasModelHost() { return Boolean(modelHostAvailable || downloadBaseUrl); },
+      get webgpuDisabledForSession() { return webgpuDisabledForSession; },
+      get wasmSingleThreadForSession() { return wasmSingleThreadForSession; },
+      get webgpuValidated() { return webgpuValidated; },
+      get lastError() { return lastError; },
+      recordError,
+      disableWebGpuForSession,
+      getDiagnostics,
       getQualityTier,
       setQualityTier,
       resolveEffectiveTier,
@@ -1041,6 +1621,9 @@
     MAX_CHUNK_BYTES,
     AIRuntimeError,
     SerialGpuScheduler,
+    WorkerTensor,
+    classifyGpuAdapter,
+    sanitizeDiagnosticMessage,
     createMemoryCache,
     createIndexedDbCache,
     createAIRuntime,

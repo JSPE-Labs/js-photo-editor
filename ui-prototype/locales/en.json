@@ -2288,7 +2288,7 @@
   "export.srgb.hint": "Writes sRGB pixels and omits the ICC profile.",
   "export.dng.integerHint": "16-bit clamps values to 0–1. Select 32-bit float to preserve negative values and values above 1.",
   "export.dng.floatHint": "32-bit float preserves negative values and values above 1.",
-  "export.dng.reopenHint": "To reopen in JS Photo Editor, use Uncompressed and files up to 256 MiB.",
+  "export.dng.reopenHint": " Uncompressed is recommended for external app compatibility; JS Photo Editor can reopen both Uncompressed and Deflate.",
   "export.jpeg.alphaHint": "JPEG does not preserve transparency. Choose another format for sources with alpha.",
   "export.icc.gamut": "Embed output {gamut} ICC profile",
   "export.compression.lossy": "Lossy",
@@ -3993,5 +3993,17 @@
   "ai.workspace.createMask": "Create mask",
   "ai.cull.offline": "Basic analysis only. Blink detection and AI similarity are unavailable.",
   "ai.mask.missing": "Saved AI mask data is unavailable.",
-  "ai.cull.skipped.status": "Skipped {count} photos"
+  "ai.cull.skipped.status": "Skipped {count} photos",
+  "ai.gpu.unknown": "Unknown",
+  "ai.gpu.guidance.title": "Active GPU: {gpu} ({backend})",
+  "ai.gpu.guidance.steps": "To use your discrete GPU: Windows Settings → System → Display → Graphics → Chrome → High performance",
+  "ai.gpu.guidance.dontShowAgain": "Don't show again",
+  "ai.gpu.status.checking": "Checking GPU & AI backend…",
+  "ai.gpu.copyDiagnostics.label": "Copy diagnostics",
+  "ai.gpu.copyDiagnostics.copied": "Diagnostics copied",
+  "ai.gpu.status.unavailable": "GPU unavailable · AI backend: Disconnected",
+  "ai.gpu.status.summary": "GPU: {gpu} · AI backend: {backend}",
+  "ai.upscale.wasmFallback.status": "Switched automatically to WASM (FP32) upscaling after a WebGPU error.",
+  "ai.heal.fallbackNotice.status": "Switched automatically to offline structure-patch healing instead of WebGPU AI healing.",
+  "ai.heal.preparingPreview.status": "Preparing edit preview…"
 }

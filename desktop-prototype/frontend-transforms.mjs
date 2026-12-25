@@ -10,7 +10,22 @@ export const transforms = [
   'index: connect Windows monitor diagnostics to existing visual checks',
   'index: retain only opening/ready source on same-photo selection; release on change or failure',
   'index: bind fixed optional Web AINR producer to shared admission policy',
+  'photo-catalog.json: emit empty desktop workspace catalog',
+  'photo-catalog.js: strip bundled legacy local sample entries',
 ];
+
+export function adaptPhotoCatalogJson() {
+  return '[]\n';
+}
+
+export function adaptPhotoCatalogJs(source) {
+  const marker = "window.PhotoSamples = window.editorMode === 'work' ? [] : window.demoAssets?.initialPhotos || window.editorDemoPhotos || [";
+  const start = source.indexOf(marker);
+  if (start === -1) throw Error('Pinned desktop photo-catalog.js transform no longer matches');
+  const close = source.indexOf('];', start + marker.length);
+  if (close === -1) throw Error('Pinned desktop photo-catalog.js array terminator missing');
+  return source.slice(0, start) + marker + '];' + source.slice(close + 2);
+}
 
 export function adaptIndex(source) {
   source = replaceOnce(source,

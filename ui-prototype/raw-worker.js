@@ -1,5 +1,6 @@
 import LibRawModule from './vendor/libraw-wasm/libraw.js';
 import './raw-frame.js';
+import {inspectLinearDng,decodeLinearDngToRgb16,formatRawDecodeError} from './linear-dng-reader.mjs';
 // Only device/pipelines survive a job. Never capture a LibRaw instance,
 // its shared heap, the input File or unpacked pixels in this promise.
 let warming,cached;
@@ -29,11 +30,53 @@ async function createDecoder(factory,wasmMemory,reusable){
   }finally{Atomics.waitAsync=wait;}
 }
 self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,retentionPolicy,fitGrid,sourceId,generation,rawBackend='auto',storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}})=>{
-  let raw, gpuSession;
+  let raw, gpuSession, module;
   try {
     const start=performance.now();
-    let wasmMemory=new WebAssembly.Memory({initial:4096,maximum:32768,shared:true});
     const legacyDevelop=mode==='rgb16'&&sourceDevelop!==undefined;
+    const mayBeDng=!file?.name||/\.dng$/i.test(file.name);
+    let bytes=null,read=0,linearDngInfo=null;
+    if(mayBeDng){
+      bytes=new Uint8Array(await file.arrayBuffer());
+      read=performance.now();
+      linearDngInfo=inspectLinearDng(bytes);
+    }
+    // Supported LinearRaw DNGs bypass LibRaw WASM completely (no 256 MiB heap,
+    // supports Deflate Predictor 1/2/3 and full 32-bit float HDR precision).
+    if(linearDngInfo){
+      if(mode==='scene'||legacyDevelop){
+        const produce=legacyDevelop?(await import('./legacy-raw-nr-producer.mjs')).produceLegacyNR:(await import('./scene-raw-producer.js')).produceScene;
+        const result=await produce(null,bytes,{regionSource,retentionPolicy,fitGrid,sourceId,generation,
+          storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,linearDngInfo});
+        bytes=null;
+        const transfer=[result.image.data.buffer];
+        if(result.initialFit)transfer.push(result.initialFit.data.buffer);
+        self.postMessage({type:'decoded',sourceId,generation,...result,metrics:{...result.metrics,fileBytes:file.size,
+          initMs:0,readMs:read-start,wasmHeapBytes:0,totalWorkerMs:performance.now()-start}},transfer);
+        return;
+      }
+      const decodeStart=performance.now();
+      const {image,metadata}=decodeLinearDngToRgb16(bytes,linearDngInfo);
+      const decoded=performance.now();
+      bytes=null;
+      if(mode==='rgb16'){
+        const metrics={initMs:0,readMs:read-start,openMs:0,decodeMs:decoded-decodeStart,
+          totalWorkerMs:performance.now()-start,fileBytes:file.size,decodedBytes:image.data.byteLength,
+          wasmHeapBytes:0,decodedWidth:image.width,decodedHeight:image.height,
+          decodeCount:1,metadataMs:0,developBackend:metadata.developBackend,gpuFallbackReason:'',
+          transferredBytes:image.data.byteLength,retainedBytes:image.data.byteLength};
+        self.postMessage({type:'decoded',sourceId,generation,image,metadata,metrics},[image.data.buffer]);
+        return;
+      }
+      const convertStart=performance.now(),frame=RawFrame.convert(image,maxEdge),converted=performance.now();
+      const metrics={initMs:0,readMs:read-start,openMs:0,decodeMs:decoded-decodeStart,metadataMs:0,
+        convertMs:converted-convertStart,totalWorkerMs:converted-start,fileBytes:file.size,
+        decodedBytes:image.data.byteLength,previewBytes:frame.data.byteLength,wasmHeapBytes:0,halfSize,
+        decodedWidth:image.width,decodedHeight:image.height,developBackend:metadata.developBackend,gpuFallbackReason:''};
+      self.postMessage({frame,metadata,metrics},[frame.data.buffer]);
+      return;
+    }
+    let wasmMemory=new WebAssembly.Memory({initial:4096,maximum:32768,shared:true});
     // Fetch the scene module graph while LibRaw starts, keeping the WASM
     // heap owned by this single decode (and disposable on cancellation).
     const scene=mode==='scene'?import('./scene-raw-producer.js'):null;
@@ -41,23 +84,25 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,r
     const needsGPU=scene&&!sourceDevelop?.rawDelta&&(fitGrid!==undefined||retentionPolicy!=='exact-bayer-on-demand');
     const warm=needsGPU?warmDeveloper():null;
     const factory=mode==='scene'||legacyDevelop?(await import('./vendor/libraw-scene/libraw.js')).default:LibRawModule;
-    let module=await createDecoder(factory,wasmMemory,scene&&regionSource&&!sourceDevelop?.rawDelta);
+    module=await createDecoder(factory,wasmMemory,scene&&regionSource&&!sourceDevelop?.rawDelta);
     const ready=performance.now();
     raw=new module.LibRaw();
-    let bytes=new Uint8Array(await file.arrayBuffer());
-    const read=performance.now();
+    if(!bytes){
+      bytes=new Uint8Array(await file.arrayBuffer());
+      read=performance.now();
+    }
     if(mode==='scene'||legacyDevelop){
       const produce=legacyDevelop?(await import('./legacy-raw-nr-producer.mjs')).produceLegacyNR:(await scene).produceScene;
       const onMosaic=retentionPolicy==='exact-bayer-on-demand'?undefined:
         ()=>self.postMessage({type:'warm-mosaic',sourceId,generation});
       const result=await produce(raw,bytes,{regionSource,retentionPolicy,fitGrid,onMosaic,sourceId,generation,
-        storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming:warm});
+        storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming:warm,linearDngInfo:null});
       const wasmHeapBytes=wasmMemory.buffer.byteLength;
       raw.delete();raw=null;module=null;wasmMemory=null;bytes=null;
       const transfer=[result.image.data.buffer];
       if(result.initialFit)transfer.push(result.initialFit.data.buffer);
       self.postMessage({type:'decoded',sourceId,generation,...result,metrics:{...result.metrics,fileBytes:file.size,
-        initMs:ready-start,readMs:read-ready,wasmHeapBytes,totalWorkerMs:performance.now()-start}},transfer);
+        initMs:ready-start,readMs:Math.max(0,read-ready),wasmHeapBytes,totalWorkerMs:performance.now()-start}},transfer);
       return;
     }
     const settings={outputBps:16,outputColor:1,gamm:[1,1,0,0,0,0],useCameraWb:true,useAutoWb:false,noAutoBright:true,halfSize:mode==='rgb16'?false:halfSize,userQual:3,noInterpolation:false,userFlip:-1};
@@ -86,7 +131,7 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,r
         }
       }catch(error){
         if(rawBackend==='gpu')throw error;
-        gpuFallbackReason=String(error.message||error);detailedMetadata=null;
+        gpuFallbackReason=formatRawDecodeError(error,module).message;detailedMetadata=null;
       }finally{gpuSession?.dispose();gpuSession=null;}
     } else if(rawBackend==='gpu')throw Error('WebGPU RAW unavailable for this environment or half-size request');
     if(!image){if(reopen)raw.open(bytes,settings);image=raw.imageData();}
@@ -101,7 +146,7 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,r
     metadata.developBackend=developBackend;
     if(mode==='rgb16') {
       if(image.data.byteLength>512*1024*1024)throw Error('SOURCE_BUDGET: RGB16 exceeds 512 MiB');
-      const metrics={initMs:ready-start,readMs:read-ready,openMs:opened-read,decodeMs:decoded-opened,
+      const metrics={initMs:ready-start,readMs:Math.max(0,read-ready),openMs:opened-read,decodeMs:decoded-opened,
         totalWorkerMs:performance.now()-start,fileBytes:file.size,decodedBytes:image.data.byteLength,
         wasmHeapBytes:wasmMemory.buffer.byteLength,decodedWidth:image.width,decodedHeight:image.height,
         decodeCount:1,metadataMs,developBackend,gpuFallbackReason,...gpuMetrics,transferredBytes:image.data.byteLength,retainedBytes:image.data.byteLength};
@@ -109,7 +154,7 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,r
       return;
     }
     const convertStart=performance.now(),frame=RawFrame.convert(image,maxEdge), converted=performance.now();
-    const metrics={initMs:ready-start,readMs:read-ready,openMs:opened-read,decodeMs:decoded-opened,metadataMs,convertMs:converted-convertStart,totalWorkerMs:converted-start,fileBytes:file.size,decodedBytes:image.data.byteLength,previewBytes:frame.data.byteLength,wasmHeapBytes:wasmMemory.buffer.byteLength,halfSize,decodedWidth:image.width,decodedHeight:image.height,developBackend,gpuFallbackReason,...gpuMetrics};
+    const metrics={initMs:ready-start,readMs:Math.max(0,read-ready),openMs:opened-read,decodeMs:decoded-opened,metadataMs,convertMs:converted-convertStart,totalWorkerMs:converted-start,fileBytes:file.size,decodedBytes:image.data.byteLength,previewBytes:frame.data.byteLength,wasmHeapBytes:wasmMemory.buffer.byteLength,halfSize,decodedWidth:image.width,decodedHeight:image.height,developBackend,gpuFallbackReason,...gpuMetrics};
     self.postMessage({frame,metadata,metrics},[frame.data.buffer]);
-  }catch(e){self.postMessage({sourceId,generation,error:String(e.message||e),code:e.code});}finally{gpuSession?.dispose();raw?.delete();}
+  }catch(e){const formatted=formatRawDecodeError(e,module);self.postMessage({sourceId,generation,error:formatted.message,code:formatted.code});}finally{gpuSession?.dispose();raw?.delete();}
 };

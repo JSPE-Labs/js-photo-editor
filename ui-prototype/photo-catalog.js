@@ -1,6 +1,8 @@
-window.editorMode = !window.__TAURI__ && window.location?.pathname.startsWith('/editor/')
-  ? (new URLSearchParams(window.location.search).get('demo') === '1' ? 'demo' : 'work')
-  : 'local';
+window.editorMode = (window.__TAURI__ || window.__TAURI_INTERNALS__)
+  ? 'work'
+  : window.location?.pathname.startsWith('/editor/')
+    ? (new URLSearchParams(window.location.search).get('demo') === '1' ? 'demo' : 'work')
+    : 'local';
 if (window.editorMode === 'demo') {
   const t = (key, params, fallback) => {
     if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);

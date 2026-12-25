@@ -18,6 +18,7 @@
   let sharedMaskStore = null;
   let sharedHealStore = null;
   let sharedCullCache = null;
+  const GPU_GUIDANCE_DISMISSED_KEY = 'jspe-gpu-guidance-dismissed';
 
   const editor = () => root.jspeAIEditorBridge || {
     getPhotos: () => root.samplePhotos || [],
@@ -51,6 +52,157 @@
       sharedRuntime.setOrtLoader(loader.createOrtLoader({ runtime: sharedRuntime }));
     }
     return sharedRuntime;
+  }
+
+  function safeGetRuntime() {
+    try {
+      return { runtime: getRuntime(), error: null };
+    } catch (error) {
+      return { runtime: null, error };
+    }
+  }
+
+  function isWindowsPlatform(platformOverride) {
+    if (typeof platformOverride === 'boolean') return platformOverride;
+    if (typeof platformOverride === 'string') return /windows|\bwin(?:32|64)\b/i.test(platformOverride);
+    const hint = globalThis.navigator?.userAgentData?.platform ||
+      globalThis.navigator?.userAgent ||
+      globalThis.navigator?.platform || '';
+    return /windows|\bwin(?:32|64)\b/i.test(String(hint));
+  }
+
+  function formatGpuName(probe) {
+    if (!probe) return t('ai.gpu.unknown', null, '알 수 없음');
+    const info = probe.adapterInfo;
+    const desc = String(info?.description || '').trim();
+    if (desc) return desc;
+    const combined = [info?.vendor, info?.architecture].map(v => String(v || '').trim()).filter(Boolean).join(' ');
+    if (combined) return combined;
+    if (!probe.webgpu || probe.preferredBackend === 'wasm') return 'CPU';
+    return t('ai.gpu.unknown', null, '알 수 없음');
+  }
+
+  function shouldShowGpuGuidance({ probe, isWindows = isWindowsPlatform(), storage = globalThis.localStorage, forceCpu } = {}) {
+    if (!probe) return false;
+    if (!isWindows) return false;
+    const userForcedCpu = typeof forceCpu === 'boolean'
+      ? forceCpu
+      : Boolean(probe.budget?.forceCpu || globalThis.v5Prefs?.webGPU === false);
+    if (userForcedCpu) return false;
+    try {
+      if (storage?.getItem?.(GPU_GUIDANCE_DISMISSED_KEY) === '1') return false;
+    } catch { /* ignore storage restrictions */ }
+    const healthyDiscrete = probe.gpuClass === 'discrete' && probe.webgpu && !probe.webgpuDisabledForSession && !probe.isFallbackAdapter;
+    if (healthyDiscrete) return false;
+    const integratedOrFallback = probe.gpuClass === 'integrated' || Boolean(probe.isFallbackAdapter);
+    const wasmFallback = !probe.webgpu || Boolean(probe.webgpuDisabledForSession) || probe.preferredBackend === 'wasm';
+    return integratedOrFallback || wasmFallback;
+  }
+
+  function maybeShowGpuGuidanceBanner({ probe, isWindows = isWindowsPlatform(), storage = globalThis.localStorage, container = globalThis.document?.body } = {}) {
+    if (!container || typeof globalThis.document === 'undefined') return null;
+    const existing = container.querySelector?.('[data-gpu-guidance-banner]');
+    if (!shouldShowGpuGuidance({ probe, isWindows, storage })) {
+      existing?.remove?.();
+      return null;
+    }
+    if (existing) existing.remove();
+    const banner = el('aside', 'jspe-gpu-guidance-banner');
+    banner.dataset.gpuGuidanceBanner = 'true';
+    banner.setAttribute('role', 'status');
+    const gpuName = formatGpuName(probe);
+    const backendLabel = probe.webgpu && !probe.webgpuDisabledForSession ? 'WebGPU' : 'WASM';
+    const title = el('strong', 'jspe-gpu-guidance-title', t('ai.gpu.guidance.title', { gpu: gpuName, backend: backendLabel }, '현재 활성 GPU: {gpu} ({backend})'));
+    const steps = el('p', 'jspe-gpu-guidance-steps', t('ai.gpu.guidance.steps', null, '고성능 외장 GPU를 사용하려면: Windows 설정 → 시스템 → 디스플레이 → 그래픽 → Chrome → 고성능'));
+    const actions = el('div', 'jspe-gpu-guidance-actions');
+    const dontShowBtn = el('button', 'v5-button', t('ai.gpu.guidance.dontShowAgain', null, '다시 보지 않기'));
+    dontShowBtn.type = 'button';
+    dontShowBtn.dataset.gpuGuidanceDismissForever = 'true';
+    dontShowBtn.addEventListener('click', () => {
+      try { storage?.setItem?.(GPU_GUIDANCE_DISMISSED_KEY, '1'); } catch { /* ignore */ }
+      banner.remove();
+    });
+    const closeBtn = el('button', 'v5-button', t('ai.common.close.label', null, '닫기'));
+    closeBtn.type = 'button';
+    closeBtn.dataset.gpuGuidanceClose = 'true';
+    closeBtn.addEventListener('click', () => banner.remove());
+    actions.append(dontShowBtn, closeBtn);
+    banner.append(title, steps, actions);
+    container.append(banner);
+    return banner;
+  }
+
+  async function buildDiagnosticReport(runtime = safeGetRuntime().runtime) {
+    const sanitize = root.JspeAIRuntime?.sanitizeDiagnosticMessage || (v => String(v || ''));
+    const rtDiag = runtime?.getDiagnostics ? await runtime.getDiagnostics() : { gpu: null, ai: null };
+    const ainrLast = root.jspeDiagnostics?.ainr?.lastError || null;
+    return {
+      app: 'jspe',
+      timestamp: new Date().toISOString(),
+      gpu: rtDiag.gpu,
+      ai: rtDiag.ai,
+      ainr: {
+        lastError: ainrLast ? {
+          code: String(ainrLast.code || 'WEB_NR_EXECUTION'),
+          message: sanitize(ainrLast.message || ''),
+          at: ainrLast.at || null,
+        } : null,
+      },
+    };
+  }
+
+  async function copyDiagnostics(runtime) {
+    const report = await buildDiagnosticReport(runtime);
+    const json = JSON.stringify(report, null, 2);
+    if (globalThis.navigator?.clipboard?.writeText) {
+      await globalThis.navigator.clipboard.writeText(json);
+    } else if (globalThis.document?.createElement) {
+      const ta = globalThis.document.createElement('textarea');
+      ta.value = json;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      globalThis.document.body.append(ta);
+      ta.select();
+      globalThis.document.execCommand?.('copy');
+      ta.remove();
+    }
+    return json;
+  }
+
+  function createGpuStatusBar(runtime) {
+    const bar = el('div', 'ai-gpu-status-bar');
+    const info = el('span', 'ai-gpu-status-text', t('ai.gpu.status.checking', null, 'GPU · AI 백엔드 확인 중…'));
+    const copyBtn = el('button', 'v5-button ai-copy-diagnostics', t('ai.gpu.copyDiagnostics.label', null, '진단 정보 복사'));
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await copyDiagnostics(runtime);
+        const orig = t('ai.gpu.copyDiagnostics.label', null, '진단 정보 복사');
+        copyBtn.textContent = t('ai.gpu.copyDiagnostics.copied', null, '진단 정보 복사됨');
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = orig; }, 2000);
+      } catch (err) {
+        copyBtn.textContent = errorText(err);
+      }
+    });
+    bar.append(info, copyBtn);
+    async function refreshGpuBar() {
+      if (!runtime?.detectBackend) {
+        info.textContent = t('ai.gpu.status.unavailable', null, 'GPU 정보 없음 · AI 백엔드: 미연결');
+        return;
+      }
+      try {
+        const probe = await runtime.detectBackend();
+        const gpuName = formatGpuName(probe);
+        const backendName = probe.preferredBackend === 'webgpu' ? 'WebGPU'
+          : probe.preferredBackend === 'wasm' ? 'WASM'
+          : t('ai.gpu.unknown', null, '알 수 없음');
+        info.textContent = t('ai.gpu.status.summary', { gpu: gpuName, backend: backendName }, 'GPU: {gpu} · AI 백엔드: {backend}');
+      } catch {
+        info.textContent = t('ai.gpu.status.unavailable', null, 'GPU 정보 없음 · AI 백엔드: 미연결');
+      }
+    }
+    refreshGpuBar();
+    return { bar, refresh: refreshGpuBar };
   }
 
   function getMaskStore() {
@@ -187,7 +339,9 @@
       case 'session-init': text = t('ai.progress.init') + ' · ' + (backend === 'webgpu' ? 'WebGPU' : 'WASM'); break;
       case 'inference': text = t('ai.workspace.running'); break;
       case 'upscale-tiles': text = t('ai.progress.tiles') + ' ' + event.completedTiles + '/' + event.totalTiles; break;
+      case 'upscale-fallback': text = t('ai.upscale.wasmFallback.status', null, 'WebGPU 오류로 WASM(FP32) 업스케일로 자동 전환했습니다.'); break;
       case 'heal-denoise': text = t('ai.progress.steps') + ' ' + event.step + '/' + event.totalSteps; break;
+      case 'heal-fallback': text = t('ai.heal.fallbackNotice.status', null, 'WebGPU AI 힐링 대신 오프라인 구조 패치로 자동 전환했습니다.'); break;
       default: return;
     }
     status.textContent = modelId ? text + ' · ' + modelId : text;
@@ -264,16 +418,24 @@
     footer.append(applyPassBtn, applyRejectBtn, undoBtn);
 
     const availability = el('p', 'ai-status');
+    const { runtime: initialRuntime, error: runtimeInitError } = safeGetRuntime();
+    const gpuBar = createGpuStatusBar(initialRuntime);
     async function cullingOptions() {
-      const aiRuntime = getRuntime();
+      const { runtime: aiRuntime, error } = safeGetRuntime();
+      if (error) throw error;
       const embedding = aiRuntime?.hasOrtLoader
         ? await aiRuntime.selectModelId({featureId:'JSPE-F066', role:'burst-embedding'}) : null;
       const useModels = await modelsAvailable(aiRuntime, ['yunet-2023mar-v1','mediapipe-facemesh-v1',embedding]);
       availability.textContent = useModels ? embedding : missing() + ' ' + t('ai.cull.offline');
+      gpuBar.refresh();
       return { aiRuntime, useModels, models: { embedding } };
     }
-    cullingOptions().catch(err => { availability.textContent = errorText(err); });
-    dialog.append(header, intro, availability, controls, status, resultsHost, footer);
+    if (runtimeInitError) {
+      availability.textContent = errorText(runtimeInitError);
+    } else {
+      cullingOptions().catch(err => { availability.textContent = errorText(err); });
+    }
+    dialog.append(header, intro, gpuBar.bar, availability, controls, status, resultsHost, footer);
     dialog.addEventListener('close', () => {
       activeAbort?.abort();
       if (opener?.isConnected) opener.focus({ preventScroll: true });
@@ -391,6 +553,8 @@
       try {
         const cache = getCullCache();
         const options = await cullingOptions();
+        let consecutiveFailures = 0;
+        let lastModelFailure = null;
         for (let i = 0; i < photos.length; i++) {
           if (activeAbort.signal.aborted) break;
           const p = photos[i];
@@ -411,10 +575,22 @@
               resultCache: cache,
               signal: activeAbort.signal,
             });
+            if (options.useModels && res.modelError) {
+              consecutiveFailures++;
+              lastModelFailure = res.modelError;
+              if (i === 0 || consecutiveFailures >= 2) {
+                throw Object.assign(new Error(res.modelError.message), { code: res.modelError.code });
+              }
+            } else {
+              consecutiveFailures = 0;
+            }
             analyzedItems.push({ ...res, filename: p.filename || p.id });
           } catch (err) {
             if (cancelled(err)) throw err;
-            if (photos.length === 1) throw err;
+            consecutiveFailures++;
+            lastModelFailure = { code: err?.code || 'AI_CULL_FAILED', message: errorText(err) };
+            // Never silently swallow initial or repeated inference failures across all photos.
+            if (photos.length === 1 || i === 0 || consecutiveFailures >= 2) throw err;
           }
           await root.JspeAIRuntime?.yieldToUi?.();
         }
@@ -424,11 +600,13 @@
           status.textContent = t('ai.cull.done.status', { count: analyzedItems.length }, '분석 완료 · {count}장');
           const skipped = photos.length - analyzedItems.length;
           if (skipped) status.textContent += ' · ' + t('ai.cull.skipped.status', {count:skipped});
+          if (lastModelFailure && !analyzedItems.length) status.textContent = lastModelFailure.message;
           renderGroups();
         }
       } catch (err) {
         status.textContent = errorText(err);
       } finally {
+        gpuBar.refresh();
         runBtn.disabled = false;
         cancelBtn.disabled = true;
         activeAbort = null;
@@ -505,7 +683,7 @@
     const photo = bridge.getSelectedPhoto();
     const sample = bridge.getSelectedSample?.();
     const work = photo && bridge.getWork?.();
-    const aiRuntime = getRuntime();
+    const { runtime: aiRuntime, error: runtimeInitError } = safeGetRuntime();
     const raw = photo && bridge.getRawSource(photo.id);
     const source = photo && (raw ? thumbnail(photo) : bridge.getGallerySource(photo.id)?.url || photo.url);
     const mask = kind === 'mask', healing = kind === 'heal';
@@ -519,6 +697,7 @@
     header.append(el('h2', '', title), close);
     const status = el('p', 'ai-status');
     status.setAttribute('role', 'status');
+    const gpuBar = createGpuStatusBar(aiRuntime);
     const controls = el('div', 'ai-upscale-controls');
     const tier = makeTierSelector(refresh);
     controls.append(tier.wrap);
@@ -535,11 +714,12 @@
       controller.abort();
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     });
-    dialog.append(header, el('strong', '', photo?.filename || ''));
+    dialog.append(header, el('strong', '', photo?.filename || ''), gpuBar.bar);
     if (!mask) dialog.append(el('p', 'tool-note', healing ? t('ai.heal.note') : t('ai.upscale.note')));
     const choice = el('select');
     const blend = el('input');
     let point = null;
+    let previewLoading = false;
     if (mask) {
       choice.setAttribute('aria-label', title);
       choice.add(new Option(t('mask.default.subject'), 'subject'));
@@ -561,15 +741,24 @@
         const image = el('img');
         image.alt = t('ai.heal.note');
         if (raw) {
+          previewLoading = true;
+          status.textContent = t('ai.heal.preparingPreview.status', null, '편집 프리뷰 준비 중…');
           bridge.renderCurrentSceneRgba(1024, { signal }).then(({ width, height, rgba }) => {
             guard();
             const preview = el('canvas');
             preview.width = width;
             preview.height = height;
             preview.getContext('2d').putImageData(new ImageData(rgba, width, height), 0, 0);
-            image.onload = () => { target.disabled = false; };
+            image.onload = () => {
+              previewLoading = false;
+              target.disabled = false;
+              refresh();
+            };
             image.src = preview.toDataURL();
-          }).catch(err => { if (!signal.aborted) status.textContent = errorText(err); });
+          }).catch(err => {
+            previewLoading = false;
+            if (!signal.aborted) status.textContent = errorText(err);
+          });
         } else image.src = source;
         const marker = el('i');
         marker.hidden = true;
@@ -605,20 +794,25 @@
           sample !== bridge.getSelectedSample?.() || work !== bridge.getWork?.()) throw Error(locked());
     }
     async function prepare() {
+      if (runtimeInitError) throw runtimeInitError;
       if (!photo) throw Error(t('ai.workspace.noPhoto'));
       guard();
       if (raw ? !bridge.renderCurrentSceneRgba : !source || source.startsWith('data:image/svg')) throw Error(t('ai.workspace.raster'));
       if (!aiRuntime) throw Error(t('ai.cache.unavailable.status'));
+      const probe = aiRuntime.hasOrtLoader ? await aiRuntime.detectBackend({ signal }) : { webgpu: false, shaderF16: false, preferredBackend: 'wasm' };
       const effective = aiRuntime.hasOrtLoader ? await aiRuntime.resolveEffectiveTier() : 'lite';
       const options = { aiRuntime, signal, tier: effective, onProgress: event => reportProgress(status, event) };
-      const model = (featureId, role) => root.JspeAIModelManifest.selectModelId({ featureId, role, tier: effective });
+      const model = (featureId, role) => root.JspeAIModelManifest.selectModelId({
+        featureId, role, tier: effective, backend: probe.preferredBackend, shaderF16: probe.shaderF16,
+      });
       if (healing) {
-        const high = effective === 'high' && await modelsAvailable(aiRuntime,
-          ['healing','healing-vae-encoder','healing-vae-decoder'].map(role => model('JSPE-F052',role)));
+        const high = effective === 'high' && probe.webgpu && !aiRuntime.webgpuDisabledForSession && await modelsAvailable(aiRuntime,
+          ['healing','healing-vae-encoder','healing-vae-decoder'].map(role => root.JspeAIModelManifest.selectModelId({ featureId: 'JSPE-F052', role, tier: 'high', backend: 'webgpu' })));
         choice.disabled = !high;
-        if (!high && tier.select.value === 'high') throw Error(missing());
         const text = high ? t('ai.heal.highReady.status', { steps: choice.value })
-          : tier.select.value === 'lite' ? t('ai.heal.ready.status') : missing() + ' ' + t('ai.heal.autoReady.status');
+          : (!probe.webgpu || aiRuntime.webgpuDisabledForSession)
+            ? t('ai.heal.fallbackNotice.status', null, 'WebGPU AI 힐링 대신 오프라인 구조 패치로 자동 전환했습니다.')
+            : tier.select.value === 'lite' ? t('ai.heal.ready.status') : missing() + ' ' + t('ai.heal.autoReady.status');
         return { text, options: { ...options, mode: high ? 'ai-inpaint' : 'structure-patch' } };
       }
       if (mask) {
@@ -637,8 +831,8 @@
         const hint = check.suggestion === 'use-2x' ? t('ai.upscale.suggest2x.hint') : t('ai.upscale.suggestCrop.hint');
         throw Error(t('ai.upscale.preflightBlocked.status', { w: check.outWidth, h: check.outHeight, hint }));
       }
-      const backend = aiRuntime.hasOrtLoader ? (await aiRuntime.detectBackend()).preferredBackend : 'wasm';
-      const profile = Up.getUpscaleTierProfile(effective, scale, backend);
+      const backend = aiRuntime.hasOrtLoader ? probe.preferredBackend : 'wasm';
+      const profile = Up.getUpscaleTierProfile(effective, scale, backend, { shaderF16: probe.shaderF16 });
       const text = t('ai.upscale.preflightOk.status', { w: check.outWidth, h: check.outHeight, model: profile.modelId });
       if (!await modelsAvailable(aiRuntime, [profile.modelId])) throw Error(text + ' · ' + missing());
       return { text, options: { ...options, ...profile, scale } };
@@ -651,8 +845,9 @@
         const result = await prepare();
         if (token !== revision) return;
         plan = result.options;
-        status.textContent = result.text;
-        run.disabled = healing && !point;
+        if (!previewLoading) status.textContent = result.text;
+        gpuBar.refresh();
+        run.disabled = healing && (!point || previewLoading);
       } catch (err) {
         if (token === revision) status.textContent = errorText(err);
       }
@@ -689,6 +884,7 @@
         dialog.close();
       } catch (err) {
         status.textContent = errorText(err);
+        gpuBar.refresh();
         controls.inert = run.disabled = false;
       }
     };
@@ -707,6 +903,8 @@
     if (!container || container.querySelector('.ai-model-cache-group')) return;
     const group = el('div', 'settings-group ai-model-cache-group');
     group.append(el('h4', '', t('ai.cache.heading', null, '온디바이스 AI 트랙 및 모델 캐시')));
+    const { runtime: initialRuntime } = safeGetRuntime();
+    const gpuBar = createGpuStatusBar(initialRuntime);
     const tierNote = el('p', 'tool-note', t('ai.tier.note', null, '저사양(~45 MiB, 경량)과 고사양(24MP·ΔVRAM<1GiB 검증: DINOv2-Base Q4 · ISNet 1024² · DA3 Q4 700² · Moebius Q4 · SPAN 2× LDL) 트랙을 전환할 수 있습니다.'));
     const tierUi = makeTierSelector(() => refresh());
     const summary = el('p', 'tool-note', t('ai.cache.loading.status', null, '캐시 용량 확인 중…'));
@@ -716,11 +914,13 @@
 
     async function refresh() {
       try {
-        const runtime = getRuntime();
+        const { runtime, error } = safeGetRuntime();
+        if (error) { summary.textContent = errorText(error); return; }
         if (!runtime) {
           summary.textContent = t('ai.cache.unavailable.status', null, 'AI 런타임이 로드되지 않았습니다.');
           return;
         }
+        gpuBar.refresh();
         const usage = await runtime.getCacheUsage();
         summary.textContent = t('ai.cache.summary.status', {
           count: usage.count,
@@ -746,22 +946,47 @@
     }
 
     clearBtn.addEventListener('click', async () => {
-      const runtime = getRuntime();
+      const { runtime } = safeGetRuntime();
       if (!runtime) return;
       try { await runtime.clearAllCachedModels(); } catch (err) { summary.textContent = errorText(err); return; }
       await refresh();
     });
 
-    group.append(tierNote, tierUi.wrap, summary, list, clearBtn);
+    group.append(gpuBar.bar, tierNote, tierUi.wrap, summary, list, clearBtn);
     container.append(group);
-    getRuntime()?.onChange(event => {
+    safeGetRuntime().runtime?.onChange(event => {
       if (event.type === 'quality-tier-changed') tierUi.select.value = event.tier;
+      if (event.type === 'webgpu-disabled') gpuBar.refresh();
       if (['model-cached', 'model-deleted', 'model-cache-purged', 'cache-cleared'].includes(event.type)) refresh();
     });
     refresh();
   }
 
+  function initGpuGuidanceOnStartup() {
+    if (typeof globalThis.document === 'undefined') return;
+    const run = async () => {
+      const { runtime } = safeGetRuntime();
+      if (!runtime?.detectBackend) return;
+      try {
+        const probe = await runtime.detectBackend();
+        maybeShowGpuGuidanceBanner({ probe });
+        runtime.onChange(event => {
+          if (event.type === 'webgpu-disabled') {
+            runtime.detectBackend({ refresh: true }).then(nextProbe => maybeShowGpuGuidanceBanner({ probe: nextProbe })).catch(() => {});
+          }
+        });
+      } catch { /* Non-blocking startup probe. */ }
+    };
+    if (globalThis.document.readyState === 'loading') {
+      globalThis.document.addEventListener('DOMContentLoaded', () => setTimeout(run, 300), { once: true });
+    } else {
+      setTimeout(run, 300);
+    }
+  }
+  initGpuGuidanceOnStartup();
+
   root.JspeAIWorkspaceUI = Object.freeze({
+    GPU_GUIDANCE_DISMISSED_KEY,
     getRuntime,
     getMaskStore,
     attachMattes,
@@ -773,5 +998,9 @@
     openUpscaleDialog,
     openMaskNotice,
     mountSettingsCachePanel,
+    shouldShowGpuGuidance,
+    maybeShowGpuGuidanceBanner,
+    buildDiagnosticReport,
+    copyDiagnostics,
   });
 })(globalThis);

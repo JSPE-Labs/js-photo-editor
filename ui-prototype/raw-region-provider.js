@@ -151,7 +151,12 @@
     }
     onDecoded(state,message) {
       if(this.current!==state || !tokenMatches(state,message))return;
-      if(message.error){this.closeSource(state,failure(message.code||'DECODE_FAILED',message.error));return;}
+      if(message.error){
+        const rawMsg=typeof message.error==='string'?message.error.trim():typeof message.error?.message==='string'?message.error.message.trim():'';
+        const msg=rawMsg&&rawMsg!=='[object Object]'?rawMsg:'RAW decoding failed';
+        this.closeSource(state,failure(message.code||'DECODE_FAILED',msg));
+        return;
+      }
       if(message.type==='warm-mosaic'&&state.scene&&state.decoder){
         state.sampler.postMessage({type:'warm-mosaic'});
         return;

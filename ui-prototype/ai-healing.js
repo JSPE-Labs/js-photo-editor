@@ -601,64 +601,80 @@
     let modelSha256 = '0'.repeat(64);
     let usedMode = mode;
     let usedModelId = 'structure-patch-v1';
+    let fallbackReason = null;
 
     if (mode === 'ai-inpaint' && aiRuntime) {
-      const manifest = aiRuntime.getManifest(modelId);
-      modelSha256 = manifest.sha256;
-      usedModelId = modelId;
-      if (manifest.role === 'healing-diffusion-unet' || modelId.startsWith('moebius-')) {
-        // TAESDXL consumes display RGB, while the patch store and blend use
-        // linear and log values respectively. Preserve the HDR mapping.
-        const sdr = hdrScale === 1;
-        const modelInput = sdr ? roiRgbaLinear.map((v, i) => i % 4 === 3 ? v :
-          v <= .0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - .055) : encoded;
-        healedEncoded = await runMoebiusDiffusionInpaint({
-          encoded: modelInput,
-          mask,
-          width: patchWidth,
-          height: patchHeight,
-          aiRuntime,
-          unetModelId: modelId,
-          encoderModelId,
-          decoderModelId,
-          steps,
-          cfg,
-          seed,
-          signal,
-          onProgress,
-        });
-        if (sdr) {
-          for (let i = 0; i < healedEncoded.length; i++) {
-            if (i % 4 === 3) continue;
-            const v = healedEncoded[i];
-            const linear = v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
-            healedEncoded[i] = Math.log1p(linear) / Math.LN2;
+      try {
+        const probe = aiRuntime.detectBackend ? await aiRuntime.detectBackend({ signal }) : null;
+        if (probe && !probe.webgpu && modelId.startsWith('moebius-')) {
+          throw Object.assign(new Error('WebGPU unavailable for diffusion healing'), { code: 'AI_NO_BACKEND' });
+        }
+        const manifest = aiRuntime.getManifest(modelId);
+        modelSha256 = manifest.sha256;
+        usedModelId = modelId;
+        if (manifest.role === 'healing-diffusion-unet' || modelId.startsWith('moebius-')) {
+          // TAESDXL consumes display RGB, while the patch store and blend use
+          // linear and log values respectively. Preserve the HDR mapping.
+          const sdr = hdrScale === 1;
+          const modelInput = sdr ? roiRgbaLinear.map((v, i) => i % 4 === 3 ? v :
+            v <= .0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - .055) : encoded;
+          healedEncoded = await runMoebiusDiffusionInpaint({
+            encoded: modelInput,
+            mask,
+            width: patchWidth,
+            height: patchHeight,
+            aiRuntime,
+            unetModelId: modelId,
+            encoderModelId,
+            decoderModelId,
+            steps,
+            cfg,
+            seed,
+            signal,
+            onProgress,
+          });
+          if (sdr) {
+            for (let i = 0; i < healedEncoded.length; i++) {
+              if (i % 4 === 3) continue;
+              const v = healedEncoded[i];
+              const linear = v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+              healedEncoded[i] = Math.log1p(linear) / Math.LN2;
+            }
+          }
+        } else {
+          const plane = patchWidth * patchHeight;
+          const imgU8 = new Uint8Array(3 * plane);
+          const maskU8 = new Uint8Array(plane);
+          for (let i = 0; i < plane; i++) {
+            const p = i * 4;
+            imgU8[i] = Math.round(clamp(encoded[p], 0, 1) * 255);
+            imgU8[plane + i] = Math.round(clamp(encoded[p + 1], 0, 1) * 255);
+            imgU8[plane * 2 + i] = Math.round(clamp(encoded[p + 2], 0, 1) * 255);
+            maskU8[i] = mask[i] > 0.15 ? 0 : 255;
+          }
+          const res = await aiRuntime.runInference(modelId, ort => ({
+            image: new ort.Tensor('uint8', imgU8, [1, 3, patchHeight, patchWidth]),
+            mask: new ort.Tensor('uint8', maskU8, [1, 1, patchHeight, patchWidth]),
+          }), { signal, onProgress });
+          const out = res.outputs.result?.data || Object.values(res.outputs)[0].data;
+          healedEncoded = new Float32Array(encoded.length);
+          for (let i = 0; i < plane; i++) {
+            const p = i * 4;
+            healedEncoded[p] = out[i] / 255;
+            healedEncoded[p + 1] = out[plane + i] / 255;
+            healedEncoded[p + 2] = out[plane * 2 + i] / 255;
+            healedEncoded[p + 3] = encoded[p + 3];
           }
         }
-      } else {
-        const plane = patchWidth * patchHeight;
-        const imgU8 = new Uint8Array(3 * plane);
-        const maskU8 = new Uint8Array(plane);
-        for (let i = 0; i < plane; i++) {
-          const p = i * 4;
-          imgU8[i] = Math.round(clamp(encoded[p], 0, 1) * 255);
-          imgU8[plane + i] = Math.round(clamp(encoded[p + 1], 0, 1) * 255);
-          imgU8[plane * 2 + i] = Math.round(clamp(encoded[p + 2], 0, 1) * 255);
-          maskU8[i] = mask[i] > 0.15 ? 0 : 255;
-        }
-        const res = await aiRuntime.runInference(modelId, ort => ({
-          image: new ort.Tensor('uint8', imgU8, [1, 3, patchHeight, patchWidth]),
-          mask: new ort.Tensor('uint8', maskU8, [1, 1, patchHeight, patchWidth]),
-        }), { signal, onProgress });
-        const out = res.outputs.result?.data || Object.values(res.outputs)[0].data;
-        healedEncoded = new Float32Array(encoded.length);
-        for (let i = 0; i < plane; i++) {
-          const p = i * 4;
-          healedEncoded[p] = out[i] / 255;
-          healedEncoded[p + 1] = out[plane + i] / 255;
-          healedEncoded[p + 2] = out[plane * 2 + i] / 255;
-          healedEncoded[p + 3] = encoded[p + 3];
-        }
+      } catch (err) {
+        if (err?.name === 'AbortError' || err?.code === 'AI_ABORTED' || signal?.aborted) throw err;
+        // Automatic fallback to structure-patch instead of dead-ending Healing on WebGPU failure.
+        fallbackReason = err?.message || String(err);
+        usedMode = 'structure-patch';
+        usedModelId = 'structure-patch-v1';
+        modelSha256 = '0'.repeat(64);
+        onProgress?.({ phase: 'heal-fallback', fallbackMode: 'structure-patch', reason: fallbackReason });
+        healedEncoded = structurePatchInpaint(encoded, mask, patchWidth, patchHeight, { seed });
       }
     } else {
       usedMode = 'structure-patch';
@@ -706,6 +722,7 @@
     return {
       spot,
       patchLinear,
+      fallbackReason,
       seam: measureMaskSeamRatio(encoded, blendedEncoded, mask, patchWidth, patchHeight),
     };
   }

@@ -291,104 +291,146 @@
     for (let i = 0; i < rgbaLinear.length; i += 4) {
       hdrScale = Math.max(hdrScale, finite(rgbaLinear[i]), finite(rgbaLinear[i + 1]), finite(rgbaLinear[i + 2]));
     }
-    const fixed = modelId === 'realplksr-x4-fp16-v1' && !tileInferFn;
-    const tiles = planTiles(width, height, { tileSize, overlap, fixed });
-    const accum = new Float32Array(outW * outH * 4);
-    const alphaBlend = clamp(finite(blend), 0, 1);
+    const WASM_FALLBACK_MODEL_ID = 'realesr-general-x4v3-fp32-v1';
+    const canFallbackToWasm = () => {
+      if (tileInferFn || !aiRuntime || activeModelId === WASM_FALLBACK_MODEL_ID) return false;
+      try { return Boolean(aiRuntime.getManifest?.(WASM_FALLBACK_MODEL_ID)); } catch { return false; }
+    };
 
-    for (let tIdx = 0; tIdx < tiles.length; tIdx++) {
-      checkAbort(signal);
-      const tile = tiles[tIdx];
-      const plane = tile.w * tile.h;
-      const tileInput = new Float32Array(3 * plane);
-      for (let y = 0; y < tile.h; y++) {
-        for (let x = 0; x < tile.w; x++) {
-          const sp = ((tile.y0 + y) * width + (tile.x0 + x)) * 4;
-          const i = y * tile.w + x;
-          tileInput[i] = encodeLogHdr(rgbaLinear[sp], hdrScale);
-          tileInput[plane + i] = encodeLogHdr(rgbaLinear[sp + 1], hdrScale);
-          tileInput[plane * 2 + i] = encodeLogHdr(rgbaLinear[sp + 2], hdrScale);
-        }
+    let activeModelId = modelId;
+    let activeTileSize = tileSize;
+    let activePreferredProviders = undefined;
+    let fallbackReason = null;
+
+    if (!tileInferFn && aiRuntime && activeModelId !== WASM_FALLBACK_MODEL_ID && aiRuntime.detectBackend) {
+      const probe = await aiRuntime.detectBackend({ signal });
+      if ((!probe.webgpu || !probe.shaderF16) && canFallbackToWasm()) {
+        fallbackReason = !probe.webgpu ? 'WebGPU unavailable' : 'shader-f16 unavailable';
+        activeModelId = WASM_FALLBACK_MODEL_ID;
+        activeTileSize = Math.min(activeTileSize, 192);
+        activePreferredProviders = ['wasm'];
+        onProgress?.({ phase: 'upscale-fallback', fallbackModelId: activeModelId, backend: 'wasm', reason: fallbackReason });
       }
-
-      let rawSr;
-      let rawW;
-      let rawH;
-      if (tileInferFn) {
-        const res = await tileInferFn(tileInput, tile.w, tile.h, { signal, scale });
-        rawSr = res.data;
-        rawW = res.width;
-        rawH = res.height;
-      } else if (aiRuntime) {
-        const iw = fixed ? 256 : tile.w, ih = fixed ? 256 : tile.h;
-        let input = tileInput;
-        if (iw !== tile.w || ih !== tile.h) {
-          input = new Float32Array(3 * iw * ih);
-          for (let c = 0; c < 3; c++) for (let y = 0; y < ih; y++) {
-            const start = c * plane + Math.min(y, tile.h - 1) * tile.w;
-            const offset = (c * ih + y) * iw;
-            input.set(tileInput.subarray(start, start + tile.w), offset);
-            input.fill(tileInput[start + tile.w - 1], offset + tile.w, offset + iw);
-          }
-        }
-        const res = await aiRuntime.runInference(modelId, ort => ({
-          input: new ort.Tensor('float32', input, [1, 3, ih, iw]),
-        }), { signal, onProgress });
-        const outTensor = res.outputs.output || Object.values(res.outputs)[0];
-        rawSr = outTensor.data;
-        // SPAN produces native 2x tiles, RealESR and RealPLKSR produce 4x.
-        const nativeScale = Math.sqrt(rawSr.length / (3 * iw * ih));
-        if (![2, 4].includes(nativeScale)) throw new Error('Invalid upscale output dimensions');
-        rawW = tile.w * nativeScale;
-        rawH = tile.h * nativeScale;
-        if (input !== tileInput) {
-          const cropped = new Float32Array(3 * rawW * rawH);
-          for (let c = 0; c < 3; c++) for (let y = 0; y < rawH; y++) {
-            const start = (c * ih * nativeScale + y) * iw * nativeScale;
-            cropped.set(rawSr.subarray(start, start + rawW), (c * rawH + y) * rawW);
-          }
-          rawSr = cropped;
-        }
-      } else {
-        throw new Error('AI upscale requires aiRuntime or tileInferFn');
-      }
-
-      checkAbort(signal);
-      // Accumulate linear RGB directly. The fourth channel holds only feather weights.
-      const dstW = tile.w * scale;
-      const dstH = tile.h * scale;
-      const rawPlane = rawW * rawH;
-      // For native 4x -> 2x integrate the full footprint in linear light.
-      // Picking only the lower-right sample shifts edges by 1/4 output pixel.
-      const half = rawW === dstW * 2 && rawH === dstH * 2;
-      const sample = half
-        ? i => (decodeLogHdr(rawSr[i], hdrScale) + decodeLogHdr(rawSr[i - 1], hdrScale)
-          + decodeLogHdr(rawSr[i - rawW], hdrScale) + decodeLogHdr(rawSr[i - rawW - 1], hdrScale)) / 4
-        : i => decodeLogHdr(rawSr[i], hdrScale);
-      const ox0 = tile.x0 * scale;
-      const oy0 = tile.y0 * scale;
-      for (let y = 0; y < dstH; y++) {
-        const ry = half ? 2 * y + 1 : Math.min(rawH - 1, Math.floor(((y + 0.5) / dstH) * rawH));
-        for (let x = 0; x < dstW; x++) {
-          const rx = half ? 2 * x + 1 : Math.min(rawW - 1, Math.floor(((x + 0.5) / dstW) * rawW));
-          const ri = ry * rawW + rx;
-          const w = featherWeight(x, y, dstW, dstH, tile.padLeft, tile.padTop, tile.padRight, tile.padBottom, fixed ? 2 * scale : scale);
-          if (w <= 0) continue;
-          const op = (oy0 + y) * outW + (ox0 + x);
-          accum[op * 4] += sample(ri) * w;
-          accum[op * 4 + 1] += sample(rawPlane + ri) * w;
-          accum[op * 4 + 2] += sample(rawPlane * 2 + ri) * w;
-          accum[op * 4 + 3] += w;
-        }
-      }
-
-      onProgress?.({
-        phase: 'upscale-tiles',
-        completedTiles: tIdx + 1,
-        totalTiles: tiles.length,
-        value: (tIdx + 1) / tiles.length,
-      });
     }
+
+    async function executeTiles(runModelId, runTileSize, preferredProviders) {
+      const fixed = runModelId === 'realplksr-x4-fp16-v1' && !tileInferFn;
+      const tiles = planTiles(width, height, { tileSize: runTileSize, overlap, fixed });
+      const accum = new Float32Array(outW * outH * 4);
+
+      for (let tIdx = 0; tIdx < tiles.length; tIdx++) {
+        checkAbort(signal);
+        const tile = tiles[tIdx];
+        const plane = tile.w * tile.h;
+        const tileInput = new Float32Array(3 * plane);
+        for (let y = 0; y < tile.h; y++) {
+          for (let x = 0; x < tile.w; x++) {
+            const sp = ((tile.y0 + y) * width + (tile.x0 + x)) * 4;
+            const i = y * tile.w + x;
+            tileInput[i] = encodeLogHdr(rgbaLinear[sp], hdrScale);
+            tileInput[plane + i] = encodeLogHdr(rgbaLinear[sp + 1], hdrScale);
+            tileInput[plane * 2 + i] = encodeLogHdr(rgbaLinear[sp + 2], hdrScale);
+          }
+        }
+
+        let rawSr;
+        let rawW;
+        let rawH;
+        if (tileInferFn) {
+          const res = await tileInferFn(tileInput, tile.w, tile.h, { signal, scale });
+          rawSr = res.data;
+          rawW = res.width;
+          rawH = res.height;
+        } else if (aiRuntime) {
+          const iw = fixed ? 256 : tile.w, ih = fixed ? 256 : tile.h;
+          let input = tileInput;
+          if (iw !== tile.w || ih !== tile.h) {
+            input = new Float32Array(3 * iw * ih);
+            for (let c = 0; c < 3; c++) for (let y = 0; y < ih; y++) {
+              const start = c * plane + Math.min(y, tile.h - 1) * tile.w;
+              const offset = (c * ih + y) * iw;
+              input.set(tileInput.subarray(start, start + tile.w), offset);
+              input.fill(tileInput[start + tile.w - 1], offset + tile.w, offset + iw);
+            }
+          }
+          const res = await aiRuntime.runInference(runModelId, ort => ({
+            input: new ort.Tensor('float32', input, [1, 3, ih, iw]),
+          }), { signal, onProgress, ...(preferredProviders ? { preferredProviders } : {}) });
+          const outTensor = res.outputs.output || Object.values(res.outputs)[0];
+          rawSr = outTensor.data;
+          // SPAN produces native 2x tiles, RealESR and RealPLKSR produce 4x.
+          const nativeScale = Math.sqrt(rawSr.length / (3 * iw * ih));
+          if (![2, 4].includes(nativeScale)) throw new Error('Invalid upscale output dimensions');
+          rawW = tile.w * nativeScale;
+          rawH = tile.h * nativeScale;
+          if (input !== tileInput) {
+            const cropped = new Float32Array(3 * rawW * rawH);
+            for (let c = 0; c < 3; c++) for (let y = 0; y < rawH; y++) {
+              const start = (c * ih * nativeScale + y) * iw * nativeScale;
+              cropped.set(rawSr.subarray(start, start + rawW), (c * rawH + y) * rawW);
+            }
+            rawSr = cropped;
+          }
+        } else {
+          throw new Error('AI upscale requires aiRuntime or tileInferFn');
+        }
+
+        checkAbort(signal);
+        // Accumulate linear RGB directly. The fourth channel holds only feather weights.
+        const dstW = tile.w * scale;
+        const dstH = tile.h * scale;
+        const rawPlane = rawW * rawH;
+        // For native 4x -> 2x integrate the full footprint in linear light.
+        // Picking only the lower-right sample shifts edges by 1/4 output pixel.
+        const half = rawW === dstW * 2 && rawH === dstH * 2;
+        const sample = half
+          ? i => (decodeLogHdr(rawSr[i], hdrScale) + decodeLogHdr(rawSr[i - 1], hdrScale)
+            + decodeLogHdr(rawSr[i - rawW], hdrScale) + decodeLogHdr(rawSr[i - rawW - 1], hdrScale)) / 4
+          : i => decodeLogHdr(rawSr[i], hdrScale);
+        const ox0 = tile.x0 * scale;
+        const oy0 = tile.y0 * scale;
+        for (let y = 0; y < dstH; y++) {
+          const ry = half ? 2 * y + 1 : Math.min(rawH - 1, Math.floor(((y + 0.5) / dstH) * rawH));
+          for (let x = 0; x < dstW; x++) {
+            const rx = half ? 2 * x + 1 : Math.min(rawW - 1, Math.floor(((x + 0.5) / dstW) * rawW));
+            const ri = ry * rawW + rx;
+            const w = featherWeight(x, y, dstW, dstH, tile.padLeft, tile.padTop, tile.padRight, tile.padBottom, fixed ? 2 * scale : scale);
+            if (w <= 0) continue;
+            const op = (oy0 + y) * outW + (ox0 + x);
+            accum[op * 4] += sample(ri) * w;
+            accum[op * 4 + 1] += sample(rawPlane + ri) * w;
+            accum[op * 4 + 2] += sample(rawPlane * 2 + ri) * w;
+            accum[op * 4 + 3] += w;
+          }
+        }
+
+        onProgress?.({
+          phase: 'upscale-tiles',
+          completedTiles: tIdx + 1,
+          totalTiles: tiles.length,
+          value: (tIdx + 1) / tiles.length,
+        });
+      }
+      return { accum, tiles, fixed, usedTileSize: runTileSize };
+    }
+
+    let runResult;
+    try {
+      runResult = await executeTiles(activeModelId, activeTileSize, activePreferredProviders);
+    } catch (err) {
+      if (err?.name === 'AbortError' || err?.code === 'AI_ABORTED' || signal?.aborted || !canFallbackToWasm()) {
+        throw err;
+      }
+      fallbackReason = err?.message || String(err);
+      activeModelId = WASM_FALLBACK_MODEL_ID;
+      activeTileSize = Math.min(activeTileSize, 192);
+      activePreferredProviders = ['wasm'];
+      onProgress?.({ phase: 'upscale-fallback', fallbackModelId: activeModelId, backend: 'wasm', reason: fallbackReason });
+      runResult = await executeTiles(activeModelId, activeTileSize, activePreferredProviders);
+    }
+
+    const { accum, tiles, fixed, usedTileSize } = runResult;
+    const alphaBlend = clamp(finite(blend), 0, 1);
 
     checkAbort(signal);
     // Alpha already holds the feather weight. Reuse the accumulator throughout
@@ -404,7 +446,7 @@
     const phaseWeights = fixed && scale === 4 && outW >= 256 && outH >= 256
       ? await balanceShufflePhase(finalRgba, outW, outH, hdrScale, signal) : null;
 
-    const stepPx = Math.max(16, tileSize - overlap * 2) * scale;
+    const stepPx = Math.max(16, usedTileSize - overlap * 2) * scale;
     const grid = { x: new Set(tiles.map(t => t.coreX * scale)), y: new Set(tiles.map(t => t.coreY * scale)) };
     const batchRows = Math.max(1, Math.floor(65536 / outW));
     const totals = {};
@@ -424,6 +466,8 @@
       scale,
       hdrScale,
       tileCount: tiles.length,
+      usedModelId: activeModelId,
+      fallbackReason,
       phaseWeights,
       grid,
       rgbaLinear: finalRgba,
@@ -437,9 +481,9 @@
    * - High 2x: 2xNomosUni_span_multijpg_ldl FP16 (0.80 MiB, 57.8ms/512-tile = 6.76s @ 24MP, delta-VRAM 749 MiB).
    * - High 4x: darktable RealPLKSR 4x FP16 (14.3 MiB MIT, 175ms/256-tile).
    */
-  function getUpscaleTierProfile(tier = 'lite', scale = 2, backend = 'webgpu') {
+  function getUpscaleTierProfile(tier = 'lite', scale = 2, backend = 'webgpu', { shaderF16 = true } = {}) {
     const s = Number(scale) === 4 ? 4 : 2;
-    if (backend === 'wasm') {
+    if (backend === 'wasm' || shaderF16 === false) {
       return {
         tier: 'lite',
         modelId: 'realesr-general-x4v3-fp32-v1',

@@ -24,26 +24,36 @@ pub fn editor_zoom_keys(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     })
 }
 
-// Never accept a destination from web content. Only the host sets the beta URL.
-#[tauri::command]
-pub fn desktop_open_homepage(window: tauri::WebviewWindow, updates: Option<bool>) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("Homepage is restricted to the main editor".into());
-    }
-    let value = std::env::var("JSPE_HOMEPAGE_URL")
-        .unwrap_or_else(|_| "https://jspe.app/".into());
-    let url = tauri::Url::parse(&value).map_err(|e| e.to_string())?;
+fn resolve_homepage_url(base: &str, updates: bool, demo: bool) -> Result<tauri::Url, String> {
+    let url = tauri::Url::parse(base).map_err(|e| e.to_string())?;
     let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if !(url.scheme() == "https" || (local && url.scheme() == "http"))
         || !url.username().is_empty() || url.password().is_some() || url.host_str().is_none()
     {
         return Err("Invalid homepage URL".into());
     }
-    let url = if updates.unwrap_or(false) {
-        url.join("/updates.html").map_err(|e| e.to_string())?
+    if demo {
+        url.join("/editor/?demo=1").map_err(|e| e.to_string())
+    } else if updates {
+        url.join("/updates.html").map_err(|e| e.to_string())
     } else {
-        url
-    };
+        Ok(url)
+    }
+}
+
+// Never accept a destination from web content. Only the host sets the beta URL.
+#[tauri::command]
+pub fn desktop_open_homepage(
+    window: tauri::WebviewWindow,
+    updates: Option<bool>,
+    demo: Option<bool>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Homepage is restricted to the main editor".into());
+    }
+    let value = std::env::var("JSPE_HOMEPAGE_URL")
+        .unwrap_or_else(|_| "https://jspe.app/".into());
+    let url = resolve_homepage_url(&value, updates.unwrap_or(false), demo.unwrap_or(false))?;
     #[cfg(windows)]
     {
         let shell = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
@@ -108,7 +118,7 @@ pub fn start_window_dragging(window: &tauri::WebviewWindow) -> Result<Value, Str
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{packed_point, primary_button_vk};
+    use super::{packed_point, primary_button_vk, resolve_homepage_url};
     #[test]
     fn primary_button_tracks_windows_swap_setting() {
         assert_eq!(primary_button_vk(false), 0x01);
@@ -121,5 +131,14 @@ mod tests {
             assert_eq!((packed & 0xffff) as u16 as i16 as i32, x);
             assert_eq!((packed >> 16) as u16 as i16 as i32, y);
         }
+    }
+    #[test]
+    fn homepage_url_only_resolves_allowlisted_destinations() {
+        assert_eq!(resolve_homepage_url("https://jspe.app/", false, false).unwrap().as_str(), "https://jspe.app/");
+        assert_eq!(resolve_homepage_url("https://jspe.app/", true, false).unwrap().as_str(), "https://jspe.app/updates.html");
+        assert_eq!(resolve_homepage_url("https://jspe.app/", false, true).unwrap().as_str(), "https://jspe.app/editor/?demo=1");
+        assert!(resolve_homepage_url("http://example.com/", false, true).is_err());
+        assert!(resolve_homepage_url("https://user:pass@jspe.app/", false, true).is_err());
+        assert!(resolve_homepage_url("file:///C:/Windows/System32/cmd.exe", false, false).is_err());
     }
 }

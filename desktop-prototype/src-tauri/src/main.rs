@@ -73,38 +73,6 @@ fn serve(request: Request<Vec<u8>>, data_dir: &PathBuf, self_test: bool, gpu_pro
     if route.starts_with("/ai-models/") || route.starts_with("/vendor/onnxruntime-web/asyncify-wasm-parts/") {
         return ai_delivery::serve(route, head, &inputs["aiParts"]);
     }
-    if let Some(entry) = inputs["routes"].get(route) {
-        let path = entry["path"].as_str().unwrap_or("");
-        let meta = match fs::metadata(path) {
-            Ok(meta) if meta.is_file() => meta,
-            _ => return response(404, "text/plain", Vec::new()),
-        };
-        let size = meta.len();
-        let mtime_ns = meta.modified().ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos());
-        let body = if head {
-            Vec::new()
-        } else {
-            match fs::read(path) {
-                Ok(bytes) => bytes,
-                Err(_) => return response(404, "text/plain", b"Local original unavailable".to_vec()),
-            }
-        };
-        let mut reply = response(200, entry["mime"].as_str().unwrap(), body);
-        let headers = reply.headers_mut();
-        if head {
-            headers.insert("Content-Length", size.into());
-        }
-        headers.insert("X-JSPE-File-Size", size.into());
-        if let Some(ns) = mtime_ns {
-            headers.insert("X-JSPE-File-Mtime", ns.to_string().parse().unwrap());
-        }
-        headers.insert("Access-Control-Expose-Headers", tauri::http::HeaderValue::from_static(
-            "X-JSPE-File-Size, X-JSPE-File-Mtime, Content-Length",
-        ));
-        return reply;
-    }
     if head {
         return response(405, "text/plain", Vec::new());
     }
@@ -136,21 +104,7 @@ fn serve(request: Request<Vec<u8>>, data_dir: &PathBuf, self_test: bool, gpu_pro
         };
     }
     if route == "/originals/manifest.json" {
-        let catalog: Vec<Value> =
-            serde_json::from_slice(FRONTEND.get_file("photo-catalog.json").unwrap().contents())
-                .unwrap();
-        let list: Vec<Value> = catalog
-            .iter()
-            .map(|photo| {
-                let url = format!("/originals/{}.jpg", photo["id"].as_str().unwrap());
-                let available = inputs["routes"][&url]["path"]
-                    .as_str()
-                    .map(|p| std::path::Path::new(p).is_file())
-                    .unwrap_or(false);
-                json!({"id":photo["id"],"url":if available {Some(url)} else {None}})
-            })
-            .collect();
-        return response(200, "application/json", serde_json::to_vec(&list).unwrap());
+        return response(200, "application/json", b"[]".to_vec());
     }
     let path = if route=="/__desktop-gpu-probe" {
         "desktop-gpu-probe.html"
@@ -166,21 +120,7 @@ fn serve(request: Request<Vec<u8>>, data_dir: &PathBuf, self_test: bool, gpu_pro
     let Some(file) = FRONTEND.get_file(path) else {
         return response(404, "text/plain", vec![]);
     };
-    let mut bytes = file.contents().to_vec();
-    if path == "photo-catalog.js" {
-        let defaults:Vec<Value>=inputs["raw"].as_array().unwrap().iter().filter(|p|std::path::Path::new(p["source"].as_str().unwrap()).is_file()).map(|p|{
-            let id=p["id"].as_str().unwrap();let jpeg=std::path::Path::new(p["jpeg"].as_str().unwrap()).is_file();
-            let thumbnail=if jpeg {format!("/raw-samples/{id}.jpg")} else {"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='200'%3E%3Ctext x='100' y='100'%3ERAW%3C/text%3E%3C/svg%3E".into()};
-            json!({"id":p["id"],"number":p["number"],"filename":p["filename"],"folder":p["folder"],"width":p["width"],"height":p["height"],"originalWidth":p["width"],"originalHeight":p["height"],"url":thumbnail,"thumbnail":thumbnail,"rawUrl":format!("/raw-samples/{id}.arw"),"defaultRaw":true,"jpegThumbnail":jpeg})
-        }).collect();
-        bytes.extend_from_slice(
-            format!(
-                "\nwindow.PhotoSamples.unshift(...{});",
-                serde_json::to_string(&defaults).unwrap()
-            )
-            .as_bytes(),
-        );
-    }
+    let bytes = file.contents().to_vec();
     let mime = if path.ends_with(".js") || path.ends_with(".mjs") {
         "text/javascript"
     } else if path.ends_with(".css") {
@@ -465,5 +405,32 @@ mod tests {
             let request=Request::builder().method(method).uri("/__desktop-gpu-probe/result").body(body).unwrap();
             assert_eq!(serve(request,&PathBuf::new(),false,true).status(),status);
         }
+    }
+
+    #[test]
+    fn desktop_bundle_starts_clean_without_samples_or_dev_paths() {
+        let manifest = get("/originals/manifest.json");
+        assert_eq!(manifest.status(), 200);
+        assert_eq!(manifest.headers()["Content-Type"], "application/json");
+        assert_eq!(manifest.body().as_slice(), b"[]");
+
+        let catalog_json = get("/photo-catalog.json");
+        assert_eq!(catalog_json.status(), 200);
+        assert_eq!(serde_json::from_slice::<Value>(catalog_json.body()).unwrap(), json!([]));
+
+        let catalog_js = get("/photo-catalog.js");
+        assert_eq!(catalog_js.status(), 200);
+        let catalog_js_text = std::str::from_utf8(catalog_js.body()).unwrap();
+        assert!(!catalog_js_text.contains("window.PhotoSamples.unshift"));
+        assert!(!catalog_js_text.contains("/samples/photo-001"));
+
+        assert!(FRONTEND.get_dir("samples").is_none());
+        let local_inputs_raw = std::str::from_utf8(
+            FRONTEND.get_file("local-inputs.json").unwrap().contents()
+        ).unwrap();
+        assert!(!local_inputs_raw.contains("E:/") && !local_inputs_raw.contains("E:\\"));
+        let local_inputs: Value = serde_json::from_str(local_inputs_raw).unwrap();
+        assert_eq!(local_inputs["raw"], json!([]));
+        assert_eq!(local_inputs["routes"], json!({}));
     }
 }

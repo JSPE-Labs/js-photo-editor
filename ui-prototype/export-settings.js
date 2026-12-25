@@ -77,7 +77,7 @@
         watermarkText:typeof mark==='string'?mark:preset?.text??preset?.watermarkText,
         watermarkPosition:preset?.position??preset?.watermarkPosition,
         watermarkOpacity:preset?.opacity??preset?.watermarkOpacity,watermarkSize:preset?.size??preset?.watermarkSize}),
-      options: { jpeg: {quality:90,effort:6}, tiff: {compression:'deflate',effort:6,bitDepth:16}, png: {effort:6,bitDepth:8}, webp: {quality:90,effort:4,lossless:false}, jxl:{quality:90,effort:7,lossless:false,bitDepth:8}, exr:{compression:'zip',effort:6,bitDepth:16,pixelType:'float'}, dng:{compression:'deflate',effort:6,bitDepth:16}, avif:{quality:90,effort:6,lossless:false,bitDepth:8} },
+      options: { jpeg: {quality:90,effort:6}, tiff: {compression:'deflate',effort:6,bitDepth:16}, png: {effort:6,bitDepth:8}, webp: {quality:90,effort:4,lossless:false}, jxl:{quality:90,effort:7,lossless:false,bitDepth:8}, exr:{compression:'zip',effort:6,bitDepth:16,pixelType:'float'}, dng:{compression:'none',effort:6,bitDepth:16}, avif:{quality:90,effort:6,lossless:false,bitDepth:8} },
       color:{mode:format==='exr'?'linear':'sdr',gamut:['p3','display-p3'].includes(gamut)?'display-p3':'srgb',referenceWhite:203},
       metadata: {mode:'all',exif:true,iptc:true,xmp:true,gps:true,icc:true},
     };

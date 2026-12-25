@@ -2,6 +2,7 @@ import * as colorModule from './color-engine.js';import './scene-tone.js';import
 import './ainr-execution.js';import './raw-delta-work.js';import './scene-source-wb.js';import './scene-raw-profile.js';
 import './raw-nr-contract.js';import './raw-nr-profiles.js';import './raw-nr-sensor.js';
 import {SceneRawDeveloper} from './scene-raw-gpu.js';
+import {inspectLinearDng,decodeLinearDngScene} from './linear-dng-reader.mjs';
 const t = (key, params, fallback) => {
   if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
   const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
@@ -15,11 +16,21 @@ function nativeBayer(meta){
   return Number.isInteger(flip)&&flip>=0&&flip<=7&&meta.filters>1000&&meta.colors===3&&!meta.is_foveon&&!meta.bridge;
 }
 
-export async function produceScene(raw,bytes,{regionSource=false,retentionPolicy,fitGrid,onMosaic,sourceId,generation,storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming}){
+export async function produceScene(raw,bytes,{regionSource=false,retentionPolicy,fitGrid,onMosaic,sourceId,generation,storage='f16',storagePolicy=storage,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming,linearDngInfo}){
   if(typeof sourceId!=='string'||!sourceId||!Number.isSafeInteger(generation)||generation<1)throw Error(t('scene.raw.sceneSourceIdentityRequired.error', null, 'Scene source identity required'));
   sourceDevelop=SceneSourceWB.normalize(sourceDevelop);
   if(retentionPolicy!==undefined&&!['existing','exact-bayer-on-demand','exact-bayer-cold-fit'].includes(retentionPolicy))
     throw Object.assign(Error('Unknown RAW retention policy'),{code:'INVALID_SOURCE'});
+  // Direct pure-JS LinearRaw DNG path: preserves full 16-bit/32-bit float precision
+  // without Bayer re-mosaic, supports Deflate (Predictor 1/2/3), and handles >256 MiB DNGs.
+  // Bayer/CFA DNGs (PhotometricInterpretation = 32803) return null here and use LibRaw untouched.
+  const linearInfo=linearDngInfo!==undefined?linearDngInfo:inspectLinearDng(bytes);
+  if(linearInfo){
+    return decodeLinearDngScene(bytes,{
+      sourceId,generation,storage,storagePolicy,sourceDevelop,whiteBalancePick,
+      Engine:E,SceneColor:globalThis.SceneColor,SceneSourceWB:globalThis.SceneSourceWB
+    },linearInfo);
+  }
   raw.open(bytes,{});
   // Check geometry before unpacking large inputs. The default WebGPU
   // storage binding is 128 MiB and the retained source budget is 512 MiB.

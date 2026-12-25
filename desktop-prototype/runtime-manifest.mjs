@@ -25,12 +25,23 @@ export async function writeRuntimeAddition(directory,name,bytes){
 export function runtimeDependencyGraph(extra={},names){
   if(!extra||typeof extra!=='object'||Array.isArray(extra))throw Error('Invalid runtime dependency graph');
   const graph={};
-  // Historical desktop pins predate the optional demo module.
+  // Historical desktop pins predate the optional demo, AI worker, and linear DNG reader modules.
   const demo=!names||names.includes('ui-prototype/demo-prefit.mjs') ? {
     'index.html':['demo-prefit.mjs','raw-frame.js'],
     'demo-prefit.mjs':['vendor/export-codecs/fflate/esm/browser.js']
   } : {};
-  for(const group of [desktopRuntimeDependencies,demo,extra])for(const [name,dependencies]of Object.entries(group)){
+  const aiWorker=!names||names.includes('ui-prototype/ai-ort-worker.mjs') ? {
+    'index.html':['ai-ort-worker.mjs'],
+    'ai-runtime.js':['ai-ort-worker.mjs'],
+    'ai-ort-worker.mjs':['vendor/onnxruntime-web/ort.webgpu.min.mjs','vendor/onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs']
+  } : {};
+  const linearDng=!names||names.includes('ui-prototype/linear-dng-reader.mjs') ? {
+    'raw-worker.js':['linear-dng-reader.mjs'],
+    'raw-region-worker.js':['linear-dng-reader.mjs'],
+    'scene-raw-producer.js':['linear-dng-reader.mjs'],
+    'linear-dng-reader.mjs':['vendor/export-codecs/fflate/esm/browser.js']
+  } : {};
+  for(const group of [desktopRuntimeDependencies,demo,aiWorker,linearDng,extra])for(const [name,dependencies]of Object.entries(group)){
     runtimeAssetName(name);if(!Array.isArray(dependencies))throw Error('Invalid dependency list: '+name);
     graph[name]=[...new Set([...(graph[name]||[]),...dependencies.map(runtimeAssetName)])];
   }

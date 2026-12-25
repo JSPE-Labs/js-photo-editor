@@ -48,7 +48,7 @@ for(const name of ['demo-prefit.mjs','export-engine.mjs','export-worker.mjs','ex
 for(const name of ['export-color.js','export-exr.mjs','export-dng.mjs'])assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
 const exportVendor=JSON.parse(readFileSync(new URL('./vendor/export-codecs/manifest.json',import.meta.url),'utf8'));
 for(const item of exportVendor)for(const name of Object.keys(item.files)){const folder={'@jsquash/jpeg':'jpeg','@jsquash/webp':'webp',fflate:'fflate'}[item.package],route=`/vendor/export-codecs/${folder}/${name}`;assets.set(route,fileURLToPath(new URL('.'+route,import.meta.url)));}
-for(const name of ['execution-coordinator.js','raw-import.js','raw-worker.js','raw-frame.js','raw-region-provider.js','raw-region-worker.js','vendor/libraw-wasm/libraw.js','vendor/libraw-wasm/libraw.wasm']) assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
+for(const name of ['execution-coordinator.js','linear-dng-reader.mjs','raw-import.js','raw-worker.js','raw-frame.js','raw-region-provider.js','raw-region-worker.js','vendor/libraw-wasm/libraw.js','vendor/libraw-wasm/libraw.wasm']) assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
 for(const name of ['live-view-actions.js','ui-scale.js','raw-gpu-client.js','raw-gpu-worker.js','raw-gpu-develop.js','raw-gpu-shaders.js','raw-gpu-cbrt.bin'])assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
 for(const name of ['branding/js-photo-editor-final.svg','branding/favicon-final.ico','branding/favicon-final-32.png'])assets.set('/'+name,fileURLToPath(new URL('./'+name,import.meta.url)));
 const sampleAssets = new Map();
@@ -102,7 +102,7 @@ const dirs = {
   ort: [process.env.JSPE_ORT_WEB_DIST, path.join(local, 'vendor/onnxruntime-web'),
   ].find(dir => dir && ['ort-wasm-simd-threaded.asyncify.wasm', 'asyncify-wasm-parts'].some(name => existsSync(path.join(dir, name)))),
 };
-for (const name of ['ai-ort-loader.js', ...['ort.webgpu.min.mjs', 'ort-wasm-simd-threaded.asyncify.mjs', 'LICENSE', 'PROVENANCE.md']
+for (const name of ['ai-ort-loader.js', 'ai-ort-worker.mjs', ...['ort.webgpu.min.mjs', 'ort-wasm-simd-threaded.asyncify.mjs', 'LICENSE', 'PROVENANCE.md']
   .map(file => 'vendor/onnxruntime-web/' + file)]) assets.set('/' + name, path.join(local, name));
 
 const server = http.createServer((request, response) => {
