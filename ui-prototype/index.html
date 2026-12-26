@@ -872,7 +872,7 @@
     .settings-close:hover { color: #fff; background: #393939; }
     .settings-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 144px minmax(0,1fr); }
     :root:lang(ja) .settings-layout { grid-template-columns: 192px minmax(0,1fr); }
-    :root:lang(ja) :is(h1, h2, h3, h4, button, label, summary, .panel-heading, .group-title) { word-break: auto-phrase; line-break: strict; }
+    :root:is(:lang(ja), :lang(zh-Hans), :lang(zh-Hant)) :is(h1, h2, h3, h4, button, label, summary, .panel-heading, .group-title) { word-break: auto-phrase; line-break: strict; }
     :root:lang(ko) :is(h1, h2, h3, h4, button, label, summary, .panel-heading, .group-title) { word-break: keep-all; }
     .settings-nav { overflow: auto; padding: 12px 8px; border-right: 1px solid #3b3b3b; }
     .settings-nav button { display: block; width: 100%; margin-bottom: 3px; padding: 8px 10px; border: 0; border-radius: 3px; text-align: left; background: transparent; color: #999; font: 11px system-ui; cursor: pointer; }

@@ -42,12 +42,17 @@ export function runtimeDependencyGraph(extra={},names){
     'linear-dng-reader.mjs':['vendor/export-codecs/fflate/esm/browser.js']
   } : {};
   const sceneRawCpu=!names||names.includes('ui-prototype/scene-raw-cpu.js') ? {
-    'scene-raw-gpu.js':['scene-raw-cpu.js']
+    'scene-raw-gpu.js':['scene-raw-cpu.js'],
+    'scene-raw-producer.js':['scene-raw-cpu.js'],
+    ...(!names||names.includes('ui-prototype/scene-raw-cpu.wasm') ? {'scene-raw-cpu.js':['scene-raw-cpu.wasm']} : {})
   } : {};
   const tutorial=!names||names.includes('ui-prototype/demo-tutorial.js') ? {
     'index.html':['demo-tutorial.js','sample-luts/warm-film.cube','sample-luts/cool-twilight.cube','sample-luts/matte-editorial.cube']
   } : {};
-  for(const group of [desktopRuntimeDependencies,demo,aiWorker,linearDng,sceneRawCpu,tutorial,extra])for(const [name,dependencies]of Object.entries(group)){
+  const zhLocales=!names||names.includes('ui-prototype/locales/zh-Hans.json') ? {
+    'index.html':['locales/zh-Hans.json','locales/zh-Hant.json']
+  } : {};
+  for(const group of [desktopRuntimeDependencies,demo,aiWorker,linearDng,sceneRawCpu,tutorial,zhLocales,extra])for(const [name,dependencies]of Object.entries(group)){
     runtimeAssetName(name);if(!Array.isArray(dependencies))throw Error('Invalid dependency list: '+name);
     graph[name]=[...new Set([...(graph[name]||[]),...dependencies.map(runtimeAssetName)])];
   }

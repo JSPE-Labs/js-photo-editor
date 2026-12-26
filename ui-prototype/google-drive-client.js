@@ -115,7 +115,7 @@
       if (pageToken) params.set('pageToken',pageToken);
       const {files=[],nextPageToken}=await (await request(drive+'?'+params)).json();
       return {folders:files.filter(f=>f.mimeType===folder),files:files.filter(f=>f.mimeType!==folder &&
-        (f.mimeType?.startsWith('image/') || /\.(arw|cr[23]|nef|nrw|raf|dng|orf|rw2|jpe?g|png|webp|heic)$/i.test(f.name))),nextPageToken};
+        (f.mimeType?.startsWith('image/') || globalThis.RawImport?.isRaw?.(f.name) || /\.(arw|cr[23]|nef|nrw|raf|dng|orf|rw2|pef|srw|raw|3fr|fff|iiq|rwl|kdc|mos|jpe?g|png|webp|heic)$/i.test(f.name))),nextPageToken};
     }
     async function downloadFile(id,filename,mimeType) {
       const blob=await (await request(drive+'/'+encodeURIComponent(id)+'?alt=media')).blob();

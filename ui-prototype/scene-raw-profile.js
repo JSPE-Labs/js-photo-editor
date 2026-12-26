@@ -2,8 +2,46 @@
   // Persisted Work profile IDs are pinned by work-profile-compatibility.js.
   // The active developer version is reported separately in metadata.
   const profileVersion='sony-ilce6600-float-ahd-local-highlight-v6';
+  // Single full-plane Uint16Array sensor capability ceiling (250 MP).
+  // 300MP–1GP sensors/panoramas require tiled decoding beyond a single full-plane Uint16Array.
+  const LIMITS=Object.freeze({
+    maxDirectSensorPixels:250_000_000,
+    maxRetainedLinearRgbBytes:512*1024*1024,
+  });
   const unsupported=reason=>{throw Object.assign(Error('Scene RAW unsupported: '+reason),{code:'SCENE_RAW_UNSUPPORTED'});};
+  const det3=m=>m[0][0]*(m[1][1]*m[2][2]-m[1][2]*m[2][1])-m[0][1]*(m[1][0]*m[2][2]-m[1][2]*m[2][0])+m[0][2]*(m[1][0]*m[2][1]-m[1][1]*m[2][0]);
   function cfa(filters,x,y){const c=(filters>>>((((y<<1)&14)+(x&1))<<1))&3;return c===3?1:c;}
+  function isBayerFilters(filters){
+    if(!Number.isInteger(filters)||filters<=1000||filters>0xffffffff)return false;
+    const f=filters>>>0;
+    const phase=[0,1,2,3].map(i=>cfa(f,i&1,i>>1)),red=phase.indexOf(0);
+    if(red<0||phase.indexOf(2)!==(red^3)||phase.filter(c=>c===1).length!==2)return false;
+    for(let y=0;y<8;y++)for(let x=0;x<2;x++)if(cfa(f,x,y)!==cfa(f,x,y%2))return false;
+    return true;
+  }
+  function isNativeBayer(meta,{requireGeometry=false,requirePitch=false,requireExplicitFlip=false}={}){
+    if(!meta||typeof meta!=='object')return false;
+    const explicitFlip=requireExplicitFlip||requireGeometry;
+    const flip=explicitFlip?meta.flip:(meta.flip??0);
+    if(!Number.isInteger(flip)||flip<0||flip>7)return false;
+    if(meta.colors!==3||meta.is_foveon||meta.bridge)return false;
+    if(!isBayerFilters(meta.filters))return false;
+    const rw=meta.raw_width,rh=meta.raw_height,w=meta.width,h=meta.height;
+    if(requireGeometry||rw!==undefined||rh!==undefined||w!==undefined||h!==undefined){
+      if(![rw,rh,w,h].every(Number.isSafeInteger)||rw<16||rh<16||w<16||h<16||rw*rh>LIMITS.maxDirectSensorPixels)return false;
+      const left=meta.left_margin??0,top=meta.top_margin??0;
+      if(![left,top].every(Number.isSafeInteger)||left<0||top<0)return false;
+      const fitsDirect=left+w<=rw&&top+h<=rh;
+      const fitsSwapped=!requireGeometry&&flip>=4&&left+h<=rw&&top+w<=rh;
+      if(!fitsDirect&&!fitsSwapped)return false;
+    }
+    if(requirePitch){
+      if(meta.raw_pitch!==rw*2)return false;
+    }else if(meta.raw_pitch&&meta.raw_pitch!==rw*2){
+      return false;
+    }
+    return true;
+  }
   // The bundled wrapper omits NoiseProfile. Inspect only bounded TIFF IFDs
   // and their SubIFDs for DNG tag 51041 (DOUBLE pairs in color-plane order).
   function noiseTag(bytes){
@@ -62,41 +100,50 @@
       flip:0,filters:filters>>>0,color_data:{...metadata.color_data,black:0,cblack:black,cam_mul:mul,...(white.some(v=>v!==white[0])?{maximum:white}:{})}}};
   }
   function unpack(raw,bytes,{forDelta=true}={}){
-    let packet=raw.rawImageData();
-    const metadata=raw.metadata(true);
-    metadata.asShotWb=asShot(metadata.color_data);
-    if(metadata.dng_version)metadata.dngNoiseProfile??=metadata.color_data?.dngNoiseProfile??noiseTag(bytes);
-    const xtrans=metadata.filters===9,linear=metadata.filters===0&&metadata.colors===3&&!metadata.is_foveon;
-    // Regular development already rotates quarter turns after demosaicing.
-    // Keep that path bit-exact unless an upright delta is being produced/replayed.
+    const preMeta=raw.metadata(true);
+    const xtrans=preMeta?.filters===9,linear=preMeta?.filters===0&&preMeta?.colors===3&&!preMeta?.is_foveon;
     if(!xtrans&&!linear){
+      const packet=raw.rawImageData();
+      const metadata=raw.metadata(true);
+      metadata.asShotWb=asShot(metadata.color_data);
+      if(metadata.dng_version)metadata.dngNoiseProfile??=metadata.color_data?.dngNoiseProfile??noiseTag(bytes);
+      // Regular development already rotates quarter turns after demosaicing.
+      // Keep that path bit-exact unless an upright delta is being produced/replayed.
       if(!forDelta&&[5,6].includes(metadata.flip))return {packet,metadata};
       return orient(packet,metadata);
     }
-    // rawImageData exposes only ushort mosaics and metadata has no X-Trans
-    // map. Reopen before imageData (the wrapper caches unpack state). Ask for
-    // linear camera RGB without WB, rotation, tone curve or auto brightness.
-    let rgb=packet;
-    if(packet?.data?.length!==packet?.width*packet?.height*3){
-      if(typeof raw.imageData!=='function')unsupported('linear RGB decoder unavailable');
-      raw.open(bytes,{outputBps:16,outputColor:0,userFlip:0,gamm:[1,1,0,0,0,0],
-        userMul:[1,1,1,1],noAutoBright:1,adjustMaximumThr:0,useCameraWb:0});
-      rgb=raw.imageData();
-    }
+    // Skip wasted rawImageData() for X-Trans (filters===9) and LinearRaw (filters===0).
+    // Ask LibRaw 0.22.1 (Markesteijn 3-pass for X-Trans, direct unpack for LJPEG LinearRaw)
+    // for 16-bit linear camera RGB without WB, rotation, tone curve or auto brightness.
+    preMeta.asShotWb=asShot(preMeta.color_data);
+    if(preMeta.dng_version)preMeta.dngNoiseProfile??=preMeta.color_data?.dngNoiseProfile??noiseTag(bytes);
+    if(typeof raw.imageData!=='function')unsupported('linear RGB decoder unavailable');
+    raw.open(bytes,{outputBps:16,outputColor:0,userFlip:0,userQual:3,gamm:[1,1,0,0,0,0],
+      userMul:[1,1,1,1],noAutoBright:1,adjustMaximumThr:0,useCameraWb:0,useAutoWb:0});
+    const rgb=raw.imageData();
     const w=rgb?.width,h=rgb?.height;
-    if(!(rgb?.data instanceof Uint16Array)||!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<16||h<16||w*h>250_000_000||rgb.data.length!==w*h*3)unsupported('expected 16-bit linear RGB');
+    if(!(rgb?.data instanceof Uint16Array)||!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<16||h<16||w*h>LIMITS.maxDirectSensorPixels||rgb.data.length!==w*h*3)unsupported('expected 16-bit linear RGB');
+    const geometry={width:w,height:h,raw_width:w,raw_height:h,left_margin:0,top_margin:0};
+    if(!forDelta){
+      // Direct 3-channel linear camera RGB -> DWG path (no fake RGGB re-mosaic or 2nd demosaic).
+      const bridge=xtrans?'xtrans-linear-rgb-v2':'linear-raw-rgb-v2';
+      const inputContract=xtrans?'xtrans-markesteijn3-cam-rgb16-v2':(preMeta.dng_version?'linear-dng-ljpeg-cam-rgb16-v2':'linear-raw-cam-rgb16-v2');
+      const packet={...geometry,colors:3,linearRgb:true,data:rgb.data};
+      const metadata={...preMeta,...geometry,raw_pitch:w*6,flip:preMeta.flip??0,filters:preMeta.filters,colors:3,
+        bridge,inputContract,
+        color_data:{...preMeta.color_data,black:0,cblack:[],maximum:65535,raw_bps:preMeta.color_data?.raw_bps||16}};
+      return {packet,metadata};
+    }
+    // AINR delta generation/replay requires a 2x2 Bayer basis.
     const data=new Uint16Array(w*h);
     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
       const i=y*w+x;
       data[i]=rgb.data[3*i+(x&1)+(y&1)];
     }
-    // Synthetic RGGB loses two RGB samples per pixel and retains interpolation
-    // noise correlations. Both development and delta replay must use this basis.
-    const geometry={width:w,height:h,raw_width:w,raw_height:h,left_margin:0,top_margin:0};
-    packet={...geometry,data};
-    return orient(packet,{...metadata,...geometry,raw_pitch:2*w,filters:0x94949494,colors:3,
-      bridge:xtrans?'xtrans-linear-rgb-rggb-v1':metadata.dng_version?'linear-dng-rggb-v1':'linear-raw-rggb-v1',
-      color_data:{...metadata.color_data,black:0,cblack:[],maximum:65535,raw_bps:16}});
+    const packet={...geometry,data};
+    return orient(packet,{...preMeta,...geometry,raw_pitch:2*w,filters:0x94949494,colors:3,
+      bridge:xtrans?'xtrans-linear-rgb-rggb-v1':preMeta.dng_version?'linear-dng-rggb-v1':'linear-raw-rggb-v1',
+      color_data:{...preMeta.color_data,black:0,cblack:[],maximum:65535,raw_bps:16}});
   }
   const positive=v=>Number.isFinite(v)&&v>0;
   function asShot(c){
@@ -107,12 +154,40 @@
     return [1,1,1,1];
   }
   const slug=v=>String(v||'unknown').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'unknown';
-  function prepare(packet,meta,{sourceDevelop}={}){
+  function prepareLinearRgb(packet,meta,{sourceDevelop}={}){
     const sourceWB=W.normalize(sourceDevelop),flip=meta.flip??0;
     if(meta.colors!==3||!Number.isInteger(flip)||flip<0||flip>7||meta.is_foveon)unsupported('colors / orientation');
     const w=packet?.width,h=packet?.height,swap=flip>=4;
     const dimensions=(meta.width===w&&meta.height===h)||(swap&&meta.width===h&&meta.height===w);
-    if(!(packet?.data instanceof Uint16Array)||![w,h,packet.raw_width,packet.raw_height,packet.left_margin,packet.top_margin].every(Number.isSafeInteger)||w<16||h<16||w*h>250_000_000||packet.left_margin<0||packet.top_margin<0||packet.left_margin+w>packet.raw_width||packet.top_margin+h>packet.raw_height||packet.data.length!==packet.raw_width*packet.raw_height||meta.raw_pitch!==packet.raw_width*2||!dimensions)unsupported('packet stride / active margins / dimensions');
+    if(!(packet?.data instanceof Uint16Array)||packet.colors!==3||![w,h,packet.raw_width,packet.raw_height,packet.left_margin,packet.top_margin].every(Number.isSafeInteger)||w<16||h<16||w*h>LIMITS.maxDirectSensorPixels||packet.left_margin<0||packet.top_margin<0||packet.left_margin+w>packet.raw_width||packet.top_margin+h>packet.raw_height||packet.data.length!==packet.raw_width*packet.raw_height*3||!dimensions)unsupported('linear RGB packet geometry');
+    const c=meta.color_data||{};
+    const black=[0,0,0,0],white=[65535,65535,65535,65535];
+    const mul=asShot(c),rgbMul=mul.slice(0,3);
+    if(!rgbMul.every(positive))unsupported('white balance gains');
+    const minimum=Math.min(...rgbMul);
+    const asShotGains=[rgbMul[0]/minimum,rgbMul[1]/minimum,rgbMul[2]/minimum,rgbMul[1]/minimum];
+    if(!asShotGains.slice(0,3).every(v=>Number.isFinite(v)&&v>0&&v<=1024))unsupported('white balance gains');
+    const manual=W.gains(sourceWB);
+    if(manual&&!manual.slice(0,3).every(v=>Number.isFinite(v)&&v>0&&v<=1024))unsupported('white balance gains');
+    const wb=manual||asShotGains;
+    const camera=c.rgb_cam?.map(r=>Array.from(r).slice(0,3));
+    if(!camera||camera.length!==3||camera.some(r=>r.length!==3||!r.every(Number.isFinite))||
+       camera.every(row=>row.every(v=>v===0))||Math.abs(det3(camera))<1e-9)unsupported('camera matrix');
+    const cameraToDWG=S.multiply(S.matrix('srgb','dwg'),camera),cameraXYZ=S.multiply(S.xyz.srgb,camera),whiteD65=[.9504559270516717,1,1.0890577507598784];
+    const labMatrix=cameraXYZ.map((r,i)=>r.map(v=>v/whiteD65[i]));
+    const name=slug(meta.camera_make)+'-'+slug(meta.camera_model);
+    const bridge=meta.bridge||(meta.filters===9?'xtrans-linear-rgb-v2':'linear-raw-rgb-v2');
+    const profile={id:name+'-rgb-cam',version:bridge};
+    const normalization={black:'libraw-subtracted-once',white:'libraw-u16-fullscale',wb:manual?'source-camera-gains/min-positive':'cam_mul/min-positive',wbMinimum:manual?Math.min(...sourceWB.whiteBalance.gains):minimum,coefficientVersion:S.coefficientVersion,bridge,...(meta.inputContract?{inputContract:meta.inputContract}:{})};
+    return {width:w,height:h,...(flip?{flip}:{}),filters:meta.filters>>>0,linearRgb:true,black,white,wb,camera,cameraToDWG,labMatrix,profile,normalization,active:{left:packet.left_margin,top:packet.top_margin,rawWidth:packet.raw_width}};
+  }
+  function prepare(packet,meta,{sourceDevelop}={}){
+    if(packet?.linearRgb)return prepareLinearRgb(packet,meta,{sourceDevelop});
+    const sourceWB=W.normalize(sourceDevelop),flip=meta.flip??0;
+    if(meta.colors!==3||!Number.isInteger(flip)||flip<0||flip>7||meta.is_foveon)unsupported('colors / orientation');
+    const w=packet?.width,h=packet?.height,swap=flip>=4;
+    const dimensions=(meta.width===w&&meta.height===h)||(swap&&meta.width===h&&meta.height===w);
+    if(!(packet?.data instanceof Uint16Array)||![w,h,packet.raw_width,packet.raw_height,packet.left_margin,packet.top_margin].every(Number.isSafeInteger)||w<16||h<16||w*h>LIMITS.maxDirectSensorPixels||packet.left_margin<0||packet.top_margin<0||packet.left_margin+w>packet.raw_width||packet.top_margin+h>packet.raw_height||packet.data.length!==packet.raw_width*packet.raw_height||meta.raw_pitch!==packet.raw_width*2||!dimensions)unsupported('packet stride / active margins / dimensions');
     if(['raw_width','raw_height','left_margin','top_margin'].some(k=>meta[k]!==packet[k]))unsupported('packet and metadata geometry mismatch');
     const filters=meta.filters>>>0;if(filters<=1000)unsupported('CFA requires a linear RGB bridge');
     const phase=[0,1,2,3].map(i=>cfa(filters,i&1,i>>1)),red=phase.indexOf(0);
@@ -382,5 +457,5 @@
       }
     }
   }
-  return {unpack,asShot,prepare,packActive,cfa,profileVersion,recover,finishHighlights};
+  return {LIMITS,unpack,asShot,prepare,prepareLinearRgb,packActive,cfa,isBayerFilters,isNativeBayer,profileVersion,recover,finishHighlights};
 });

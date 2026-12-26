@@ -5,8 +5,17 @@
   } else root.JSPEi18n = factory(root);
 })(typeof window === 'object' ? window : typeof self === 'object' ? self : globalThis, function(root, readBundle) {
   'use strict';
-  const SUPPORTED_LOCALES = Object.freeze(['ko', 'en', 'ja']);
+  const SUPPORTED_LOCALES = Object.freeze(['ko', 'en', 'ja', 'zh-Hans', 'zh-Hant']);
   const supported = value => SUPPORTED_LOCALES.includes(value);
+  const normalizeLocale = value => {
+    if (typeof value !== 'string') return null;
+    const raw = value.trim();
+    if (supported(raw)) return raw;
+    const lower = raw.toLowerCase();
+    if (lower === 'zh-hans') return 'zh-Hans';
+    if (lower === 'zh-hant') return 'zh-Hant';
+    return supported(lower) ? lower : null;
+  };
   const storageKey = 'jspe.ui.locale';
   const bundles = new Map(), loading = new Map(), missing = new Set();
   const pendingKeys = new Map();
@@ -17,26 +26,29 @@
     try {
       saved ??= JSON.parse(root.localStorage?.getItem('rea-display-preferences-v1') || 'null');
     } catch { /* Invalid documents are handled by the settings reader. */ }
-    const locale = saved?.ui?.locale ?? saved?.v5?.ui?.locale;
-    if (supported(locale) || locale === 'auto') return locale;
+    const rawLocale = saved?.ui?.locale ?? saved?.v5?.ui?.locale;
+    if (rawLocale === 'auto') return 'auto';
+    const locale = normalizeLocale(rawLocale);
+    if (locale) return locale;
     try {
-      const stored = root.localStorage?.getItem(storageKey);
-      if (supported(stored)) return stored;
+      const stored = normalizeLocale(root.localStorage?.getItem(storageKey));
+      if (stored) return stored;
     } catch { /* Storage may be disabled. */ }
     return 'auto';
   }
 
   function detectLocale(nav = root.navigator, preference = savedPreference(nav)) {
     const search = nav?.location?.search ?? root.location?.search ?? '';
-    const override = search && new URLSearchParams(search).get('lang');
-    if (supported(override)) return override;
-    if (supported(preference)) return preference;
+    const override = normalizeLocale(search && new URLSearchParams(search).get('lang'));
+    if (override) return override;
+    const pref = normalizeLocale(preference);
+    if (pref) return pref;
     for (const tag of [...(nav?.languages || []), nav?.language]) {
       if (!tag) continue;
-      const [language, variant] = String(tag).toLowerCase().split(/[-_]/);
+      const [language, ...rest] = String(tag).toLowerCase().split(/[-_]/);
       const candidate = language !== 'zh' ? language :
-        ['hant','tw','hk'].includes(variant) ? 'zh-Hant' :
-        ['hans','cn','sg'].includes(variant) ? 'zh-Hans' : language;
+        rest.includes('hans') ? 'zh-Hans' :
+        rest.some(part => ['hant','tw','hk','mo'].includes(part)) ? 'zh-Hant' : 'zh-Hans';
       if (supported(candidate)) return candidate;
     }
     return 'en';
@@ -128,7 +140,7 @@
   }
   async function setLocale(value) {
     const ticket = ++revision;
-    const pref = supported(value) ? value : 'auto';
+    const pref = normalizeLocale(value) ?? 'auto';
     const locale = pref === 'auto' ? detectLocale(root.navigator, 'auto') : pref;
     // Settings re-reads the selected mode synchronously after committing its draft.
     preference = pref;

@@ -224,7 +224,7 @@
       if(ignored.length)notes.push(t('lightroom.import.ignoredWarning', { fields: ignored.join(', ') }, '원자료 전용 · {fields}'));
       if(notes.length)warnings.push({imageId:image.id,code:'LR_DEVELOP_APPROXIMATE',message:notes.join(' / ')});
       const work={processingModel:settings.processingModel,activeId:1,nextId:2,steps:[{id:1,name:'Lightroom',settings,icons:[]}]};
-      const raw=globalThis.RawImport?.isRaw(image.filename)??(/^(RAW|DNG)$/i.test(asset.media.format)||/\.(arw|dng|cr[23]|nef|raf|orf|rw2)$/i.test(image.filename));
+      const raw=globalThis.RawImport?.isRaw(image.filename)??(/^(RAW|DNG)$/i.test(asset.media.format)||/\.(arw|dng|cr[23]|nef|nrw|raf|orf|rw2|pef|srw|raw|3fr|fff|iiq|rwl|kdc|mos)$/i.test(image.filename));
       const source={version:1,photoId:'catalog-'+asset.assetId,filename:image.filename,folder:image.path.split('/').slice(0,-1).join('/'),
         kind:raw?'raw':'jpeg',width:asset.media.originalWidth||300,height:asset.media.originalHeight||200,identity:{assetId:asset.assetId,sha256:connection.sha256}};
       W.put(doc,asset.assetId,W.record(work,source));

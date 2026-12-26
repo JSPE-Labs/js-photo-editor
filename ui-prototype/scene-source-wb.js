@@ -25,20 +25,43 @@
   }
   function viewPoint(x,y,rect,width,height){if(!Number.isFinite(x)||!Number.isFinite(y)||!(rect?.width>0&&rect?.height>0)||x<rect.left||y<rect.top||x>=rect.left+rect.width||y>=rect.top+rect.height)throw fail('SCENE_WB_PICK_ROI',t('scene.whiteBalance.inside.error', null, '사진 안에서 중립점을 선택하세요.'));return {x:Math.floor((x-rect.left)/rect.width*width),y:Math.floor((y-rect.top)/rect.height*height)};}
   function pick(packet,profile,point,inverse){
-    // Transform the clicked pixel before aligning the 16x16 window to the sensor CFA.
-    if(profile.flip&&Number.isSafeInteger(point?.x)&&Number.isSafeInteger(point?.y)){
-      const {width:w,height:h,flip}=profile,{x,y}=point;
-      if(flip===3)point={x:w-1-x,y:h-1-y};
-      if(flip===5)point={x:w-1-y,y:x};
-      if(flip===6)point={x:y,y:h-1-x};
+    // Validate display-space coordinates BEFORE orientation inversion (exact inverse of copyStripe for flips 0..7).
+    const flip=profile?.flip||0,swap=flip>=4;
+    const displayW=swap?profile?.height:profile?.width,displayH=swap?profile?.width:profile?.height;
+    if(!Number.isSafeInteger(displayW)||!Number.isSafeInteger(displayH)||displayW<16||displayH<16||
+       !Number.isSafeInteger(point?.x)||!Number.isSafeInteger(point?.y)||
+       point.x<0||point.x>=displayW||point.y<0||point.y>=displayH)
+      throw fail('SCENE_WB_PICK_ROI',t('scene.whiteBalance.coordinates.error', null, '원본 안의 유효한 중립점 좌표가 필요합니다.'));
+    if(flip){
+      const {width:w,height:h}=profile,{x,y}=point;
+      if(swap)point={x:(flip&1)?w-1-y:y,y:(flip&2)?h-1-x:x};
+      else point={x:(flip&1)?w-1-x:x,y:(flip&2)?h-1-y:y};
     }
     const roi=region(profile.width,profile.height,point),matrix=inverse(profile.cameraToDWG),neutral=matrix.map(row=>row[0]+row[1]+row[2]);
     if(!neutral.every(v=>Number.isFinite(v)&&v>0))throw fail('SCENE_WB_PICK_UNSUPPORTED',t('scene.whiteBalance.profile.error', null, '이 카메라 profile에서는 중립점 선택을 지원하지 않습니다.'));
     const samples=[[],[],[]];
-    for(let y=roi.y;y<roi.y+16;y++)for(let x=roi.x;x<roi.x+16;x++){
-      const code=(profile.filters>>>((((y<<1)&14)+(x&1))<<1))&3,c=code===3?1:code;
-      const value=packet.data[(y+profile.active.top)*profile.active.rawWidth+x+profile.active.left],q=(value-profile.black[c])/(profile.white[c]-profile.black[c]);
-      if(Number.isFinite(q)&&q>=1/4096&&q<=.98)samples[c].push(q);
+    const isRgb=packet?.linearRgb===true||profile?.linearRgb===true;
+    if(isRgb){
+      if(packet?.linearRgb!==true||packet.colors!==3||!(packet.data instanceof Uint16Array)||
+         packet.data.length!==packet.raw_width*packet.raw_height*3)
+        throw fail('SCENE_WB_PICK_UNSUPPORTED',t('scene.whiteBalance.profile.error', null, '이 카메라 profile에서는 중립점 선택을 지원하지 않습니다.'));
+      for(let y=roi.y;y<roi.y+16;y++)for(let x=roi.x;x<roi.x+16;x++){
+        const base=((y+profile.active.top)*profile.active.rawWidth+x+profile.active.left)*3;
+        const qr=(packet.data[base]-profile.black[0])/(profile.white[0]-profile.black[0]);
+        const qg=(packet.data[base+1]-profile.black[1])/(profile.white[1]-profile.black[1]);
+        const qb=(packet.data[base+2]-profile.black[2])/(profile.white[2]-profile.black[2]);
+        if(Number.isFinite(qr)&&qr>=1/4096&&qr<=.98&&
+           Number.isFinite(qg)&&qg>=1/4096&&qg<=.98&&
+           Number.isFinite(qb)&&qb>=1/4096&&qb<=.98){
+          samples[0].push(qr);samples[1].push(qg);samples[2].push(qb);
+        }
+      }
+    }else{
+      for(let y=roi.y;y<roi.y+16;y++)for(let x=roi.x;x<roi.x+16;x++){
+        const code=(profile.filters>>>((((y<<1)&14)+(x&1))<<1))&3,c=code===3?1:code;
+        const value=packet.data[(y+profile.active.top)*profile.active.rawWidth+x+profile.active.left],q=(value-profile.black[c])/(profile.white[c]-profile.black[c]);
+        if(Number.isFinite(q)&&q>=1/4096&&q<=.98)samples[c].push(q);
+      }
     }
     if(samples.some(v=>v.length<16))throw fail('SCENE_WB_PICK_SAMPLES',t('scene.whiteBalance.sample.error', null, '중립점의 유효한 R/G/B 표본이 부족합니다. 검정·포화 영역을 피하세요.'));
     const median=samples.map(values=>{values.sort((a,b)=>a-b);const n=values.length;return n%2?values[(n-1)/2]:(values[n/2-1]+values[n/2])/2;});

@@ -7,6 +7,48 @@
   };
   const scriptURL = root.document?.currentScript?.src || new URL('raw-region-provider.js',root.location?.href || 'http://localhost/').href;
   const MAX_OUTPUT_PIXELS=8388608;
+  const RAW_EXTENSION=/\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw|3fr|fff|iiq|rwl|kdc|mos)$/i;
+  const clampTimeout=(value,minMs,maxMs)=>Math.max(minMs,Math.min(maxMs,Math.round(value)));
+  function isCpuBackend(state){
+    if(state.forceCpu||!root.navigator?.gpu)return true;
+    const lastProducer=state.metrics?.lastRegion?.producer;
+    if(lastProducer)return lastProducer.startsWith('scene-cpu-');
+    const openProducer=state.metrics?.producer;
+    if(!openProducer)return true;
+    return openProducer.startsWith('scene-cpu-');
+  }
+  function estimateDevelopedPixels(state,job){
+    const sw=state.width||0,sh=state.height||0;
+    if(!sw||!sh)return 0;
+    const maxPixels=sw*sh;
+    const r=job?.region;
+    if(!r||!Number.isFinite(r.x)||!Number.isFinite(r.y)||!Number.isFinite(r.width)||!Number.isFinite(r.height))return maxPixels;
+    const left=Math.max(0,Math.floor(r.x)),right=Math.min(sw,Math.ceil(r.x+r.width));
+    const top=Math.max(0,Math.floor(r.y)),bottom=Math.min(sh,Math.ceil(r.y+r.height));
+    const w=Math.max(16,right-left+8),h=Math.max(16,bottom-top+8);
+    return Math.min(maxPixels,w*h);
+  }
+  function computeSampleTimeoutMs(state,job){
+    if(!state.bayer)return {timeoutMs:30000,stage:'sample-rgb',backend:'cpu',developedPixels:(job?.width||0)*(job?.height||0)};
+    const developedPixels=estimateDevelopedPixels(state,job);
+    const cpu=isCpuBackend(state);
+    const unconfirmedGpuFallback=!cpu&&!state.metrics?.lastRegion?.producer&&developedPixels>40_000_000;
+    // Scale proportionally to developedPixels on CPU (and on unconfirmed >40MP GPU opens
+    // that could fall back to CPU on first region) so 50MP–102MP sensors do not prematurely abort
+    // while still catching genuinely hung workers.
+    const timeoutMs=(cpu||unconfirmedGpuFallback)
+      ? clampTimeout(45000+developedPixels*0.0025,45000,300000)
+      : clampTimeout(60000+developedPixels*0.0005,60000,120000);
+    return {timeoutMs,stage:'sample-bayer',backend:cpu?'cpu':'gpu',developedPixels};
+  }
+  function computeOpenTimeoutMs(state){
+    const cpu=Boolean(state.forceCpu||!root.navigator?.gpu);
+    const fileBytes=state.file?.size||0;
+    const timeoutMs=cpu&&state.scene&&fileBytes>50*1024*1024
+      ? clampTimeout(120000+(fileBytes-50*1024*1024)*0.001,120000,300000)
+      : 120000;
+    return {timeoutMs,stage:state.fitGrid?'open-fit':'open',backend:cpu?'cpu':'gpu'};
+  }
   function failure(code,message,name='Error') {
     const error=new Error(message);error.code=code;error.name=name;
     if(code==='OUTPUT_BUDGET')error.maxOutputPixels=MAX_OUTPUT_PIXELS;
@@ -16,9 +58,10 @@
   const tokenMatches=(state,message)=>message.sourceId===state.sourceId && message.generation===state.generation;
 
   function validBayer(image,m){
+    const maxSensorPixels=root.SceneRawProfile?.LIMITS?.maxDirectSensorPixels??250_000_000;
     const {width:w,height:h,flip,raw_width:rw,raw_height:rh,left_margin:left,top_margin:top}=m;
     return [w,h,flip,rw,rh,left,top].every(Number.isSafeInteger)&&flip>=0&&flip<=7&&w>=16&&h>=16&&
-      left>=0&&top>=0&&left+w<=rw&&top+h<=rh&&rw*rh<=250_000_000&&
+      left>=0&&top>=0&&left+w<=rw&&top+h<=rh&&rw*rh<=maxSensorPixels&&
       image.colors===1&&image.data instanceof Uint16Array&&image.data.length===rw*rh&&
       w===(m.sensorWidth??w)&&h===(m.sensorHeight??h)&&
       image.width===(flip>=4?h:w)&&image.height===(flip>=4?w:h)&&
@@ -94,9 +137,11 @@
       if(typeof sourceId!=='string' || !sourceId || !Number.isSafeInteger(generation) || generation<0)
         return Promise.reject(failure('INVALID_SOURCE',t('raw.region.sourceToken.error', null, 'Expected sourceId and non-negative integer generation')));
       const fileLimit=scene && root.RawImport?.sceneFileLimit?.(file?.name) || 256*1024*1024;
-      if(!file || typeof file.arrayBuffer!=='function' || !Number.isFinite(file.size) || file.size<1 || file.size>fileLimit ||
-          !/\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw|3fr|iiq|rwl|kdc|mos)$/i.test(file.name))
-        return Promise.reject(failure('INVALID_SOURCE',t('work.import.sizeLimit', null, 'Invalid RAW file or file size limit exceeded')));
+      if(!file || typeof file.arrayBuffer!=='function' || !Number.isFinite(file.size) || file.size<1 || file.size>fileLimit)
+        return Promise.reject(failure('INVALID_SOURCE',t('work.import.sizeLimit', null, '파일 크기 제한')));
+      const isRawName=typeof file.name==='string'&&(root.RawImport?.isRaw ? root.RawImport.isRaw(file.name) : RAW_EXTENSION.test(file.name));
+      if(!isRawName)
+        return Promise.reject(failure('INVALID_SOURCE',t('raw.region.unsupportedFormat.error', null, '지원하지 않는 RAW 파일 형식입니다.')));
       if(!root.crossOriginIsolated)return Promise.reject(failure('ISOLATION_REQUIRED',t('raw.region.rawWasmRequiresCrossOriginIsolation.error', null, 'RAW WASM requires cross-origin isolation')));
       const current=this.current;
       if(current && sourceId===current.sourceId && generation===current.generation) {
@@ -107,7 +152,7 @@
       if(current)this.closeSource(current,aborted());
       this.generations.set(sourceId,generation);
       const state={sourceId,generation,file,processingModel,storage,storagePolicy,sourceRange,coordinator,onPromotion,retentionPolicy,fitGrid,forceCpu:Boolean(forceCpu),scene,develop,sourceDevelop,whiteBalancePick,developKey,decoder:null,sampler:null,active:null,pending:null,openListeners:[],
-        opened:false,start:performance.now(),metrics:{decodeCount:0,sampleCount:0,retainedBytes:0,transferredBytes:0}};
+        opened:false,closed:false,start:performance.now(),metrics:{decodeCount:0,sampleCount:0,retainedBytes:0,transferredBytes:0}};
       state.exportLease=coordinator?.exportLeaseFor?.(signal);
       state.promise=new Promise((resolve,reject)=>{state.resolve=resolve;state.reject=reject;});
       this.current=state;
@@ -115,7 +160,12 @@
       const hide=()=>this.closeSource(state,aborted());
       root.addEventListener?.('pagehide',hide,{once:true});
       state.openListeners.push(()=>root.removeEventListener?.('pagehide',hide));
-      state.openTimer=setTimeout(()=>this.closeSource(state,failure('OPEN_TIMEOUT',t('raw.region.rawOpenExceeded120Seconds.error', null, 'RAW open exceeded 120 seconds'))),120000);
+      const openBudget=computeOpenTimeoutMs(state);
+      state.openTimer=setTimeout(()=>{
+        if(state.closed||state.opened||this.current!==state)return;
+        const elapsedMs=Math.round(performance.now()-state.start);
+        this.closeSource(state,failure('OPEN_TIMEOUT',t('raw.region.openTimeout.error', { elapsedMs, timeoutMs: openBudget.timeoutMs, stage: openBudget.stage, backend: openBudget.backend }, 'RAW 열기 시간 초과 ({elapsedMs}ms / 제한 {timeoutMs}ms · {stage} · {backend})')));
+      },openBudget.timeoutMs);
       try {
         const reusable=this.defaults.allowIdleReuse!==false&&scene&&!sourceDevelop?.rawDelta;
         const demandOnly=retentionPolicy==='exact-bayer-on-demand'&&!fitGrid;
@@ -338,10 +388,15 @@
       });
     }
     sendSample(state,job) {
-      // On-demand Bayer development may run a 10s GPU init timeout followed by CPU stripe fallback;
-      // give Bayer samples 60s so GPU timeout never starves the CPU fallback path.
-      const timeoutMs=state.bayer?60000:30000;
-      job.timer=setTimeout(()=>this.closeSource(state,failure('SOURCE_LOST',t('raw.region.regionWorkerExceeded30Seconds.error', null, 'Region Worker exceeded 30 seconds'))),timeoutMs);
+      const budget=computeSampleTimeoutMs(state,job);
+      job.sentAt=performance.now();
+      job.timeoutMs=budget.timeoutMs;
+      job.timer=setTimeout(()=>{
+        if(state.closed||this.current!==state||state.active!==job||job.settled)return;
+        const elapsedMs=Math.round(performance.now()-job.sentAt);
+        const backend=isCpuBackend(state)?'cpu':budget.backend;
+        this.closeSource(state,failure('SOURCE_LOST',t('raw.region.regionWorkerTimeout.error', { elapsedMs, timeoutMs: budget.timeoutMs, stage: budget.stage, backend }, 'RAW 영역 워커 시간 초과 ({elapsedMs}ms / 제한 {timeoutMs}ms · {stage} · {backend})')));
+      },budget.timeoutMs);
       try{state.sampler.postMessage({type:'sample',sourceId:state.sourceId,generation:state.generation,
         jobId:job.jobId,requestId:job.requestId,region:job.region,width:job.width,height:job.height,contentRegion:job.contentRegion});}
       catch(error){this.closeSource(state,failure('SOURCE_LOST',error.message));}
@@ -352,6 +407,7 @@
     }
     closeSource(state,error) {
       if(this.current!==state)return;
+      state.closed=true;
       this.current=null;state.lost=error;clearTimeout(state.openTimer);
       state.openListeners.splice(0).forEach(remove=>remove());
       const active=state.active,sampler=state.sampler;
@@ -375,6 +431,8 @@
     dispose() {if(this.disposed)return;this.finishWarmup();this.disposed=true;if(this.current)this.closeSource(this.current,failure('DISPOSED',t('raw.region.disposeProviderIsDisposed.error', null, 'Provider is disposed')));}
   }
   root.addEventListener?.('pagehide',()=>RawRegionProvider.releaseIdle());
+  RawRegionProvider.computeSampleTimeoutMs=computeSampleTimeoutMs;
+  RawRegionProvider.computeOpenTimeoutMs=computeOpenTimeoutMs;
   root.RawRegionProvider=RawRegionProvider;
   if(typeof module==='object')module.exports=RawRegionProvider;
 })(globalThis);

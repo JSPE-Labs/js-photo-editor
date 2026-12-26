@@ -251,7 +251,7 @@
     if(!object(value)||value.ui!==undefined&&!object(value.ui))return value;
     const ui=value.ui??{};
     const locale=ui.locale??value.v5?.ui?.locale;
-    const supported=globalThis.JSPEi18n?.SUPPORTED_LOCALES??['ko','en','ja'];
+    const supported=globalThis.JSPEi18n?.SUPPORTED_LOCALES??['ko','en','ja','zh-Hans','zh-Hant'];
     return {...value,ui:{...ui,locale:supported.includes(locale)?locale:'auto'}};
   }
   define('display-preferences',value=>{

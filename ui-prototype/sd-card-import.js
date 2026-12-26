@@ -5,7 +5,7 @@
     const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
     return String(base).replace(/\{([\w]+)\}/g, (m, k) => (params && Object.hasOwn(params, k) ? params[k] ?? m : m));
   };
-  const supported = /\.(jpe?g|png|webp|gif|avif|bmp|tiff?|heic|heif|arw|cr[23]|nef|nrw|raf|orf|rw2|dng|pef|srw|raw|3fr|iiq|rwl|kdc|mos)$/i;
+  const supported = /\.(jpe?g|png|webp|gif|avif|bmp|tiff?|heic|heif|arw|cr[23]|nef|nrw|raf|orf|rw2|dng|pef|srw|raw|3fr|fff|iiq|rwl|kdc|mos)$/i;
   const camera = /^(?:DCIM|PRIVATE\/M4ROOT)(?:\/|$)/i;
   const limit = 10000;
   const day = ms => new Date(ms).toISOString().slice(0,10);

@@ -13,7 +13,7 @@ const MAX_COMPONENTS: usize = 16;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const RAW: &[&str] = &[
     "arw", "cr2", "cr3", "nef", "raf", "orf", "rw2", "dng", "nrw", "pef", "srw", "raw", "3fr",
-    "iiq", "rwl", "kdc", "mos",
+    "fff", "iiq", "rwl", "kdc", "mos",
 ];
 const IMAGE: &[&str] = &[
     "jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif", "avif", "tif", "tiff",

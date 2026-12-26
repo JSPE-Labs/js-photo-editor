@@ -4,11 +4,11 @@
 
 **JS Photo Editor** is a local-first, open-source RAW photo editor built on a **DaVinci-style fixed-order Stack pipeline** in **32-bit floating-point Linear DaVinci Wide Gamut (DWG)**. Open any size of RAW (up to **180 MP tested** on synthetic 16-bit Bayer DNG with **15–51 ms** edit latency and **189 ms** 100% zoom), run **Direct WebGPU AI Noise Reduction** across all camera makes & ISOs, grade in **true HDR (+4 EV PQ / BT.2020 & OpenEXR)**, extract **33³ `.cube` 3D LUTs** from images or video, and migrate **Lightroom Classic** `.lrcat` / `.xmp` / `.lrtemplate` / `.dcp` libraries — directly in your browser with zero uploads.
 
-[Official Website (EN)](https://jspe.app/en/) · [공식 홈페이지 (KO)](https://jspe.app/) · [公式サイト (JA)](https://jspe.app/ja/) · [Launch Web Editor](https://jspe.app/editor/) · [Try 41-RAW Demo](https://jspe.app/editor/?demo=1) · [Manual](https://jspe.app/en/manual) · [Release Notes (109 Versions)](https://jspe.app/en/updates)
+[Official Website (EN)](https://jspe.app/en/) · [공식 홈페이지 (KO)](https://jspe.app/) · [公式サイト (JA)](https://jspe.app/ja/) · [简体中文](https://jspe.app/zh-hans/) · [繁體中文](https://jspe.app/zh-hant/) · [Launch Web Editor](https://jspe.app/editor/) · [Try 41-RAW Demo](https://jspe.app/editor/?demo=1) · [Manual](https://jspe.app/en/manual) · [Release Notes (110 Versions)](https://jspe.app/en/updates)
 
-**[Download Windows x64 v0.41.0 (.zip, 32.1 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.41.0-win64.zip)** · **[Standalone .exe (120.6 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.41.0-win64.exe)** · **[SHA256SUMS.txt](https://jspe.app/downloads/SHA256SUMS.txt)** · [GitHub Releases](https://github.com/JSPE-Labs/jspe-releases/releases/tag/v0.41.0)
+**[Download Windows x64 v0.42.0 (.zip, 32.2 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.42.0-win64.zip)** · **[Standalone .exe (121.1 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.42.0-win64.exe)** · **[SHA256SUMS.txt](https://jspe.app/downloads/SHA256SUMS.txt)** · [GitHub Releases](https://github.com/JSPE-Labs/jspe-releases/releases/tag/v0.42.0)
 
-| Feature | JS Photo Editor (v0.41.0) | Adobe Lightroom Classic | darktable |
+| Feature | JS Photo Editor (v0.42.0) | Adobe Lightroom Classic | darktable |
 | --- | --- | --- | --- |
 | **Price & Account** | **Free ($0) · No login · No watermark** | Paid subscription · Account required | Free · Open source |
 | **Edit Architecture** | **Fixed-order Stack · Final View · Preset/3D LUT export** | Single-panel fixed order | Module pipeline |
@@ -18,7 +18,7 @@
 | **Color & HDR** | **32-bit FP32 Linear DWG · True HDR (+4 EV PQ/BT.2020, OpenEXR)** | HDR editing | 32-bit float · HDR input |
 | **Color Grading** | **Oklab 6-axis ±180° curves, 4-zone wheels, RGB+Luma Waveform & Vectorscope** | Tone curves & 3-way wheels | RGB/Lab modules |
 | **Migration** | **`.lrcat` (up to 128 MiB), `.xmp`, `.lrtemplate`, `.dcp`, SD card, Google Drive** | Native `.lrcat` | Partial XMP sidecars |
-| **Languages** | **Korean · English · Japanese (live switch, zero reload)** | Multilingual | Multilingual |
+| **Languages** | **Korean · English · Japanese · Simplified & Traditional Chinese (live switch, zero reload)** | Multilingual | Multilingual |
 
 ---
 
@@ -28,7 +28,7 @@ JS Photo Editor는 웹과 Windows에서 쓰는 무료 오픈소스 사진 편집
 
 처음이라면 **[41장 RAW 데모 열기](https://jspe.app/editor/?demo=1)** 에서 엄선한 실제 RAW 41장(16장 시작 · 추가 로드)을 바로 시험해 보세요. 내 사진으로 시작하려면 **[웹에서 바로 편집](https://jspe.app/editor/)** 을 선택하세요.
 
-**[Windows v0.41.0 다운로드 (.exe)](https://jspe.app/downloads/js-photo-editor-desktop-v0.41.0-win64.exe)** · **[휴대용 ZIP (32.1 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.41.0-win64.zip)** · [매뉴얼](https://jspe.app/manual)
+**[Windows v0.42.0 다운로드 (.exe)](https://jspe.app/downloads/js-photo-editor-desktop-v0.42.0-win64.exe)** · **[휴대용 ZIP (32.2 MB)](https://jspe.app/downloads/js-photo-editor-desktop-v0.42.0-win64.zip)** · [매뉴얼](https://jspe.app/manual)
 
 ## 주요 기능
 
@@ -53,7 +53,7 @@ $env:REA_PREVIEW_PORT = '0'
 node ui-prototype/server.mjs
 ```
 
-개발 서버가 RAW 디코더(SharedArrayBuffer)에 필요한 출처 격리 헤더(COOP/COEP)를 자동으로 설정합니다. 터미널에 출력된 주소를 Chrome에서 열고 내 사진 파일이나 폴더를 불러오세요. AINR 모델 파일(`selected-modes.jspe-mixed`)은 [GitHub Releases](https://github.com/JSPE-Labs/jspe-releases/releases/tag/v0.41.0)에서 받아 `JSPE_WEB_NR_MODEL` 환경 변수로 지정하거나 `ui-prototype/web-nr/models/` 아래에 둘 수 있습니다.
+개발 서버가 RAW 디코더(SharedArrayBuffer)에 필요한 출처 격리 헤더(COOP/COEP)를 자동으로 설정합니다. 터미널에 출력된 주소를 Chrome에서 열고 내 사진 파일이나 폴더를 불러오세요. AINR 모델 파일(`selected-modes.jspe-mixed`)은 [GitHub Releases](https://github.com/JSPE-Labs/jspe-releases/releases/tag/v0.42.0)에서 받아 `JSPE_WEB_NR_MODEL` 환경 변수로 지정하거나 `ui-prototype/web-nr/models/` 아래에 둘 수 있습니다.
 
 ### Windows 릴리스 빌드
 

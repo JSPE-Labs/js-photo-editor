@@ -1,0 +1,21 @@
+{
+  "crate": "scene-raw-wasm",
+  "target": "wasm32-unknown-unknown",
+  "output": "ui-prototype/scene-raw-cpu.wasm",
+  "abiVersion": 1,
+  "bytes": 19869,
+  "sha256": "5b20b8455b94e25c32367d490287101e7285e796a16065e4084fc33d78aa1414",
+  "exports": [
+    "abi_version",
+    "develop_slice",
+    "memory",
+    "prepare_stripe",
+    "scratch_base",
+    "scratch_capacity"
+  ],
+  "scratchBase": 65536,
+  "initialScratchCapacity": 0,
+  "rustflags": "-C target-feature=+simd128 -C link-arg=--no-entry -C link-arg=--export-memory -C link-arg=-z -C link-arg=stack-size=65536 --remap-path-prefix=<crate>=/scene-raw-wasm --remap-path-prefix=<repo>=/jspe --remap-path-prefix=<home>=/home/builder",
+  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)"
+}

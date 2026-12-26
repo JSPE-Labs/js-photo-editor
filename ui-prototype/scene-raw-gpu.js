@@ -408,9 +408,9 @@ function sensorTile({width:w,height:h,flip=0},x,y,right,end){
 
 export function mosaicSampler(image,developer=new SceneRawDeveloper()) {
   const {width:w,height:h,mosaic,data,colorContract}=image;
-  if(!mosaic||!Number.isInteger(mosaic.flip)||mosaic.flip<0||mosaic.flip>7||!(mosaic.filters>1000)||mosaic.colors!==3||mosaic.is_foveon||mosaic.bridge||colorContract?.sourceDevelop?.rawDelta||
+  if(!mosaic||!SceneRawProfile.isNativeBayer(mosaic,{requireGeometry:true,requirePitch:true,requireExplicitFlip:true})||colorContract?.sourceDevelop?.rawDelta||
      !(data instanceof Uint16Array)||data.length!==mosaic.raw_width*mosaic.raw_height||
-     data.length>250_000_000||w!==(mosaic.flip>=4?mosaic.height:mosaic.width)||h!==(mosaic.flip>=4?mosaic.width:mosaic.height)||
+     data.length>SceneRawProfile.LIMITS.maxDirectSensorPixels||w!==(mosaic.flip>=4?mosaic.height:mosaic.width)||h!==(mosaic.flip>=4?mosaic.width:mosaic.height)||
      w!==(mosaic.displayWidth??w)||h!==(mosaic.displayHeight??h)||
      mosaic.width!==(mosaic.sensorWidth??mosaic.width)||mosaic.height!==(mosaic.sensorHeight??mosaic.height))
     throw Object.assign(Error('Invalid retained Bayer source'),{code:'SCENE_RAW_UNSUPPORTED'});

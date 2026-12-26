@@ -4,7 +4,8 @@
     const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
     return String(base).replace(/\{([\w]+)\}/g, (m, k) => (params && Object.hasOwn(params, k) ? params[k] ?? m : m));
   };
-  const extension=/\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw|3fr|iiq|rwl|kdc|mos)$/i;
+  const extensions=Object.freeze(['arw','cr2','cr3','nef','nrw','raf','orf','rw2','dng','pef','srw','raw','3fr','fff','iiq','rwl','kdc','mos']);
+  const extension=new RegExp(`\\.(${extensions.join('|')})$`,'i');
   const maxFileBytes=256*1024*1024;
   // Only scene DNG gets the larger envelope (a 45–61 MP 32-bit Linear DNG is 515–700 MiB).
   // Legacy decode, mobile and browser raster imports keep their existing file-size limits.
@@ -44,5 +45,5 @@
   function companionFor(file,index) {
     return index.get((file.webkitRelativePath||file.name).replace(/\.[^.]+$/,'').toLowerCase())||null;
   }
-  root.RawImport={decode:queuedDecode,isRaw:name=>extension.test(name),maxFileBytes,sceneFileLimit,companionIndex,companionFor};
+  root.RawImport={decode:queuedDecode,isRaw:name=>typeof name==='string'&&extension.test(name),extensions,extension,maxFileBytes,sceneFileLimit,companionIndex,companionFor};
 })(globalThis);

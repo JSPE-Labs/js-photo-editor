@@ -27,7 +27,7 @@
     const bounded=(n,min,max,fallback)=>Number.isFinite(n)?Math.min(max,Math.max(min,Math.round(n))):fallback;
     return {
       resizeEnabled:s.resizeEnabled===true,resizeMode:Object.hasOwn(resizeModes,s.resizeMode)?s.resizeMode:'long-edge',
-      resizePixels:bounded(s.resizePixels,64,16384,2048),resizeEnlarge:s.resizeEnlarge===true,
+      resizePixels:bounded(s.resizePixels,64,65535,2048),resizeEnlarge:s.resizeEnlarge===true,
       watermarkEnabled:s.watermarkEnabled===true,
       watermarkText:typeof s.watermarkText==='string'?Array.from(s.watermarkText).slice(0,120).join(''):'© JS Photo Editor',
       watermarkPosition:Object.hasOwn(positions,s.watermarkPosition)?s.watermarkPosition:'bottom-right',

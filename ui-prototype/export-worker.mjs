@@ -8,7 +8,7 @@ import './export-color.js';
 import {assertSceneExport,connectSourcePort,verifyLegacyNRSource,finishRaster} from './export-engine.mjs';
 import {renderPixels} from './export-render.mjs';
 import {renderScenePixels} from './scene-export.mjs';
-import {encode,limits} from './export-codecs.mjs';
+import {encode,exportLimitsFor,assertExportLimits} from './export-codecs.mjs';
 import {extractMetadata,outputMetadata} from './export-metadata.mjs';
 const t = (key, params, fallback) => {
   if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
@@ -37,17 +37,60 @@ function fitRaster(source,resize){
   }};
 }
 
-// Compute the target from the edited crop. Only oversized originals need
-// provider-level reduction first, to stay within the renderer's allocation cap.
-function planOutput(source,settings,request){
-  if(!request.resizeEnabled)return {source};
+// Compute the target from the edited crop. Enforce real codec & runtime
+// memory limits against final post-crop/post-resize dimensions, and downscale
+// oversized originals at provider level ONLY when the unresized intermediate
+// exceeds limits, without undershooting target dimensions.
+export function planOutput(source,settings,request){
   const {width,height}=ViewportPreview.dimensions(source.width,source.height,settings).at(-1);
+  const bits=['jpeg','webp'].includes(request.format)?8:(request.options?.bitDepth??8);
+  const colorMode=request.color?.mode||'sdr';
+  const spec={format:request.format,bits,colorMode,streaming:Boolean(request.streaming),runtimeBudgetBytes:request.runtimeBudgetBytes};
+  if(!request.resizeEnabled){
+    assertExportLimits({...spec,width,height});
+    return {source};
+  }
   const target=ExportSettings.dimensions(width,height,request);
-  if(target[0]*target[1]>limits.maxPixels||Math.max(...target)>limits.maxAxis)throw Error(t('export.worker.sizeError', null, '출력 제한은 40MP, 한 변 16384px입니다.'));
-  if(width*height>limits.maxPixels||Math.max(width,height)>limits.maxAxis){
-    const scale=Math.min(Math.sqrt(limits.maxPixels/(width*height)),limits.maxAxis/Math.max(width,height),
-      2*Math.max(target[0]/width,target[1]/height))*.999;
-    source=fitRaster(source,{width:Math.max(1,Math.floor(source.width*scale)),height:Math.max(1,Math.floor(source.height*scale))});
+  assertExportLimits({...spec,width:target[0],height:target[1]});
+  const intermediate=exportLimitsFor({...spec,width,height});
+  if(!intermediate.ok){
+    const targetScale=Math.max(target[0]/width,target[1]/height);
+    const rawScale=Math.min(
+      Math.sqrt(intermediate.maxPixels/(width*height)),
+      intermediate.maxAxis/Math.max(width,height)
+    );
+    const scale=Math.min(1,Math.max(targetScale,Math.min(rawScale,2*targetScale)));
+    if(scale<1){
+      const minSrcW=Math.min(source.width,Math.max(1,Math.ceil(source.width*(target[0]/width))));
+      const minSrcH=Math.min(source.height,Math.max(1,Math.ceil(source.height*(target[1]/height))));
+      let rw=Math.min(source.width,Math.max(minSrcW,Math.round(source.width*scale)));
+      let rh=Math.min(source.height,Math.max(minSrcH,Math.round(source.height*scale)));
+      let reduced=fitRaster(source,{width:rw,height:rh});
+      let dims=ViewportPreview.dimensions(reduced.width,reduced.height,settings).at(-1);
+      // Verify the reduced post-crop dimensions actually satisfy exportLimitsFor.
+      if(!exportLimitsFor({...spec,width:dims.width,height:dims.height}).ok){
+        const exactW=Math.min(source.width,Math.max(1,Math.round(source.width*(target[0]/width))));
+        const exactH=Math.min(source.height,Math.max(1,Math.round(source.height*(target[1]/height))));
+        const exact=fitRaster(source,{width:exactW,height:exactH});
+        const exactDims=ViewportPreview.dimensions(exact.width,exact.height,settings).at(-1);
+        if(exportLimitsFor({...spec,width:exactDims.width,height:exactDims.height}).ok){
+          reduced=exact;dims=exactDims;
+        }else{
+          for(let step=0;step<8;step++){
+            const shrink=Math.min(
+              Math.sqrt(intermediate.maxPixels/(dims.width*dims.height)),
+              intermediate.maxAxis/Math.max(dims.width,dims.height)
+            );
+            const nextW=Math.max(1,Math.min(reduced.width-1,Math.floor(reduced.width*shrink)));
+            const nextH=Math.max(1,Math.min(reduced.height-1,Math.floor(reduced.height*shrink)));
+            reduced=fitRaster(source,{width:nextW,height:nextH});
+            dims=ViewportPreview.dimensions(reduced.width,reduced.height,settings).at(-1);
+            if(exportLimitsFor({...spec,width:dims.width,height:dims.height}).ok)break;
+          }
+        }
+      }
+      source=reduced;
+    }
   }
   return {source,target};
 }
@@ -99,7 +142,7 @@ async function hasWebGpuAdapter(){
   }catch{return false;}
 }
 
-self.onmessage=async({data})=>{
+if(typeof self!=='undefined')self.onmessage=async({data})=>{
   globalThis.JspeAIMaskCache=data.aiMattes ?? new Map();
   const {source:descriptor,settings,processingModel,request,hostedSource,sourcePort,forceCpu=false}=data;
   let source,provider;
@@ -121,7 +164,7 @@ self.onmessage=async({data})=>{
       const color=ExportColor.normalize(request.color);
       const plan=planOutput(source,settings,request);
       source=plan.source;
-      const output=await renderScenePixels(source,settings,{file:descriptor.file,format:request.format,bits:['jpeg','webp'].includes(request.format)?8:request.options.bitDepth,color,scenePolicy:request.scenePolicy,mappingVersion:request.mappingVersion,progress:value=>progress(t('export.worker.adjustPhase', { gamut: ExportColor.spaces[color.gamut].name, policy: request.scenePolicy==='preserve'?t('export.worker.preserveLabel', null, '선형 보존'):request.scenePolicy==='map'?t('export.worker.mapLabel', null, 'SDR Map'):t('export.worker.clipLabel', null, 'Clip') }, '선형 보정 · {gamut} {policy}'),value)});
+      const output=await renderScenePixels(source,settings,{file:descriptor.file,format:request.format,bits:['jpeg','webp'].includes(request.format)?8:request.options.bitDepth,color,scenePolicy:request.scenePolicy,mappingVersion:request.mappingVersion,target:plan.target,resampleMode:request.resampleMode,runtimeBudgetBytes:request.runtimeBudgetBytes,progress:value=>progress(t('export.worker.adjustPhase', { gamut: ExportColor.spaces[color.gamut].name, policy: request.scenePolicy==='preserve'?t('export.worker.preserveLabel', null, '선형 보존'):request.scenePolicy==='map'?t('export.worker.mapLabel', null, 'SDR Map'):t('export.worker.clipLabel', null, 'Clip') }, '선형 보정 · {gamut} {policy}'),value)});
       if(request.format==='jpeg'&&!output.opaque)throw Object.assign(Error(t('export.worker.alphaError', null, 'JPEG은 투명도를 보존할 수 없습니다. PNG·TIFF·WebP·EXR을 선택하세요.')),{code:'SCENE_EXPORT_ALPHA_UNSUPPORTED'});
       finishRaster(output,request,plan.target);
       const metadata=outputMetadata(extractMetadata(new Uint8Array(await descriptor.file.slice(0,4*1024*1024).arrayBuffer())),request.metadata,output.width,output.height,color);
@@ -144,7 +187,7 @@ self.onmessage=async({data})=>{
     const plan=planOutput(source,settings,request);
     source=plan.source;
     source={...source,colorContract:source.colorContract||AdvancedColorEngine.processing.colorContract(AdvancedColorEngine.processing.legacyModel,{sourceId:source.id,sourceGeneration:source.generation ?? 1,decoder:{id:descriptor.kind==='raw'?'libraw-wasm':'browser-canvas',version:null}})};
-    const output=await renderPixels(source,settings,{engine:AdvancedColorEngine,geometry:ViewportPreview,TileRenderer:ViewportTiles.TileRenderer,bits:['png','tiff','exr','dng'].includes(request.format)?request.options.bitDepth:8,color,progress:value=>progress(t('export.worker.renderPhase', null, '보정 렌더'),value)});
+    const output=await renderPixels(source,settings,{engine:AdvancedColorEngine,geometry:ViewportPreview,TileRenderer:ViewportTiles.TileRenderer,format:request.format,bits:['png','tiff','exr','dng'].includes(request.format)?request.options.bitDepth:8,color,target:plan.target,resampleMode:request.resampleMode,runtimeBudgetBytes:request.runtimeBudgetBytes,progress:value=>progress(t('export.worker.renderPhase', null, '보정 렌더'),value)});
     finishRaster(output,request,plan.target);
     const metadata=outputMetadata(source.metadata,request.metadata,output.width,output.height,color);
     if(request.metadata.exif&&color.mode!=='linear')metadata.warnings.push(t('export.worker.exifWarning', null, 'EXIF는 표준 촬영 정보만 유지하며 MakerNote·내장 썸네일은 제외합니다.'));

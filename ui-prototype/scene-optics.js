@@ -28,14 +28,42 @@
     const words=String(name).toLowerCase().replace(/\bnikkor\b/,'nikon').replace(/\bfujinon\b/,'fujifilm').match(/[\p{L}\d]+/gu)||[];
     return words.find(word=>brands.get(db).has(word));
   }
+  const cleanText=s=>typeof s==='string'?s.replace(/\0/g,'').trim().replace(/\s+/g,' '):'';
+  const firstText=(...vals)=>{
+    for(const v of vals){
+      const s=cleanText(v);
+      if(s)return s;
+    }
+    return '';
+  };
+  const firstPositive=(...vals)=>{
+    for(const v of vals){
+      if(v===null||v===undefined||v==='')continue;
+      const n=Number(v);
+      if(Number.isFinite(n)&&n>0)return n;
+    }
+    return 0;
+  };
+  function normalizeMeta(meta={}){
+    if(!meta||typeof meta!=='object')return {make:'',model:'',lensModel:'',focalLength:0,aperture:0,cropFactor:0};
+    const make=firstText(meta.make,meta.Make,meta.camera_make,meta.normalized_make);
+    const model=firstText(meta.cameraModel,meta.model,meta.Model,meta.camera_model,meta.normalized_model);
+    const lensModel=firstText(meta.lensModel,meta.LensModel,meta.lens_model,
+      typeof meta.lens==='string'?meta.lens:undefined,meta.lens?.Lens,meta.lens?.makernotes?.Lens);
+    const focalLength=firstPositive(meta.focalLength,meta.FocalLength,meta.focal_len);
+    const aperture=firstPositive(meta.aperture,meta.FNumber);
+    const cropFactor=firstPositive(meta.cropFactor);
+    return {make,model,lensModel,focalLength,aperture,cropFactor};
+  }
   function match(meta={},db=database,lensId=''){
     if(!db)return null;
-    const camera=norm(meta.cameraModel||meta.model||meta.Model),make=norm(meta.make||meta.Make);
-    const body=camera&&db.cameras.find(([m,n])=>(!make||make.includes(norm(m))||norm(m).includes(make))&&
-      (norm(n)===camera||norm(m+n)===camera||norm(n)===make+camera));
-    const name=meta.lensModel||meta.LensModel||meta.lens||'',q=norm(name),words=new Set(tokens(name));
+    const m=normalizeMeta(meta);
+    const camera=norm(m.model),make=norm(m.make);
+    const body=camera&&db.cameras.find(([mk,n])=>(!make||make.includes(norm(mk))||norm(mk).includes(make))&&
+      (norm(n)===camera||norm(mk+n)===camera||norm(n)===make+camera));
+    const name=m.lensModel,q=norm(name),words=new Set(tokens(name));
     if(!lensId&&!q)return null;
-    const focal=+meta.focalLength||+meta.FocalLength||0,crop=+meta.cropFactor||body?.[3];
+    const focal=m.focalLength,crop=m.cropFactor||body?.[3];
     const mm=s=>s.match(/(\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)\s*mm/i)?.[1];
     const target=mm(name),brand=lensId?null:lensBrand(name,db);
     let best=null,score=0;
@@ -70,45 +98,220 @@
   }
   function profile(found,meta={}){
     if(!found)return null;
-    const [,,,crop,d,t,v,aspect]=found.row,focal=Number(meta.focalLength||meta.FocalLength)||0,aperture=Number(meta.aperture||meta.FNumber)||0;
+    const m=normalizeMeta(meta);
+    const [,,,crop,d,t,v,aspect]=found.row,focal=m.focalLength,aperture=m.aperture;
     const groups=new Map();
     for(const [f,...row] of v){if(!groups.has(f))groups.set(f,[]);groups.get(f).push(row);}
     const pa=Array.from(groups,([f,rows])=>[f,...interpolate(rows,aperture)]);
     return {id:found.id,ratio:crop/found.crop,aspect,d:interpolate(d,focal),t:interpolate(t,focal),v:interpolate(pa,focal)};
   }
-  // TIFF IFD0 + Exif IFD in an ARW or JPEG APP1. Ignore malformed/absent tags.
+  const MAX_TIFF_SCAN=32*1024*1024;
+  const MAX_CR3_MOOV_BYTES=4*1024*1024;
+  function parseTiffExif(bytes,base=0){
+    if(base+8>bytes.byteLength)return {};
+    const v=new DataView(bytes.buffer,bytes.byteOffset+base,bytes.byteLength-base);
+    const bom=v.getUint16(0,false),le=bom===0x4949;
+    if(!le&&bom!==0x4d4d)return {};
+    const magic=v.getUint16(2,le);
+    // Standard TIFF (42), Panasonic RW2 (0x0055), Olympus/OM ORF (0x4F52 / 0x5352).
+    if(magic!==42&&magic!==0x0055&&magic!==0x4f52&&magic!==0x5352)return {};
+    const u=i=>v.getUint32(i,le),h=i=>v.getUint16(i,le);
+    let needEnd=0;
+    const noteNeed=end=>{
+      if(Number.isSafeInteger(end)&&end>v.byteLength&&end<=MAX_TIFF_SCAN&&end>needEnd)needEnd=end;
+    };
+    function tag(offset,key,expectedType){
+      if(!offset)return;
+      if(offset+2>v.byteLength){
+        if(offset<MAX_TIFF_SCAN)noteNeed(Math.min(MAX_TIFF_SCAN,offset+256*1024));
+        return;
+      }
+      const n=Math.min(h(offset),1024);
+      const ifdEnd=offset+2+n*12;
+      if(ifdEnd>v.byteLength)noteNeed(ifdEnd);
+      for(let j=0;j<n;j++){
+        const i=offset+2+j*12;
+        if(i+12>v.byteLength)break;
+        if(h(i)!==key)continue;
+        const type=h(i+2),size=u(i+4),p=u(i+8);
+        if(expectedType&&type!==expectedType)continue;
+        if(type===3&&size===1)return h(i+8);
+        if(type===4&&size===1)return p;
+        if(type===5&&size>=1){
+          if(p+8>v.byteLength){noteNeed(p+8);return;}
+          const den=u(p+4);return den?u(p)/den:undefined;
+        }
+        if(type===2&&size>0&&size<=256){
+          const a=size<=4?i+8:p;
+          if(a+size>v.byteLength){noteNeed(a+size);return;}
+          return cleanText(new TextDecoder().decode(bytes.subarray(base+a,base+a+size)));
+        }
+      }
+    }
+    const main=u(4);
+    if(!main)return {};
+    if(main+2>v.byteLength){
+      if(main<MAX_TIFF_SCAN)noteNeed(Math.min(MAX_TIFF_SCAN,main+256*1024));
+      return needEnd?{_needEnd:base+needEnd}:{};
+    }
+    const sub=tag(main,34665,4);
+    if(sub&&sub+2>v.byteLength&&sub<MAX_TIFF_SCAN)noteNeed(Math.min(MAX_TIFF_SCAN,sub+256*1024));
+    const make=tag(main,271,2),model=tag(main,272,2);
+    const lensModel=tag(sub,42036,2)||tag(main,42036,2);
+    const aperture=tag(sub,33437,5)??tag(main,33437,5);
+    const focalLength=tag(sub,37386,5)??tag(main,37386,5);
+    return {
+      ...(make?{make}:{}),
+      ...(model?{model}:{}),
+      ...(lensModel?{lensModel}:{}),
+      ...(Number.isFinite(aperture)&&aperture>0?{aperture}:{}),
+      ...(Number.isFinite(focalLength)&&focalLength>0?{focalLength}:{}),
+      ...(needEnd?{_needEnd:base+needEnd}:{}),
+    };
+  }
+  function parseJpegExif(bytes){
+    if(bytes.byteLength<4||bytes[0]!==0xff||bytes[1]!==0xd8)return {};
+    let i=2;
+    while(i<bytes.byteLength){
+      if(bytes[i]!==0xff)break;
+      while(i<bytes.byteLength&&bytes[i]===0xff)i++;
+      if(i>=bytes.byteLength)break;
+      const marker=bytes[i++];
+      if(marker===0x00||marker===0xd9||marker===0xda)break;
+      if(marker===0x01||(marker>=0xd0&&marker<=0xd8))continue;
+      if(i+2>bytes.byteLength)break;
+      const len=(bytes[i]<<8)|bytes[i+1];
+      if(len<2)break;
+      const end=i+len;
+      if(end>bytes.byteLength)break;
+      if(marker===0xe1&&len>=16){
+        const payload=i+2;
+        if(bytes[payload]===0x45&&bytes[payload+1]===0x78&&bytes[payload+2]===0x69&&
+           bytes[payload+3]===0x66&&bytes[payload+4]===0x00&&bytes[payload+5]===0x00){
+          const parsed=parseTiffExif(bytes.subarray(payload+6,end),0);
+          delete parsed._needEnd;
+          return parsed;
+        }
+      }
+      i=end;
+    }
+    return {};
+  }
+  const CR3_CANON_UUID=[0x85,0xc0,0xb6,0x87,0x82,0x0f,0x11,0xe0,0x81,0x11,0xf4,0xce,0x46,0x2b,0x6a,0x48];
+  function isCr3Ftyp(bytes){
+    if(bytes.byteLength<16)return false;
+    const dv=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const size=dv.getUint32(0,false);
+    if(size<16||size>bytes.byteLength||size>4096)return false;
+    if(bytes[4]!==0x66||bytes[5]!==0x74||bytes[6]!==0x79||bytes[7]!==0x70)return false;
+    const isCrx=off=>bytes[off]===0x63&&bytes[off+1]===0x72&&bytes[off+2]===0x78&&bytes[off+3]===0x20;
+    if(isCrx(8))return true;
+    for(let off=16;off+4<=size;off+=4)if(isCrx(off))return true;
+    return false;
+  }
+  function parseCr3Exif(bytes){
+    const dv=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const merged={};
+    let steps=0;
+    const walk=(start,end)=>{
+      let pos=start;
+      while(pos+8<=end&&++steps<=128){
+        let size=dv.getUint32(pos,false),hdr=8;
+        if(size===1&&pos+16<=end){
+          const hi=dv.getUint32(pos+8,false),lo=dv.getUint32(pos+12,false);
+          size=hi*4294967296+lo;hdr=16;
+        }else if(size===0){
+          size=end-pos;
+        }
+        if(!Number.isSafeInteger(size)||size<hdr)break;
+        const type=String.fromCharCode(bytes[pos+4],bytes[pos+5],bytes[pos+6],bytes[pos+7]);
+        const boxEnd=Math.min(pos+size,end);
+        if(type==='moov'){
+          walk(pos+hdr,boxEnd);
+        }else if(type==='uuid'&&pos+hdr+16<=boxEnd){
+          let matchUuid=true;
+          for(let k=0;k<16;k++)if(bytes[pos+hdr+k]!==CR3_CANON_UUID[k]){matchUuid=false;break;}
+          if(matchUuid)walk(pos+hdr+16,boxEnd);
+        }else if((type==='CMT1'||type==='CMT2')&&pos+size<=end){
+          const parsed=parseTiffExif(bytes.subarray(pos+hdr,pos+size),0);
+          for(const [k,val] of Object.entries(parsed))if(val&&k!=='_needEnd')merged[k]=val;
+        }
+        if(pos+size>end)break;
+        pos+=size;
+      }
+    };
+    walk(0,bytes.byteLength);
+    return merged;
+  }
+  async function readCr3Exif(file,initialBytes){
+    const fileSize=file.size||initialBytes.byteLength;
+    let pos=0,steps=0;
+    while(pos+8<=fileSize&&++steps<=128){
+      const hdrEnd=Math.min(fileSize,pos+16);
+      const hdrBytes=hdrEnd<=initialBytes.byteLength
+        ? initialBytes.subarray(pos,hdrEnd)
+        : new Uint8Array(await file.slice(pos,hdrEnd).arrayBuffer());
+      if(hdrBytes.byteLength<8)break;
+      const dv=new DataView(hdrBytes.buffer,hdrBytes.byteOffset,hdrBytes.byteLength);
+      let size=dv.getUint32(0,false),hdr=8;
+      if(size===1){
+        if(hdrBytes.byteLength<16)break;
+        const hi=dv.getUint32(8,false),lo=dv.getUint32(12,false);
+        size=hi*4294967296+lo;hdr=16;
+      }else if(size===0){
+        size=fileSize-pos;
+      }
+      if(!Number.isSafeInteger(size)||size<hdr||pos+size>fileSize)break;
+      const type=String.fromCharCode(hdrBytes[4],hdrBytes[5],hdrBytes[6],hdrBytes[7]);
+      if(type==='moov'){
+        const readEnd=pos+Math.min(size,MAX_CR3_MOOV_BYTES);
+        const moovBytes=readEnd<=initialBytes.byteLength
+          ? initialBytes.subarray(pos,readEnd)
+          : new Uint8Array(await file.slice(pos,readEnd).arrayBuffer());
+        return parseCr3Exif(moovBytes);
+      }
+      pos+=size;
+    }
+    return {};
+  }
+  // EXIF extraction across JPEG, TIFF/DNG/ARW/CR2/NEF/PEF/3FR/FFF, RW2, ORF, RAF, and CR3.
   async function exif(file){
     if(!file?.slice)return {};
-    const bytes=new Uint8Array(await file.slice(0,512*1024).arrayBuffer());
     try{
-      let base=0;
-      if(bytes[0]===255&&bytes[1]===216){
-        let i=2;
-        while(i+10<bytes.length&&bytes[i]===255){
-          if(bytes[i+1]===225&&String.fromCharCode(...bytes.slice(i+4,i+8))==='Exif'){base=i+10;break;}
-          i+=2+bytes[i+2]*256+bytes[i+3];
+      const initialSize=Math.min(file.size||512*1024,512*1024);
+      const bytes=new Uint8Array(await file.slice(0,initialSize).arrayBuffer());
+      if(bytes.byteLength<12)return {};
+      // 1. JPEG APP1 Exif
+      if(bytes[0]===0xff&&bytes[1]===0xd8)return parseJpegExif(bytes);
+      // 2. Fujifilm RAF ("FUJIFILMCCD-RAW ") -> embedded JPEG preview EXIF
+      if(bytes.byteLength>=92&&String.fromCharCode(...bytes.subarray(0,16))==='FUJIFILMCCD-RAW '){
+        const dv=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+        const jpgOff=dv.getUint32(84,false),jpgLen=dv.getUint32(88,false);
+        if(jpgOff>=92&&jpgLen>=12&&jpgOff<file.size){
+          const end=Math.min(file.size,jpgOff+Math.min(jpgLen,256*1024));
+          const jpg=end<=bytes.byteLength?bytes.subarray(jpgOff,end):new Uint8Array(await file.slice(jpgOff,end).arrayBuffer());
+          return parseJpegExif(jpg);
+        }
+        return {};
+      }
+      // 3. Canon CR3 (valid ISOBMFF ftyp with 'crx ' brand -> file-relative moov -> Canon uuid -> CMT1/CMT2)
+      if(isCr3Ftyp(bytes)){
+        return await readCr3Exif(file,bytes);
+      }
+      // 4. TIFF-based containers (ARW, CR2, NEF, DNG, PEF, 3FR, FFF, RW2, ORF)
+      const parsed=parseTiffExif(bytes,0);
+      if(parsed._needEnd&&parsed._needEnd>bytes.byteLength&&(file.size||0)>bytes.byteLength){
+        // Hasselblad FFF and similar files can place IFD0, ExifIFD, or values beyond 512 KiB (bounded at 32 MiB).
+        const widerEnd=Math.min(file.size,MAX_TIFF_SCAN,parsed._needEnd);
+        if(widerEnd>bytes.byteLength){
+          const wider=new Uint8Array(await file.slice(0,widerEnd).arrayBuffer());
+          const res=parseTiffExif(wider,0);
+          delete res._needEnd;
+          return res;
         }
       }
-      const v=new DataView(bytes.buffer,base),le=v.getUint16(0)===0x4949;
-      const u=i=>v.getUint32(i,le),h=i=>v.getUint16(i,le);
-      if(h(2)!==42)return {};
-      function tag(offset,key){
-        if(!offset||offset+2>v.byteLength)return;
-        const n=Math.min(h(offset),1024);
-        for(let j=0;j<n;j++){
-          const i=offset+2+j*12;
-          if(i+12>v.byteLength||h(i)!==key)continue;
-          const type=h(i+2),size=u(i+4),p=u(i+8);
-          if(type===4)return p;
-          if(type===5&&p+8<=v.byteLength)return u(p)/u(p+4);
-          if(type===2&&size>0&&size<=256){
-            const a=base+(size<=4?i+8:p);
-            return new TextDecoder().decode(bytes.subarray(a,a+size-1)).trim();
-          }
-        }
-      }
-      const main=u(4),sub=tag(main,34665);
-      return {make:tag(main,271),model:tag(main,272),lensModel:tag(sub,42036),aperture:tag(sub,33437),focalLength:tag(sub,37386)};
+      delete parsed._needEnd;
+      return parsed;
     }catch{return {};}
   }
   // A File is immutable. Keep one EXIF read per selected file, even when
@@ -124,9 +327,10 @@
   const sameBinding=(a,b)=>a&&Object.keys(b).every(k=>a[k]===b[k]);
   function binding(file,lensId,meta){
     if(file&&!files.has(file))files.set(file,++nextFile);
-    return {fileKey:files.get(file)??null,lensId:lensId||'',make:meta.make||meta.Make||'',
-      model:meta.cameraModel||meta.model||meta.Model||'',lens:meta.lensModel||meta.LensModel||meta.lens||'',
-      focal:+meta.focalLength||+meta.FocalLength||0,aperture:+meta.aperture||+meta.FNumber||0,crop:+meta.cropFactor||0};
+    const m=normalizeMeta(meta);
+    return {fileKey:files.get(file)??null,lensId:lensId||'',make:m.make,
+      model:m.model,lens:m.lensModel,
+      focal:m.focalLength,aperture:m.aperture,crop:m.cropFactor};
   }
   async function resolve(settings,file,metadata,{hosted=false}={}){
     // One request owns the whole chain before the first file read. An older
@@ -159,7 +363,15 @@
     if(!pending.length)return settings;
     const input=binding(file,'',metadata??{});
     const [db,info]=await Promise.all([load(),readExif(file)]);
-    const meta={...metadata,...Object.fromEntries(Object.entries(info).filter(([,v])=>v))};
+    const baseMeta=normalizeMeta(metadata),exifMeta=normalizeMeta(info);
+    const meta={
+      make:exifMeta.make||baseMeta.make,
+      model:exifMeta.model||baseMeta.model,
+      lensModel:exifMeta.lensModel||baseMeta.lensModel,
+      focalLength:exifMeta.focalLength||baseMeta.focalLength,
+      aperture:exifMeta.aperture||baseMeta.aperture,
+      cropFactor:baseMeta.cropFactor||exifMeta.cropFactor,
+    };
     const unchanged=sameBinding(input,binding(file,'',metadata??{}));
     for(const {s,o,lensId,pin,source,bindingKey} of pending){
       if(resolving.get(s)!==request||s.optics!==o||o.profileSource!==source||
@@ -176,7 +388,8 @@
       if(!unchanged||!o.lensfun||o.lensId!==lensId)continue;
       // A hosted, already-developed region can have only a frozen render
       // recipe. Its output metadata carrier provides no new lens identity.
-      if(hosted&&metadata===undefined&&!Object.keys(meta).length&&o.profile!==undefined&&
+      const hasMeta=!!(meta.make||meta.model||meta.lensModel||meta.focalLength||meta.aperture||meta.cropFactor);
+      if(hosted&&metadata===undefined&&!hasMeta&&o.profile!==undefined&&
         o.profileSource?.lensId===(o.lensId||''))continue;
       const profileSource=binding(file,o.lensId,meta);
       if(o.profile!==undefined&&sameBinding(o.profileSource,profileSource))continue;
@@ -292,6 +505,6 @@
       out.data[at+3]=alpha;
     }
   }
-  root.SceneOptics={load,active,match,idOf,interpolate,profile,resolve,exif,distortion,tca,vignette,prepare,defringe,bounds,row};
+  root.SceneOptics={load,active,match,idOf,interpolate,profile,resolve,exif,normalizeMeta,distortion,tca,vignette,prepare,defringe,bounds,row};
   if(node)module.exports=root.SceneOptics;
 })(globalThis);

@@ -1,4 +1,4 @@
-import {archive,limits} from './export-codecs.mjs';
+import {archive,assertExportLimits} from './export-codecs.mjs';
 import * as settingsModule from './export-settings.js';
 const t = (key, params, fallback) => {
   if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
@@ -16,7 +16,7 @@ const settingsAPI=globalThis.ExportSettings||settingsModule.default;
 // Filter in linear light with associated alpha. Only the final samples are
 // quantized. EXR/DNG always carry unbounded float RGBA, even for HALF output.
 function transfer(pixels,color){
-  if(pixels instanceof Float32Array)return {max:1,decode:v=>v,encode:v=>v,alpha:v=>v};
+  if(pixels instanceof Float32Array||pixels===Float32Array)return {max:1,decode:v=>v,encode:v=>v,alpha:v=>v};
   const max=pixels.BYTES_PER_ELEMENT===2?65535:255;
   const {mode,gamut,referenceWhite}=ExportColor.normalize(color);
   const table=new Float64Array(max+1);
@@ -63,6 +63,128 @@ function resample(src,w,h,width,height,{max,decode,encode,alpha}){
     dst[to+3]=alpha(a);to+=4;
   }
   return dst;
+}
+export function createStreamingResampler(srcW,srcH,dstW,dstH,ArrayType,color){
+  if(!Number.isSafeInteger(srcW)||!Number.isSafeInteger(srcH)||!Number.isSafeInteger(dstW)||!Number.isSafeInteger(dstH)||
+     srcW<1||srcH<1||dstW<1||dstH<1||dstW>srcW||dstH>srcH||(dstW===srcW&&dstH===srcH))
+    throw RangeError('Streaming resampler requires strict downscaling dimensions');
+  const {max,decode,encode,alpha}=transfer(ArrayType,color);
+  const xs=axisWeights(srcW,dstW),ys=axisWeights(srcH,dstH);
+  let maxCarryCols=0;
+  for(let ox=0;ox<dstW;ox++){
+    const wx=xs[ox],xStart=wx[0],xLast=xStart+wx.length-2;
+    const t0=xStart>>>8,t1=xLast>>>8;
+    if(t1>t0)maxCarryCols=Math.max(maxCarryCols,(t1<<8)-xStart);
+  }
+  const tileMaxW=Math.min(256,srcW),tileMaxH=Math.min(256,srcH);
+  const tileScratch=new ArrayType(tileMaxW*tileMaxH*4);
+  const pendingRow=new Float64Array(dstW*4);
+  const carry=maxCarryCols>0?new ArrayType(tileMaxH*maxCarryCols*4):null;
+  const dst=new ArrayType(dstW*dstH*4);
+  let bandOyStart=0,bandOyEnd=0,oxCursor=0,carryOx=-1,carryStartX=0;
+  let expectedTx=0,expectedTy=0,finished=false;
+  return {
+    tileScratch,
+    dst,
+    width:dstW,
+    height:dstH,
+    maxCarryCols,
+    scratchBytes:tileScratch.byteLength+pendingRow.byteLength+(carry?carry.byteLength:0),
+    pushTile(tx,ty,tileW,tileH,tileBuf=tileScratch){
+      if(finished)throw Error('Streaming resampler already finished');
+      if(tx<0||ty<0||tx>=srcW||ty>=srcH||tileW<=0||tileH<=0)throw RangeError('Tile outside source bounds');
+      if(tx!==expectedTx||ty!==expectedTy)throw RangeError(`Unexpected tile order (${tx},${ty}), expected (${expectedTx},${expectedTy})`);
+      const expectedTileW=Math.min(256,srcW-tx),expectedTileH=Math.min(256,srcH-ty);
+      if(tileW!==expectedTileW||tileH!==expectedTileH)throw RangeError(`Unexpected tile size (${tileW}x${tileH}), expected (${expectedTileW}x${expectedTileH})`);
+      const required=tileW*tileH*4;
+      if(!ArrayBuffer.isView(tileBuf)||!(tileBuf instanceof ArrayType)||!Number.isSafeInteger(tileBuf.length)||tileBuf.length<required)throw RangeError('Invalid tile buffer');
+      if(tx===0){
+        if(carryOx!==-1)throw Error('Streaming resampler left unfinished horizontal carry');
+        oxCursor=0;
+        while(bandOyStart<dstH&&ys[bandOyStart][0]+ys[bandOyStart].length-2<ty)bandOyStart++;
+        bandOyEnd=bandOyStart;
+        while(bandOyEnd<dstH&&ys[bandOyEnd][0]<ty+tileH)bandOyEnd++;
+      }
+      const txEnd=tx+tileW,tyEnd=ty+tileH;
+      while(oxCursor<dstW){
+        const ox=oxCursor,wx=xs[ox],xStart=wx[0],xLast=xStart+wx.length-2;
+        if(xStart>=txEnd)break;
+        if(xLast>=txEnd){
+          if(carryOx!==ox){carryOx=ox;carryStartX=xStart;}
+          const copyFrom=xStart>tx?xStart:tx,copyCount=txEnd-copyFrom,carryCol=copyFrom-carryStartX;
+          for(let r=0;r<tileH;r++){
+            const srcOff=(r*tileW+(copyFrom-tx))*4,dstOff=(r*maxCarryCols+carryCol)*4;
+            carry.set(tileBuf.subarray(srcOff,srcOff+copyCount*4),dstOff);
+          }
+          break;
+        }
+        const usesCarry=xStart<tx,xLen=wx.length;
+        for(let oy=bandOyStart;oy<bandOyEnd;oy++){
+          const wy=ys[oy],yStart=wy[0],yLast=yStart+wy.length-2;
+          const sy0=yStart>ty?yStart:ty,sy1=yLast<tyEnd-1?yLast:tyEnd-1;
+          const straddlesTop=yStart<ty,straddlesBottom=yLast>=tyEnd;
+          let r,g,b,a;
+          if(straddlesTop){
+            const p=ox*4;
+            r=pendingRow[p];g=pendingRow[p+1];b=pendingRow[p+2];a=pendingRow[p+3];
+          }else{r=0;g=0;b=0;a=0;}
+          if(!usesCarry){
+            const localX0=xStart-tx;
+            for(let sy=sy0;sy<=sy1;sy++){
+              const wyv=wy[sy-yStart+1];
+              let idx=((sy-ty)*tileW+localX0)*4;
+              for(let k=1;k<xLen;k++,idx+=4){
+                const weight=wyv*wx[k]*tileBuf[idx+3]/max;
+                r+=decode(tileBuf[idx])*weight;g+=decode(tileBuf[idx+1])*weight;b+=decode(tileBuf[idx+2])*weight;a+=weight;
+              }
+            }
+          }else{
+            const splitK=(tx-xStart)+1;
+            for(let sy=sy0;sy<=sy1;sy++){
+              const wyv=wy[sy-yStart+1];
+              let cIdx=((sy-ty)*maxCarryCols)*4;
+              for(let k=1;k<splitK;k++,cIdx+=4){
+                const weight=wyv*wx[k]*carry[cIdx+3]/max;
+                r+=decode(carry[cIdx])*weight;g+=decode(carry[cIdx+1])*weight;b+=decode(carry[cIdx+2])*weight;a+=weight;
+              }
+              let tIdx=((sy-ty)*tileW)*4;
+              for(let k=splitK;k<xLen;k++,tIdx+=4){
+                const weight=wyv*wx[k]*tileBuf[tIdx+3]/max;
+                r+=decode(tileBuf[tIdx])*weight;g+=decode(tileBuf[tIdx+1])*weight;b+=decode(tileBuf[tIdx+2])*weight;a+=weight;
+              }
+            }
+          }
+          if(straddlesBottom){
+            const p=ox*4;
+            pendingRow[p]=r;pendingRow[p+1]=g;pendingRow[p+2]=b;pendingRow[p+3]=a;
+          }else{
+            const to=(oy*dstW+ox)*4;
+            if(a>0){dst[to]=encode(r/a);dst[to+1]=encode(g/a);dst[to+2]=encode(b/a);}
+            dst[to+3]=alpha(a);
+          }
+        }
+        if(usesCarry)carryOx=-1;
+        oxCursor++;
+      }
+      if(txEnd<srcW)expectedTx=txEnd;
+      else{expectedTx=0;expectedTy=tyEnd;}
+    },
+    finish(){
+      if(expectedTy!==srcH||expectedTx!==0||carryOx!==-1)throw Error('Streaming resampler incomplete');
+      finished=true;
+      return dst;
+    },
+  };
+}
+export function assertSceneExrHalfRange(pixels){
+  if(!(pixels instanceof Float32Array))return;
+  for(let i=0;i<pixels.length;i+=4){
+    const r=pixels[i],g=pixels[i+1],b=pixels[i+2],a=pixels[i+3];
+    if(!Number.isFinite(r)||!Number.isFinite(g)||!Number.isFinite(b)||!Number.isFinite(a))
+      throw Object.assign(Error(t('scene.export.nonfiniteSceneOutputTransform.error', null, 'Nonfinite scene output transform')),{code:'NONFINITE_SCENE'});
+    if(Math.abs(r*a)>65504||Math.abs(g*a)>65504||Math.abs(b*a)>65504)
+      throw Object.assign(Error(t('scene.export.halfRange.error', null, '선형 EXR HALF 범위를 넘습니다. FLOAT32를 선택하세요.')),{code:'SCENE_EXR_HALF_RANGE'});
+  }
 }
 
 // Five columns per glyph, low bit at the top. The headless mask integrates
@@ -126,14 +248,20 @@ function watermark({pixels,width,height},s,{max,decode,encode,alpha}){
 export function finishRaster(output,request,target=settingsAPI.dimensions(output.width,output.height,request)){
   const [width,height]=target,s=settingsAPI.outputOptions(request);
   const resize=width!==output.width||height!==output.height;
-  if(!resize&&!s.watermarkEnabled)return output;
-  if(width*height>limits.maxPixels||Math.max(width,height)>limits.maxAxis)throw Error(t('export.engine.sizeError', null, '출력 제한은 40MP, 한 변 16384px입니다.'));
+  const checkExrHalf=request?.format==='exr'&&(request.options?.bitDepth??output.bits)===16&&(request.scenePolicy==='preserve'||output.opaque!==undefined);
+  if(!resize&&!s.watermarkEnabled){
+    if(checkExrHalf)assertSceneExrHalfRange(output.pixels);
+    return output;
+  }
+  const bits=['jpeg','webp'].includes(request.format)?8:(request.options?.bitDepth??output.bits??8);
+  assertExportLimits({width,height,format:request.format||'png',bits,colorMode:request.color?.mode||'sdr',streaming:Boolean(request.streaming),runtimeBudgetBytes:request.runtimeBudgetBytes});
   const channels=transfer(output.pixels,request.color);
   if(resize){
     output.pixels=resample(output.pixels,output.width,output.height,width,height,channels);
     output.width=width;output.height=height;
   }
   if(s.watermarkEnabled&&s.watermarkText.trim())watermark(output,s,channels);
+  if(checkExrHalf)assertSceneExrHalfRange(output.pixels);
   return output;
 }
 export function safeName(name){const clean=name.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').replace(/[. ]+$/g,'');return clean||'photo';}

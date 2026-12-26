@@ -49,9 +49,9 @@
           <label class="export-check"><input type="checkbox" name="resizeEnabled">${() => t('export.resize.enable', null, '출력 크기 조정')}</label>
           <div class="export-resize-options" hidden>
             <label>${() => t('export.resize.basis', null, '기준')}<select name="resizeMode"></select></label>
-            <label>${() => t('export.resize.size', null, '크기 (px)')}<input type="number" name="resizePixels" min="64" max="16384" step="1"></label>
+            <label>${() => t('export.resize.size', null, '크기 (px)')}<input type="number" name="resizePixels" min="64" max="65535" step="1"></label>
             <label class="export-check"><input type="checkbox" name="resizeEnlarge">${() => t('export.resize.enlarge', null, '작은 사진도 확대')}</label>
-            <p>${() => t('export.resize.hint', null, '자른 사진의 비율을 유지합니다. 최대 40MP, 한 변 16384px')}</p>
+            <p>${() => t('export.resize.hint', null, '자른 사진의 비율을 유지합니다. 출력 형식과 메모리 한도 안에서 고해상도 내보내기를 지원합니다.')}</p>
           </div>
         </section>
         <section><h2>${() => t('export.watermark.heading', null, '워터마크')}</h2>

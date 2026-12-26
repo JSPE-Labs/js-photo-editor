@@ -5,7 +5,8 @@ import './scene-work.js';
 import './scene-gamut-map.js';
 import './export-color.js';
 import './preview-cache.js';import * as geometryModule from './viewport-preview.js';import * as tilesModule from './viewport-tiles.js';
-import {limits} from './export-codecs.mjs';
+import {exportLimitsFor,assertExportLimits} from './export-codecs.mjs';
+import {createStreamingResampler,assertSceneExrHalfRange} from './export-engine.mjs';
 const t = (key, params, fallback) => {
   if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
   const base = typeof fallback === 'string' ? fallback : (fallback?.other ?? key);
@@ -45,7 +46,7 @@ export function sceneConverter(color={mode:'sdr',gamut:'srgb'},bits,{scenePolicy
 
 // Export owns an independently developed f32 source. Preview storage and
 // display preferences never enter this original-resolution path.
-export async function renderScenePixels(source,settings,{bits,color,format,file=source.file,scenePolicy='clip',mappingVersion,progress=()=>{},cancelled=()=>false}){
+export async function renderScenePixels(source,settings,{bits,color,format,file=source.file,scenePolicy='clip',mappingVersion,target,resampleMode='streaming',runtimeBudgetBytes,progress=()=>{},cancelled=()=>false}){
   SceneWork.assertChain(settings);
   const generation=source.generation;
   await SceneOptics.resolve(settings,file,source.metadata,{hosted:!source.file});
@@ -55,8 +56,21 @@ export async function renderScenePixels(source,settings,{bits,color,format,file=
     const plan=renderer?.compilePlan(source,settings);
     const {width,height}=plan??geometry.dimensions(source.width,source.height,settings).at(-1);
     const linear=color?.mode==='linear';
-    if(!(linear?[16,32]:[8,16]).includes(bits)||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||width*height>limits.maxPixels||width>limits.maxAxis||height>limits.maxAxis)throw Error(t('scene.export.limits.error', null, '출력 제한은 PNG8/16 또는 선형 EXR/DNG16/32, 40MP, 한 변 16384px입니다.'));
-    const convert=sceneConverter(color,bits,{scenePolicy,mappingVersion,format}),pixels=linear?new Float32Array(width*height*4):bits===16?new Uint16Array(width*height*4):new Uint8Array(width*height*4);
+    const effectiveFormat=format??(linear?'exr':'png');
+    const colorMode=color?.mode||'sdr';
+    if(!(linear?[16,32]:[8,16]).includes(bits))throw Error(t('scene.export.limits.error', null, 'Scene 출력은 8/16bit SDR 또는 16/32bit 선형 EXR/DNG를 지원합니다.'));
+    if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1){
+      assertExportLimits({width,height,format:effectiveFormat,bits,colorMode,runtimeBudgetBytes});
+    }
+    const streamDown=Array.isArray(target)&&target.length===2&&resampleMode!=='reference'&&
+      Number.isSafeInteger(target[0])&&Number.isSafeInteger(target[1])&&target[0]>=1&&target[1]>=1&&
+      target[0]<=width&&target[1]<=height&&(target[0]<width||target[1]<height)&&
+      exportLimitsFor({width:target[0],height:target[1],format:effectiveFormat,bits,colorMode,runtimeBudgetBytes}).ok;
+    assertExportLimits({width:streamDown?target[0]:width,height:streamDown?target[1]:height,format:effectiveFormat,bits,colorMode,runtimeBudgetBytes});
+    const ArrayType=linear?Float32Array:bits===16?Uint16Array:Uint8Array;
+    const convert=sceneConverter(color,bits,{scenePolicy,mappingVersion,format});
+    const resampler=streamDown?createStreamingResampler(width,height,target[0],target[1],ArrayType,color):null;
+    const pixels=resampler?null:new ArrayType(width*height*4);
     let processed=0,opaque=true;
     for(let y=0;y<height;y+=256)for(let x=0;x<width;x+=256){
       const columns=Math.min(256,width-x),rows=Math.min(256,height-y);
@@ -70,8 +84,19 @@ export async function renderScenePixels(source,settings,{bits,color,format,file=
       SceneColor.assertFrame(frame);
       if(frame.colorContract.storage!=='f32'||frame.width!==columns||frame.height!==rows)throw Error(t('scene.export.regionLayout.error', null, 'Scene export region layout/precision changed'));
       if(!renderer)for(const setting of settings)frame=SceneColor.evaluate(frame,setting,{storage:'f32'});
-      for(let row=0;row<rows;row++)for(let column=0;column<columns;column++){const at=(row*columns+column)*4;if(frame.data[at+3]!==1)opaque=false;convert(frame.data,at,pixels,((y+row)*width+x+column)*4);}
+      if(resampler){
+        const scratch=resampler.tileScratch;
+        for(let row=0;row<rows;row++)for(let column=0;column<columns;column++){const at=(row*columns+column)*4;if(frame.data[at+3]!==1)opaque=false;convert(frame.data,at,scratch,at);}
+        resampler.pushTile(x,y,columns,rows,scratch);
+      }else{
+        for(let row=0;row<rows;row++)for(let column=0;column<columns;column++){const at=(row*columns+column)*4;if(frame.data[at+3]!==1)opaque=false;convert(frame.data,at,pixels,((y+row)*width+x+column)*4);}
+      }
       processed+=columns*rows;progress(processed/(width*height));
+    }
+    if(resampler){
+      const outPixels=resampler.finish();
+      if(format==='exr'&&bits===16)assertSceneExrHalfRange(outPixels);
+      return {pixels:outPixels,width:target[0],height:target[1],bits,opaque};
     }
     return {pixels,width,height,bits,opaque};
   }finally{renderer?.dispose();}

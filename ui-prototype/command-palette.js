@@ -322,10 +322,10 @@
         case 'files': case 'folder': case 'lightroom':
           return appShell.libraryDialog.querySelector('[data-library-direct="'+id+'"]').click();
         case 'settings': return appShell.openSettings('general',document.activeElement);
-        case 'ko': case 'en': case 'ja':
+        case 'ko': case 'en': case 'ja': case 'zh-Hans': case 'zh-Hant':
         case 'dark-gray': case 'charcoal': case 'oled-dark': case 'mid-gray': {
           const prefs = appShell.controller.getPreferences();
-          if (id.length===2) prefs.uiLocale = id;
+          if (root.JSPEi18n?.SUPPORTED_LOCALES?.includes(id)) prefs.uiLocale = id;
           else prefs.v5 = {...prefs.v5,workspaceTheme:id};
           return appShell.controller.savePreferences(prefs,{advancedColorScienceChanged:false});
         }
