@@ -99,6 +99,106 @@
     if(!['jpeg','png','tiff','webp'].includes(format)||!o||(['jpeg','webp'].includes(format)&&o.bitDepth!==undefined&&o.bitDepth!==8)||format==='jpeg'&&(!Number.isInteger(o.quality)||o.quality<1||o.quality>100)||format==='webp'&&typeof o.lossless!=='boolean'||![8,16].includes(depth)||format==='tiff'&&!['none','lzw','deflate'].includes(o?.compression)||request.color?.mode!=='sdr'||!['srgb','display-p3','rec2020'].includes(request.color?.gamut)||!['clip','map'].includes(request.scenePolicy)||request.metadata?.icc!==true||request.scenePolicy==='map'&&request.mappingVersion!=='scene-sdr-oklch-local-minde-v1'||request.scenePolicy==='clip'&&request.mappingVersion!==undefined)
       throw fail('SCENE_EXPORT_UNSUPPORTED',t('scene.work.outputFormat.error', null, 'scene 출력은 sRGB·Display P3·Rec.2020 JPEG/WebP8·PNG/TIFF8/16 · 명시적 Clip 또는 지원 버전의 SDR Map · ICC 포함만 지원합니다.'));
   }
+  // Fast collision-free structural key preserving -0 vs +0, TypedArray bytes,
+  // own jspe.scene.effectScale symbols, sparse arrays, Map/Set/ArrayBuffer,
+  // and circular references without relying on shallow Object.isFrozen memoization.
+  const effectScaleSym=Symbol.for('jspe.scene.effectScale');
+  function hashBytes(bytes){
+    let h1=0x811c9dc5,h2=0x9e3779b9;
+    for(let i=0;i<bytes.length;i++){
+      const b=bytes[i];
+      h1=Math.imul(h1^b,0x01000193);
+      h2=Math.imul(h2^(b+(i&0xff)),0x85ebca6b);
+      h2=(h2<<13)|(h2>>>19);
+    }
+    h1=Math.imul(h1^(h1>>>16),0x85ebca6b);
+    h1=Math.imul(h1^(h1>>>13),0xc2b2ae35);
+    h1=(h1^(h1>>>16))>>>0;
+    h2=Math.imul(h2^(h2>>>16),0xc2b2ae35);
+    h2=Math.imul(h2^(h2>>>13),0x27d4eb2d);
+    h2=(h2^(h2>>>16))>>>0;
+    return h1.toString(16).padStart(8,'0')+h2.toString(16).padStart(8,'0');
+  }
+  function appendStructuralKey(parts,val,seen,depth){
+    if(val===undefined){parts.push('u');return;}
+    if(val===null){parts.push('n');return;}
+    const kind=typeof val;
+    if(kind==='number'){parts.push(Object.is(val,-0)?'d-0':'d'+val);return;}
+    if(kind==='boolean'){parts.push(val?'T':'F');return;}
+    if(kind==='string'){parts.push('s'+val.length+':'+val);return;}
+    if(kind==='bigint'){parts.push('I'+val.toString());return;}
+    if(kind==='symbol'){parts.push('Y'+String(val.description??''));return;}
+    if(kind==='function'){parts.push('fn');return;}
+    if(ArrayBuffer.isView(val)){
+      const bytes=new Uint8Array(val.buffer,val.byteOffset,val.byteLength);
+      parts.push('v'+val.constructor.name+':'+val.byteLength+':'+hashBytes(bytes));
+      return;
+    }
+    if(val instanceof ArrayBuffer||(typeof SharedArrayBuffer==='function'&&val instanceof SharedArrayBuffer)){
+      const bytes=new Uint8Array(val);
+      parts.push('B'+val.byteLength+':'+hashBytes(bytes));
+      return;
+    }
+    if(seen.has(val)){parts.push('@cycle:'+seen.get(val));return;}
+    seen.set(val,depth);
+    try{
+      if(Array.isArray(val)){
+        parts.push('['+val.length+':');
+        for(let i=0;i<val.length;i++){
+          if(i)parts.push(',');
+          if(!Object.hasOwn(val,i))parts.push('~');
+          else appendStructuralKey(parts,val[i],seen,depth+1);
+        }
+        parts.push(']');
+        return;
+      }
+      if(val instanceof Map){
+        parts.push('M'+val.size+'{');
+        for(const [mk,mv] of val){
+          appendStructuralKey(parts,mk,seen,depth+1);
+          parts.push('=>');
+          appendStructuralKey(parts,mv,seen,depth+1);
+          parts.push(';');
+        }
+        parts.push('}');
+        return;
+      }
+      if(val instanceof Set){
+        parts.push('S'+val.size+'{');
+        for(const sv of val){
+          appendStructuralKey(parts,sv,seen,depth+1);
+          parts.push(';');
+        }
+        parts.push('}');
+        return;
+      }
+      if(val instanceof Date){parts.push('D'+val.getTime());return;}
+      if(val instanceof RegExp){parts.push('R'+val.source.length+':'+val.source+'/'+val.flags);return;}
+      const keys=Object.keys(val);
+      parts.push('{');
+      for(let i=0;i<keys.length;i++){
+        const k=keys[i];
+        parts.push(k.length+':'+k+'=');
+        appendStructuralKey(parts,val[k],seen,depth+1);
+        parts.push(';');
+      }
+      if(Object.hasOwn(val,effectScaleSym)){
+        parts.push('#effectScale=');
+        appendStructuralKey(parts,val[effectScaleSym],seen,depth+1);
+        parts.push(';');
+      }
+      parts.push('}');
+    }finally{
+      seen.delete(val);
+    }
+  }
+  function structuralKey(val){
+    if(val===undefined)return 'u';
+    if(val===null)return 'n';
+    const parts=[];
+    appendStructuralKey(parts,val,new Map(),0);
+    return parts.join('');
+  }
   // Plan precision without scanning pixels on every slider event. Exposure is a uniform gain.
   function frameKey(frame){return S.sourceKey(S.assertFrame(frame))+'|'+(frame.sourceKey||'');}
   // Snapshot the bytes and grid at admission. A wrapper can be reused with
@@ -106,12 +206,12 @@
   // In-place writes to the same view still require a new source generation.
   function frameSnapshot(frame){
     return {sourceKey:frameKey(frame),frameDataRef:frame.data,byteLength:frame.data.byteLength,
-      width:frame.width,height:frame.height,maskGeometrySnapshot:JSON.stringify(frame.maskGeometry??null)};
+      width:frame.width,height:frame.height,maskGeometrySnapshot:structuralKey(frame.maskGeometry??null)};
   }
   function matchesFrame(snapshot,frame){
     return !!snapshot&&snapshot.frameDataRef===frame.data&&snapshot.byteLength===frame.data.byteLength&&
       snapshot.width===frame.width&&snapshot.height===frame.height&&snapshot.sourceKey===frameKey(frame)&&
-      snapshot.maskGeometrySnapshot===JSON.stringify(frame.maskGeometry??null);
+      snapshot.maskGeometrySnapshot===structuralKey(frame.maskGeometry??null);
   }
   function describe(frame){
     const color=S.assertFrame(frame);let maximum=0;
@@ -290,29 +390,43 @@
       delete live.masks;delete live.maskScope;delete live.crop;
       tail[0]=live;
     }
-    const grid={source:frameKey(frame),sourceGeneration:frame.colorContract.sourceGeneration,
-      dtype:frame.colorContract.storage,deviceGeneration,gridSize:[frame.width,frame.height],maskGeometry:frame.maskGeometry};
+    const maskGeomKey=structuralKey(frame.maskGeometry);
+    const gridKey=frameKey(frame)+'|'+frame.colorContract.sourceGeneration+'|'+
+      frame.colorContract.storage+'|'+deviceGeneration+'|'+frame.width+'x'+frame.height+'|'+maskGeomKey;
     // Masks sample the input before this card's profile. Crop indices depend
     // only on geometry, including the crop history of earlier cards.
-    const prior=JSON.stringify([grid,prefix]);
-    const keys={prior,profile:JSON.stringify(fixed.develop),mask:JSON.stringify([frame.maskGeometry,fixed.mask]),
-      crop:JSON.stringify([grid,prefix.map(s=>s.crop).filter(Boolean),fixed.crop])};
-    const key=JSON.stringify([grid,fixed]);
+    const prior=prefix.length?gridKey+'\x1e'+structuralKey(prefix):gridKey+'\x1e';
+    const profileKey=fixed.develop?structuralKey(fixed.develop):'u';
+    const maskKey=fixed.mask?maskGeomKey+'\x1e'+structuralKey(fixed.mask):maskGeomKey+'\x1eu';
+    let prefixCropKey='';
+    for(let i=0;i<prefix.length;i++){
+      if(prefix[i].crop)prefixCropKey+=structuralKey(prefix[i].crop)+',';
+    }
+    const cropKey=gridKey+'\x1e'+prefixCropKey+'\x1e'+(fixed.crop?structuralKey(fixed.crop):'u');
+    const keys={prior,profile:profileKey,mask:maskKey,crop:cropKey};
+    const key=prior+'\x1f'+profileKey+'\x1f'+maskKey+'\x1f'+cropKey;
     // A single spatial grade over an existing f32 source needs no worker
-    // checkpoint. In particular, crossing zero must not replace that source.
-    const borrow=frame.colorContract.storage==='f32'&&!prefix.length&&spatial.length>0&&
-      !fixed.develop&&!fixed.mask&&!fixed.crop;
-    return {key,keys,fixed,tail,spatial,borrow};
+    // checkpoint. Axis-aligned ROI trim crops also skip the worker trip when
+    // bounded to viewport detail ROI size (<= 4,194,304 px / 16 MiB Uint32Array).
+    const trimW=fixed.crop?Math.max(1,Math.round(frame.width*fixed.crop.w)):0;
+    const trimH=fixed.crop?Math.max(1,Math.round(frame.height*fixed.crop.h)):0;
+    const simpleTrim=!!(fixed.crop&&!fixed.crop.rotation&&!fixed.crop.flipX&&
+      !fixed.crop.offsetX&&!fixed.crop.offsetY&&fixed.crop.fit!=='cover'&&
+      trimW*trimH<=4194304);
+    const borrow=frame.colorContract.storage==='f32'&&!prefix.length&&
+      !fixed.develop&&!fixed.mask&&((!fixed.crop&&spatial.length>0)||simpleTrim);
+    return {key,keys,fixed,tail,spatial,borrow,simpleTrim};
   }
   async function prepareHybrid(source,{prefix,develop,mask,crop,reuse={},deviceGeneration},checkpoint,trace,memo){
     const options={storage:'f32',checkpoint,trace};
     // One bounded worker checkpoint. A new source token owns a fresh memo.
     const prior=memo?.prior;
+    const prefixSig=prefix.length?structuralKey(prefix):'';
     const hit=prior&&prior.deviceGeneration===deviceGeneration&&prior.length<=prefix.length&&
-      prior.signature===JSON.stringify(prefix.slice(0,prior.length));
+      prior.signature===(prior.length===prefix.length?prefixSig:structuralKey(prefix.slice(0,prior.length)));
     const pre=hit&&prior.length===prefix.length?prior.frame:
       await referenceAsync(hit?prior.frame:source,hit?prefix.slice(prior.length):prefix,options);
-    if(memo)memo.prior={deviceGeneration,length:prefix.length,signature:JSON.stringify(prefix),frame:pre};
+    if(memo)memo.prior={deviceGeneration,length:prefix.length,signature:prefixSig,frame:pre};
     const {width:w,height:h}=pre,out={};
     if(!reuse.profile){
       const residual=develop?new Float32Array(pre.data.length):null;
@@ -510,6 +624,6 @@
       }finally{clearTimeout(timer);}
     }
   }
-  return {FrameGate,MergePreview,previewWork,previewChain,filmCandidate,normalizeOptics:E.editState.normalizeOptics,model,sourceWB:WB,isScene,assertSetting,assertStep,assertWork,assertChain,assertSource,assertExport,assertExportRequest,create,chain,trace,operationSettings,enabledCandidate,mergeCandidate,splitCandidate,frameKey,frameSnapshot,matchesFrame,describe,plan,reference,referenceAsync,hybridPlan,prepareHybrid,draftFrame,evaluateDraft,evaluateColorValues,tileEngine,tileBudget,sourcePoint,renderRegion,
+  return {FrameGate,MergePreview,previewWork,previewChain,filmCandidate,normalizeOptics:E.editState.normalizeOptics,model,sourceWB:WB,isScene,assertSetting,assertStep,assertWork,assertChain,assertSource,assertExport,assertExportRequest,create,chain,trace,operationSettings,enabledCandidate,mergeCandidate,splitCandidate,structuralKey,frameKey,frameSnapshot,matchesFrame,describe,plan,reference,referenceAsync,hybridPlan,prepareHybrid,draftFrame,evaluateDraft,evaluateColorValues,tileEngine,tileBudget,sourcePoint,renderRegion,
     capabilities:Object.freeze({get operations(){return [...new Set([...S.capabilities.operations,'groups','enabled'])];},preview:true,export:['srgb','display-p3','rec2020'].flatMap(gamut=>[...['jpeg','webp'].flatMap(format=>['clip','map'].map(policy=>`${format}-${gamut}-${policy}-8`)),...['clip','map'].flatMap(policy=>[8,16].flatMap(bits=>['none','lzw','deflate'].map(compression=>`tiff-${gamut}-${policy}-${bits}-${compression}`))),...['clip','map'].flatMap(policy=>[8,16].map(bits=>`png-${gamut}-${policy}-${bits}`)),...[16,32].flatMap(bits=>['none','zip','rle'].map(compression=>`exr-${gamut}-preserve-${bits}-${compression}`))]),copyExistingWork:true})};
 });

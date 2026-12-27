@@ -16,7 +16,7 @@ const settingsAPI=globalThis.ExportSettings||settingsModule.default;
 // Filter in linear light with associated alpha. Only the final samples are
 // quantized. EXR/DNG always carry unbounded float RGBA, even for HALF output.
 function transfer(pixels,color){
-  if(pixels instanceof Float32Array||pixels===Float32Array)return {max:1,decode:v=>v,encode:v=>v,alpha:v=>v};
+  if(pixels instanceof Float32Array||pixels===Float32Array)return {max:1,table:null,decode:v=>v,encode:v=>v,alpha:v=>v};
   const max=pixels.BYTES_PER_ELEMENT===2?65535:255;
   const {mode,gamut,referenceWhite}=ExportColor.normalize(color);
   const table=new Float64Array(max+1);
@@ -31,7 +31,7 @@ function transfer(pixels,color){
   }
   const curve=mode==='pq'?v=>ExportColor.pqEncode(v*referenceWhite):gamut==='rec2020'?ExportColor.rec2020Encode:ExportColor.srgbEncode;
   const alpha=v=>Math.round(Math.min(1,Math.max(0,v))*max);
-  return {max,decode:v=>table[v],encode:v=>alpha(curve(v)),alpha};
+  return {max,table,decode:v=>table[v],encode:v=>alpha(curve(v)),alpha};
 }
 
 // Exact pixel area coverage on reduction, pixel-center interpolation on enlargement.
@@ -47,16 +47,28 @@ function axisWeights(input,output){
     return weights;
   });
 }
-function resample(src,w,h,width,height,{max,decode,encode,alpha}){
+function resample(src,w,h,width,height,{max,table,decode,encode,alpha}){
   const dst=new src.constructor(width*height*4),xs=axisWeights(w,width),ys=axisWeights(h,height);
   let to=0;
   for(const wy of ys)for(const wx of xs){
     let r=0,g=0,b=0,a=0;
-    for(let y=1;y<wy.length;y++){
-      let i=((wy[0]+y-1)*w+wx[0])*4;
-      for(let x=1;x<wx.length;x++,i+=4){
-        const weight=wy[y]*wx[x]*src[i+3]/max;
-        r+=decode(src[i])*weight;g+=decode(src[i+1])*weight;b+=decode(src[i+2])*weight;a+=weight;
+    if(table){
+      for(let y=1;y<wy.length;y++){
+        const wyv=wy[y];
+        let i=((wy[0]+y-1)*w+wx[0])*4;
+        for(let x=1;x<wx.length;x++,i+=4){
+          const weight=wyv*wx[x]*src[i+3]/max;
+          r+=table[src[i]]*weight;g+=table[src[i+1]]*weight;b+=table[src[i+2]]*weight;a+=weight;
+        }
+      }
+    }else{
+      for(let y=1;y<wy.length;y++){
+        const wyv=wy[y];
+        let i=((wy[0]+y-1)*w+wx[0])*4;
+        for(let x=1;x<wx.length;x++,i+=4){
+          const weight=wyv*wx[x]*src[i+3]/max;
+          r+=src[i]*weight;g+=src[i+1]*weight;b+=src[i+2]*weight;a+=weight;
+        }
       }
     }
     if(a>0){dst[to]=encode(r/a);dst[to+1]=encode(g/a);dst[to+2]=encode(b/a);}
@@ -68,7 +80,7 @@ export function createStreamingResampler(srcW,srcH,dstW,dstH,ArrayType,color){
   if(!Number.isSafeInteger(srcW)||!Number.isSafeInteger(srcH)||!Number.isSafeInteger(dstW)||!Number.isSafeInteger(dstH)||
      srcW<1||srcH<1||dstW<1||dstH<1||dstW>srcW||dstH>srcH||(dstW===srcW&&dstH===srcH))
     throw RangeError('Streaming resampler requires strict downscaling dimensions');
-  const {max,decode,encode,alpha}=transfer(ArrayType,color);
+  const {max,table,decode,encode,alpha}=transfer(ArrayType,color);
   const xs=axisWeights(srcW,dstW),ys=axisWeights(srcH,dstH);
   let maxCarryCols=0;
   for(let ox=0;ox<dstW;ox++){
@@ -130,27 +142,54 @@ export function createStreamingResampler(srcW,srcH,dstW,dstH,ArrayType,color){
           }else{r=0;g=0;b=0;a=0;}
           if(!usesCarry){
             const localX0=xStart-tx;
-            for(let sy=sy0;sy<=sy1;sy++){
-              const wyv=wy[sy-yStart+1];
-              let idx=((sy-ty)*tileW+localX0)*4;
-              for(let k=1;k<xLen;k++,idx+=4){
-                const weight=wyv*wx[k]*tileBuf[idx+3]/max;
-                r+=decode(tileBuf[idx])*weight;g+=decode(tileBuf[idx+1])*weight;b+=decode(tileBuf[idx+2])*weight;a+=weight;
+            if(table){
+              for(let sy=sy0;sy<=sy1;sy++){
+                const wyv=wy[sy-yStart+1];
+                let idx=((sy-ty)*tileW+localX0)*4;
+                for(let k=1;k<xLen;k++,idx+=4){
+                  const weight=wyv*wx[k]*tileBuf[idx+3]/max;
+                  r+=table[tileBuf[idx]]*weight;g+=table[tileBuf[idx+1]]*weight;b+=table[tileBuf[idx+2]]*weight;a+=weight;
+                }
+              }
+            }else{
+              for(let sy=sy0;sy<=sy1;sy++){
+                const wyv=wy[sy-yStart+1];
+                let idx=((sy-ty)*tileW+localX0)*4;
+                for(let k=1;k<xLen;k++,idx+=4){
+                  const weight=wyv*wx[k]*tileBuf[idx+3]/max;
+                  r+=tileBuf[idx]*weight;g+=tileBuf[idx+1]*weight;b+=tileBuf[idx+2]*weight;a+=weight;
+                }
               }
             }
           }else{
             const splitK=(tx-xStart)+1;
-            for(let sy=sy0;sy<=sy1;sy++){
-              const wyv=wy[sy-yStart+1];
-              let cIdx=((sy-ty)*maxCarryCols)*4;
-              for(let k=1;k<splitK;k++,cIdx+=4){
-                const weight=wyv*wx[k]*carry[cIdx+3]/max;
-                r+=decode(carry[cIdx])*weight;g+=decode(carry[cIdx+1])*weight;b+=decode(carry[cIdx+2])*weight;a+=weight;
+            if(table){
+              for(let sy=sy0;sy<=sy1;sy++){
+                const wyv=wy[sy-yStart+1];
+                let cIdx=((sy-ty)*maxCarryCols)*4;
+                for(let k=1;k<splitK;k++,cIdx+=4){
+                  const weight=wyv*wx[k]*carry[cIdx+3]/max;
+                  r+=table[carry[cIdx]]*weight;g+=table[carry[cIdx+1]]*weight;b+=table[carry[cIdx+2]]*weight;a+=weight;
+                }
+                let tIdx=((sy-ty)*tileW)*4;
+                for(let k=splitK;k<xLen;k++,tIdx+=4){
+                  const weight=wyv*wx[k]*tileBuf[tIdx+3]/max;
+                  r+=table[tileBuf[tIdx]]*weight;g+=table[tileBuf[tIdx+1]]*weight;b+=table[tileBuf[tIdx+2]]*weight;a+=weight;
+                }
               }
-              let tIdx=((sy-ty)*tileW)*4;
-              for(let k=splitK;k<xLen;k++,tIdx+=4){
-                const weight=wyv*wx[k]*tileBuf[tIdx+3]/max;
-                r+=decode(tileBuf[tIdx])*weight;g+=decode(tileBuf[tIdx+1])*weight;b+=decode(tileBuf[tIdx+2])*weight;a+=weight;
+            }else{
+              for(let sy=sy0;sy<=sy1;sy++){
+                const wyv=wy[sy-yStart+1];
+                let cIdx=((sy-ty)*maxCarryCols)*4;
+                for(let k=1;k<splitK;k++,cIdx+=4){
+                  const weight=wyv*wx[k]*carry[cIdx+3]/max;
+                  r+=carry[cIdx]*weight;g+=carry[cIdx+1]*weight;b+=carry[cIdx+2]*weight;a+=weight;
+                }
+                let tIdx=((sy-ty)*tileW)*4;
+                for(let k=splitK;k<xLen;k++,tIdx+=4){
+                  const weight=wyv*wx[k]*tileBuf[tIdx+3]/max;
+                  r+=tileBuf[tIdx]*weight;g+=tileBuf[tIdx+1]*weight;b+=tileBuf[tIdx+2]*weight;a+=weight;
+                }
               }
             }
           }

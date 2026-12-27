@@ -7,6 +7,7 @@
   };
   const scriptURL = root.document?.currentScript?.src || new URL('raw-region-provider.js',root.location?.href || 'http://localhost/').href;
   const MAX_OUTPUT_PIXELS=8388608;
+  const DEFAULT_CANCEL_RETIRE_MS=5000;
   const RAW_EXTENSION=/\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw|3fr|fff|iiq|rwl|kdc|mos)$/i;
   const clampTimeout=(value,minMs,maxMs)=>Math.max(minMs,Math.min(maxMs,Math.round(value)));
   function isCpuBackend(state){
@@ -56,6 +57,15 @@
   }
   const aborted=()=>failure('ABORTED',t('raw.region.rawRegionOperationCancelled.error', null, 'RAW region operation cancelled'),'AbortError');
   const tokenMatches=(state,message)=>message.sourceId===state.sourceId && message.generation===state.generation;
+  function safeRetire(job){
+    const retire=job?.retire;
+    if(!retire)return;
+    job.retire=null;
+    try{
+      const result=retire();
+      if(result&&typeof result.then==='function')result.catch(()=>{});
+    }catch{/* Never let a throwing coordinator retire() strand caller settlement or queue draining. */}
+  }
 
   function validBayer(image,m){
     const maxSensorPixels=root.SceneRawProfile?.LIMITS?.maxDirectSensorPixels??250_000_000;
@@ -77,19 +87,63 @@
       }
       return worker;
     }
-    static releaseIdle(){this.takeIdle()?.terminate();}
+    static takeIdleSampler(){
+      const worker=this.idleSampler;
+      if(worker){
+        this.idleSampler=null;
+        clearTimeout(this.idleSamplerTimer);this.idleSamplerTimer=null;
+        clearTimeout(this.idleSamplerAckTimer);this.idleSamplerAckTimer=null;
+        worker.onmessage=worker.onerror=worker.onmessageerror=null;
+      }
+      return worker;
+    }
+    static releaseIdleSampler(){this.takeIdleSampler()?.terminate();}
+    static releaseIdle(){
+      this.takeIdle()?.terminate();
+      this.releaseIdleSampler();
+    }
     static park(worker){
-      this.releaseIdle();
+      this.takeIdle()?.terminate();
       this.idleDecoder=worker;
       worker.onmessage=null;
-      const release=()=>{if(this.idleDecoder===worker)this.releaseIdle();};
+      const release=()=>{if(this.idleDecoder===worker){this.idleDecoder=null;clearTimeout(this.idleTimer);worker.terminate();}};
       worker.onerror=worker.onmessageerror=release;
       this.idleTimer=setTimeout(release,30000);
       this.idleTimer.unref?.();
     }
+    static parkSampler(worker,{expectedSourceId,expectedGeneration,ackTimeoutMs=DEFAULT_CANCEL_RETIRE_MS}={}){
+      this.releaseIdleSampler();
+      this.idleSampler=worker;
+      let acked=expectedSourceId===undefined;
+      const release=()=>{if(this.idleSampler===worker)this.releaseIdleSampler();};
+      worker.onmessage=({data})=>{
+        if(data?.type==='released'){
+          if(expectedSourceId!==undefined&&(data.sourceId!==expectedSourceId||data.generation!==expectedGeneration)){
+            release();
+            return;
+          }
+          acked=true;
+          clearTimeout(this.idleSamplerAckTimer);this.idleSamplerAckTimer=null;
+          return;
+        }
+        if(data?.type==='error')release();
+      };
+      worker.onerror=worker.onmessageerror=release;
+      if(!acked){
+        this.idleSamplerAckTimer=setTimeout(()=>{
+          if(this.idleSampler===worker&&!acked)release();
+        },ackTimeoutMs);
+        this.idleSamplerAckTimer.unref?.();
+      }
+      this.idleSamplerTimer=setTimeout(release,30000);
+      this.idleSamplerTimer.unref?.();
+    }
     constructor(defaults={}) {
       this.defaults=defaults;
       this.disposed=false;this.current=null;this.generations=new Map();this.nextJob=0;
+      this.cancelRetireTimeoutMs=Number.isFinite(defaults.cancelRetireTimeoutMs)&&defaults.cancelRetireTimeoutMs>0
+        ? defaults.cancelRetireTimeoutMs
+        : DEFAULT_CANCEL_RETIRE_MS;
     }
     // Speculative compilation owns no file or pixels. The next open either
     // adopts the worker or cancels it (cache hit, failed download, switch).
@@ -149,22 +203,22 @@
         this.watchOpenAbort(current,signal);return current.promise;
       }
       if(generation <= (this.generations.get(sourceId) ?? -1))return Promise.reject(failure('STALE_SOURCE',t('raw.region.reopeningRequiresANewerGeneration.error', null, 'Reopening requires a newer generation')));
-      if(current)this.closeSource(current,aborted());
+      if(current)this.closeSource(current,aborted(),{allowSamplerReuse:true});
       this.generations.set(sourceId,generation);
       const state={sourceId,generation,file,processingModel,storage,storagePolicy,sourceRange,coordinator,onPromotion,retentionPolicy,fitGrid,forceCpu:Boolean(forceCpu),scene,develop,sourceDevelop,whiteBalancePick,developKey,decoder:null,sampler:null,active:null,pending:null,openListeners:[],
-        opened:false,closed:false,start:performance.now(),metrics:{decodeCount:0,sampleCount:0,retainedBytes:0,transferredBytes:0}};
+        opened:false,closed:false,samplerBroken:false,start:performance.now(),metrics:{decodeCount:0,sampleCount:0,retainedBytes:0,transferredBytes:0}};
       state.exportLease=coordinator?.exportLeaseFor?.(signal);
       state.promise=new Promise((resolve,reject)=>{state.resolve=resolve;state.reject=reject;});
       this.current=state;
       this.watchOpenAbort(state,signal);
-      const hide=()=>this.closeSource(state,aborted());
+      const hide=()=>this.closeSource(state,aborted(),{allowSamplerReuse:false});
       root.addEventListener?.('pagehide',hide,{once:true});
       state.openListeners.push(()=>root.removeEventListener?.('pagehide',hide));
       const openBudget=computeOpenTimeoutMs(state);
       state.openTimer=setTimeout(()=>{
         if(state.closed||state.opened||this.current!==state)return;
         const elapsedMs=Math.round(performance.now()-state.start);
-        this.closeSource(state,failure('OPEN_TIMEOUT',t('raw.region.openTimeout.error', { elapsedMs, timeoutMs: openBudget.timeoutMs, stage: openBudget.stage, backend: openBudget.backend }, 'RAW 열기 시간 초과 ({elapsedMs}ms / 제한 {timeoutMs}ms · {stage} · {backend})')));
+        this.closeSource(state,failure('OPEN_TIMEOUT',t('raw.region.openTimeout.error', { elapsedMs, timeoutMs: openBudget.timeoutMs, stage: openBudget.stage, backend: openBudget.backend }, 'RAW 열기 시간 초과 ({elapsedMs}ms / 제한 {timeoutMs}ms · {stage} · {backend})')),{allowSamplerReuse:false});
       },openBudget.timeoutMs);
       try {
         const reusable=this.defaults.allowIdleReuse!==false&&scene&&!sourceDevelop?.rawDelta;
@@ -178,33 +232,42 @@
         state.decoder.onmessage=({data})=>this.onDecoded(state,data);
         this.watchWorker(state,state.decoder);
         // Load the sampler's ordered scene dependencies during development.
-        // No image is installed until onDecoded validates the generation.
+        // Adopt a warm pooled sampler if available to preserve compiled WebGPU pipelines.
         if(scene){
-          state.sampler=new Worker(new URL('raw-region-worker.js',scriptURL),{type:'module',name:'scene-region'});
+          const idleSampler=reusable?RawRegionProvider.takeIdleSampler():null;
+          state.metrics.samplerReused=Boolean(idleSampler);
+          state.sampler=idleSampler||new Worker(new URL('raw-region-worker.js',scriptURL),{type:'module',name:'scene-region'});
           this.watchWorker(state,state.sampler);
           // Overlap pipeline compilation with worker startup and LibRaw unpack.
-          if(demandOnly&&!sourceDevelop.rawDelta&&!state.forceCpu&&root.navigator?.gpu)
+          if(!idleSampler&&demandOnly&&!sourceDevelop.rawDelta&&!state.forceCpu&&root.navigator?.gpu)
             state.sampler.postMessage({type:'warm-mosaic'});
         }
         state.decoder.postMessage({mode:scene?'scene':'rgb16',regionSource:scene,storage,storagePolicy,retentionPolicy,fitGrid,forceCpu:state.forceCpu,file,sourceId,generation,...(develop?{sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity}:{})});
-      }catch(error){this.closeSource(state,error);}
+      }catch(error){this.closeSource(state,error,{allowSamplerReuse:false});}
       return state.promise;
     }
     watchOpenAbort(state,signal) {
       if(!signal || state.opened)return;
-      const listener=()=>this.closeSource(state,aborted());
+      const listener=()=>this.closeSource(state,aborted(),{allowSamplerReuse:false});
       signal.addEventListener('abort',listener,{once:true});state.openListeners.push(()=>signal.removeEventListener('abort',listener));
     }
     watchWorker(state,worker) {
-      worker.onerror=event=>{event.preventDefault?.();this.closeSource(state,failure('SOURCE_LOST',event.message||t('raw.region.rawWorkerFailed.error', null, 'RAW Worker failed')));};
-      worker.onmessageerror=()=>this.closeSource(state,failure('SOURCE_LOST',t('raw.region.rawWorkerMessageCouldNotBeRead.error', null, 'RAW Worker message could not be read')));
+      worker.onerror=event=>{
+        event.preventDefault?.();
+        if(worker===state.sampler)state.samplerBroken=true;
+        this.closeSource(state,failure('SOURCE_LOST',event.message||t('raw.region.rawWorkerFailed.error', null, 'RAW Worker failed')),{allowSamplerReuse:false});
+      };
+      worker.onmessageerror=()=>{
+        if(worker===state.sampler)state.samplerBroken=true;
+        this.closeSource(state,failure('SOURCE_LOST',t('raw.region.rawWorkerMessageCouldNotBeRead.error', null, 'RAW Worker message could not be read')),{allowSamplerReuse:false});
+      };
     }
     onDecoded(state,message) {
       if(this.current!==state || !tokenMatches(state,message))return;
       if(message.error){
         const rawMsg=typeof message.error==='string'?message.error.trim():typeof message.error?.message==='string'?message.error.message.trim():'';
         const msg=rawMsg&&rawMsg!=='[object Object]'?rawMsg:'RAW decoding failed';
-        this.closeSource(state,failure(message.code||'DECODE_FAILED',msg));
+        this.closeSource(state,failure(message.code||'DECODE_FAILED',msg),{allowSamplerReuse:false});
         return;
       }
       if(message.type==='warm-mosaic'&&state.scene&&state.decoder){
@@ -213,7 +276,7 @@
       }
       if(message.type!=='decoded')return;
       const {image,initialFit}=message;
-      if(state.develop)try{if(root.RawDeltaWork.key(message.metadata?.sourceDevelop)!==root.RawDeltaWork.key(state.sourceDevelop))throw failure('SOURCE_CONFLICT',t('raw.region.decodedDeltaRecipeMismatch.error', null, 'Decoded delta recipe mismatch'));const wb=root.SceneSourceWB.normalize(message.metadata?.sourceDevelop),key=root.SceneSourceWB.key(wb),manual=wb.whiteBalance.mode==='camera-gains';if(!state.whiteBalancePick&&key!==root.SceneSourceWB.key(state.sourceDevelop)||state.scene&&(root.SceneSourceWB.key(image?.colorContract?.sourceDevelop)!==key||image.colorContract.sourceDevelopKey!==(manual?key:undefined)))throw failure('SOURCE_CONFLICT',t('raw.region.decodedSourceWbDoesNotMatchRequest.error', null, 'Decoded source WB does not match request'));}catch(error){this.closeSource(state,error);return;}
+      if(state.develop)try{if(root.RawDeltaWork.key(message.metadata?.sourceDevelop)!==root.RawDeltaWork.key(state.sourceDevelop))throw failure('SOURCE_CONFLICT',t('raw.region.decodedDeltaRecipeMismatch.error', null, 'Decoded delta recipe mismatch'));const wb=root.SceneSourceWB.normalize(message.metadata?.sourceDevelop),key=root.SceneSourceWB.key(wb),manual=wb.whiteBalance.mode==='camera-gains';if(!state.whiteBalancePick&&key!==root.SceneSourceWB.key(state.sourceDevelop)||state.scene&&(root.SceneSourceWB.key(image?.colorContract?.sourceDevelop)!==key||image.colorContract.sourceDevelopKey!==(manual?key:undefined)))throw failure('SOURCE_CONFLICT',t('raw.region.decodedSourceWbDoesNotMatchRequest.error', null, 'Decoded source WB does not match request'));}catch(error){this.closeSource(state,error,{allowSamplerReuse:false});return;}
       const bayer=state.scene&&image?.mosaic;
       const color=image?.colorContract;
       const layoutValid=state.scene ? color?.processingModel==='scene-dwg-v1'&&color.sourceId===state.sourceId&&
@@ -226,9 +289,9 @@
       if(!layoutValid || !validPixels ||
           !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height) || image.width<1 || image.height<1 ||
           image.data.byteLength>512*1024*1024) {
-        this.closeSource(state,failure('SOURCE_BUDGET',t('raw.region.invalidOrOversizedRetainedRgb16.error', null, 'Invalid or oversized retained RGB16')));return;
+        this.closeSource(state,failure('SOURCE_BUDGET',t('raw.region.invalidOrOversizedRetainedRgb16.error', null, 'Invalid or oversized retained RGB16')),{allowSamplerReuse:false});return;
       }
-      if(state.develop&&!state.scene){const c=message.colorContract;if(c?.processingModel!==state.processingModel||c.sourceId!==state.sourceId||c.sourceGeneration!==state.generation||c.rawDeltaKey!==root.RawDeltaWork.key(state.sourceDevelop)||(c.rawNRConsumer?.id!=='legacy-normalized-bayer-srgb16-v1'||c.rawNRConsumer.version!==1||!c.rawNRConsumer.profile?.version||!c.rawNRConsumer.decoder?.version)){this.closeSource(state,failure('SOURCE_CONFLICT',t('raw.region.legacyNrSourceIdentityMismatch.error', null, 'Legacy NR source identity mismatch')));return;}}
+      if(state.develop&&!state.scene){const c=message.colorContract;if(c?.processingModel!==state.processingModel||c.sourceId!==state.sourceId||c.sourceGeneration!==state.generation||c.rawDeltaKey!==root.RawDeltaWork.key(state.sourceDevelop)||(c.rawNRConsumer?.id!=='legacy-normalized-bayer-srgb16-v1'||c.rawNRConsumer.version!==1||!c.rawNRConsumer.profile?.version||!c.rawNRConsumer.decoder?.version)){this.closeSource(state,failure('SOURCE_CONFLICT',t('raw.region.legacyNrSourceIdentityMismatch.error', null, 'Legacy NR source identity mismatch')),{allowSamplerReuse:false});return;}}
       if(bayer){
         state.bayer=true;
         const range=state.sourceRange;
@@ -245,7 +308,7 @@
            !(data instanceof Float32Array)||data.length!==width*height*4||data.buffer===image.data.buffer||
            initialFit.sourceStorage!==color.storage||initialFit.colorContract?.storage!=='f32'||
            !Number.isFinite(image.range?.min)||!Number.isFinite(image.range?.max)||image.range.min>image.range.max){
-          this.closeSource(state,failure('SOURCE_CONFLICT','Invalid initial RAW Fit'));return;
+          this.closeSource(state,failure('SOURCE_CONFLICT','Invalid initial RAW Fit'),{allowSamplerReuse:false});return;
         }
         state.initialFit=initialFit;
       }
@@ -261,21 +324,21 @@
         }
         state.sampler.onmessage=({data})=>this.onSampleMessage(state,data);
         state.sampler.postMessage({type:'init',sourceId:state.sourceId,generation:state.generation,image,forceCpu:state.forceCpu||Boolean(message.metrics?.producer?.startsWith('scene-cpu-'))},[image.data.buffer]);
-      }catch(error){this.closeSource(state,error);}
+      }catch(error){this.closeSource(state,error,{allowSamplerReuse:false});}
     }
     onSampleMessage(state,message) {
       if(this.current!==state || !tokenMatches(state,message))return;
       if(!state.opened) {
-        if(message.type==='error'){this.closeSource(state,failure('SOURCE_LOST',message.error.message));return;}
+        if(message.type==='error'){this.closeSource(state,failure('SOURCE_LOST',message.error.message),{allowSamplerReuse:false});return;}
         if(message.type!=='ready')return;
         if(state.initialFit&&state.initialFit.sourceKey!==message.sourceKey){
-          this.closeSource(state,failure('SOURCE_CONFLICT','Initial RAW Fit identity mismatch'));return;
+          this.closeSource(state,failure('SOURCE_CONFLICT','Initial RAW Fit identity mismatch'),{allowSamplerReuse:false});return;
         }
         if(state.reusable)RawRegionProvider.park(state.decoder);
         else state.decoder.terminate();
         state.decoder=null;
         state.opened=true;clearTimeout(state.openTimer);state.openListeners.splice(0).forEach(remove=>remove());
-        Object.assign(state.metrics,{retainedBytes:message.retainedBytes,openMsTotal:performance.now()-state.start});
+        Object.assign(state.metrics,{retainedBytes:message.retainedBytes,openMsTotal:performance.now()-state.start,developerReused:Boolean(message.developerReused)});
         state.sourceKey=message.sourceKey||JSON.stringify(state.colorContract);
         const provider=this;
         state.handle=Object.freeze({id:state.sourceId,sourceId:state.sourceId,generation:state.generation,
@@ -288,41 +351,47 @@
           get sourceKey(){return state.develop?state.sourceKey:undefined;},
           get metrics(){return {...state.metrics};},
           readRegion(region,width,height,options){return provider.read(state,region,width,height,options);},
-          dispose(){provider.closeSource(state,aborted());}});
+          dispose(){provider.closeSource(state,aborted(),{allowSamplerReuse:false});}});
         state.resolve(state.handle);return;
       }
       const job=state.active;
       if(!job || job.jobId!==message.jobId || job.requestId!==message.requestId)return;
       if(message.type!=='sampled' && message.type!=='error')return;
-      clearTimeout(job.timer);state.active=null;job.retire?.();
-      const promotedKey=message.type==='sampled'?
-        (message.frame.sourceStorage==='f32'?message.frame.sourceKey:null):message.sourceKey;
-      if(state.bayer&&state.colorContract.storage==='f16'&&promotedKey){
-        state.initialFit=null;
-        const previous=state.sourceKey;
-        state.colorContract={...state.colorContract,storage:'f32'};
-        state.sourceKey=promotedKey;
-        Object.assign(state.metrics,{sourceStorage:'f32',storageReason:'half-range-promotion',sourceRange:undefined});
-        state.onPromotion?.(state.handle,previous);
-      }
-      if(message.type==='error') {
-        const error=failure(message.error.code,message.error.message,message.error.name);
-        this.settle(job,error);
-      } else {
-        const frame=message.frame;
-        if(frame.metrics.sourceRange)state.metrics.sourceRange=frame.metrics.sourceRange;
-        state.metrics.sampleCount++;state.metrics.transferredBytes+=frame.data.byteLength;
-        state.metrics.lastOutputBytes=frame.data.byteLength;
-        if(frame.metrics.stripes){
-          state.metrics.lastRegion={...frame.metrics};
-          state.metrics.peakStripeGpuBytes=Math.max(state.metrics.peakStripeGpuBytes||0,frame.metrics.peakGpuBytes);
+      clearTimeout(job.timer);job.timer=null;
+      job.executionRetired=true;
+      state.active=null;
+      try{
+        const promotedKey=message.type==='sampled'?
+          (message.frame.sourceStorage==='f32'?message.frame.sourceKey:null):message.sourceKey;
+        if(state.bayer&&state.colorContract.storage==='f16'&&promotedKey){
+          state.initialFit=null;
+          const previous=state.sourceKey;
+          state.colorContract={...state.colorContract,storage:'f32'};
+          state.sourceKey=promotedKey;
+          Object.assign(state.metrics,{sourceStorage:'f32',storageReason:'half-range-promotion',sourceRange:undefined});
+          state.onPromotion?.(state.handle,previous);
         }
-        state.metrics.persistentScratchBytes=frame.metrics.persistentScratchBytes||0;
-        const result={...frame,...(state.develop&&!state.scene?{colorContract:state.colorContract}:{}),sourceId:state.sourceId,generation:state.generation,requestId:job.requestId,
-          metrics:{...state.metrics,...frame.metrics,requestMs:performance.now()-job.start}};
-        this.settle(job,null,result);
+        if(message.type==='error') {
+          const error=failure(message.error.code,message.error.message,message.error.name);
+          this.settle(job,error);
+        } else {
+          const frame=message.frame;
+          if(frame.metrics.sourceRange)state.metrics.sourceRange=frame.metrics.sourceRange;
+          state.metrics.sampleCount++;state.metrics.transferredBytes+=frame.data.byteLength;
+          state.metrics.lastOutputBytes=frame.data.byteLength;
+          if(frame.metrics.stripes){
+            state.metrics.lastRegion={...frame.metrics};
+            state.metrics.peakStripeGpuBytes=Math.max(state.metrics.peakStripeGpuBytes||0,frame.metrics.peakGpuBytes);
+          }
+          state.metrics.persistentScratchBytes=frame.metrics.persistentScratchBytes||0;
+          const result={...frame,...(state.develop&&!state.scene?{colorContract:state.colorContract}:{}),sourceId:state.sourceId,generation:state.generation,requestId:job.requestId,
+            metrics:{...state.metrics,...frame.metrics,requestMs:performance.now()-job.start}};
+          this.settle(job,null,result);
+        }
+      }finally{
+        safeRetire(job);
+        this.startPending(state);
       }
-      this.startPending(state);
     }
     read(state,region,width,height,{signal,requestId,contentRegion,background=false,parentLease}={}) {
       if(this.disposed)return Promise.reject(failure('DISPOSED',t('raw.region.readProviderIsDisposed.error', null, 'Provider is disposed')));
@@ -347,25 +416,41 @@
       parentLease??=state.exportLease;
       // A parent cannot wait for an earlier local reservation queued behind itself.
       if(parentLease&&state.active?.admission&&!state.active.retire)state.active.admission.abort();
-      const job={jobId,requestId,parentLease,background,region:region&&{...region},width,height,contentRegion:contentRegion&&{...contentRegion},start:performance.now(),settled:false};
+      const job={jobId,requestId,parentLease,background,region:region&&{...region},width,height,contentRegion:contentRegion&&{...contentRegion},start:performance.now(),settled:false,executionRetired:false,cancelled:false};
       const promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;});
       if(signal) {
         const listener=()=>{
           this.settle(job,aborted());
-          if(state.pending===job)state.pending=null;
-          if(state.background===job)state.background=null;
-          if(state.active===job && this.current===state) {
+          if(state.pending===job){state.pending=null;job.executionRetired=true;}
+          if(state.background===job){state.background=null;job.executionRetired=true;}
+          if(state.active===job && this.current===state && !job.executionRetired) {
+            job.cancelled=true;
+            // Always arm cancel watchdog — even during coordinator admission — so
+            // a stalled admission or hung worker can never wedge state.active.
+            this.armCancelWatchdog(state,job);
             if(job.admission&&!job.retire){job.admission.abort();return;}
             try{state.sampler.postMessage({type:'cancel',sourceId:state.sourceId,generation:state.generation,jobId});}
-            catch(error){this.closeSource(state,failure('SOURCE_LOST',error.message));}
+            catch(error){this.closeSource(state,failure('SOURCE_LOST',error.message),{allowSamplerReuse:false});}
           }
         };
         signal.addEventListener('abort',listener,{once:true});job.removeListener=()=>signal.removeEventListener('abort',listener);
       }
       // Inspection crops coalesce independently and never evict a queued preview.
       const slot=background?'background':'pending';
-      if(state[slot])this.settle(state[slot],aborted());
+      if(state[slot]){state[slot].executionRetired=true;this.settle(state[slot],aborted());}
       state[slot]=job;this.startPending(state);return promise;
+    }
+    armCancelWatchdog(state,job) {
+      if(job.executionRetired || state.closed || this.current!==state || state.active!==job)return;
+      clearTimeout(job.timer);
+      const graceMs=this.cancelRetireTimeoutMs;
+      job.timer=setTimeout(()=>{
+        if(state.closed||this.current!==state||state.active!==job||job.executionRetired)return;
+        state.samplerBroken=true;
+        const elapsedMs=Math.round(performance.now()-(job.sentAt??job.start));
+        this.closeSource(state,failure('SOURCE_LOST',t('raw.region.regionWorkerTimeout.error', { elapsedMs, timeoutMs: graceMs, stage: 'cancel-retire', backend: isCpuBackend(state)?'cpu':'gpu' }, 'RAW 영역 워커 취소 종료 시간 초과 ({elapsedMs}ms / 제한 {timeoutMs}ms · cancel-retire)')),{allowSamplerReuse:false});
+      },graceMs);
+      job.timer.unref?.();
     }
     startPending(state) {
       if(this.current!==state || state.active || !(state.pending||state.background))return;
@@ -384,7 +469,11 @@
         this.sendSample(state,job);
       }).catch(error=>{
         if(state.active!==job)return;
-        state.active=null;this.settle(job,error);this.startPending(state);
+        clearTimeout(job.timer);job.timer=null;
+        job.executionRetired=true;
+        state.active=null;
+        try{this.settle(job,error);}
+        finally{safeRetire(job);this.startPending(state);}
       });
     }
     sendSample(state,job) {
@@ -392,32 +481,56 @@
       job.sentAt=performance.now();
       job.timeoutMs=budget.timeoutMs;
       job.timer=setTimeout(()=>{
-        if(state.closed||this.current!==state||state.active!==job||job.settled)return;
+        // Check executionRetired (NOT job.settled!) so caller cancellation never
+        // disables recovery if the worker hangs without acknowledging cancel.
+        if(state.closed||this.current!==state||state.active!==job||job.executionRetired)return;
+        state.samplerBroken=true;
         const elapsedMs=Math.round(performance.now()-job.sentAt);
         const backend=isCpuBackend(state)?'cpu':budget.backend;
-        this.closeSource(state,failure('SOURCE_LOST',t('raw.region.regionWorkerTimeout.error', { elapsedMs, timeoutMs: budget.timeoutMs, stage: budget.stage, backend }, 'RAW 영역 워커 시간 초과 ({elapsedMs}ms / 제한 {timeoutMs}ms · {stage} · {backend})')));
+        this.closeSource(state,failure('SOURCE_LOST',t('raw.region.regionWorkerTimeout.error', { elapsedMs, timeoutMs: budget.timeoutMs, stage: budget.stage, backend }, 'RAW 영역 워커 시간 초과 ({elapsedMs}ms / 제한 {timeoutMs}ms · {stage} · {backend})')),{allowSamplerReuse:false});
       },budget.timeoutMs);
+      job.timer.unref?.();
       try{state.sampler.postMessage({type:'sample',sourceId:state.sourceId,generation:state.generation,
         jobId:job.jobId,requestId:job.requestId,region:job.region,width:job.width,height:job.height,contentRegion:job.contentRegion});}
-      catch(error){this.closeSource(state,failure('SOURCE_LOST',error.message));}
+      catch(error){this.closeSource(state,failure('SOURCE_LOST',error.message),{allowSamplerReuse:false});}
     }
     settle(job,error,value) {
       if(job.settled)return;job.settled=true;job.removeListener?.();
       if(error)job.reject(error);else job.resolve(value);
     }
-    closeSource(state,error) {
+    closeSource(state,error,{allowSamplerReuse=false}={}) {
       if(this.current!==state)return;
       state.closed=true;
       this.current=null;state.lost=error;clearTimeout(state.openTimer);
       state.openListeners.splice(0).forEach(remove=>remove());
       const active=state.active,sampler=state.sampler;
-      if(active?.retire&&error.code!=='SOURCE_LOST'){
+      const canReuseSampler=allowSamplerReuse && !this.disposed && state.opened && state.scene && state.reusable &&
+        !active && sampler && !state.samplerBroken && error?.code==='ABORTED';
+      if(canReuseSampler){
+        try{
+          sampler.postMessage({type:'release-source',sourceId:state.sourceId,generation:state.generation});
+          RawRegionProvider.parkSampler(sampler,{
+            expectedSourceId:state.sourceId,
+            expectedGeneration:state.generation,
+            ackTimeoutMs:this.cancelRetireTimeoutMs,
+          });
+        }catch{
+          sampler.terminate();
+        }
+      }else if(active?.retire&&error.code!=='SOURCE_LOST'){
         // Return cancellation immediately, but keep the cross-window lock until
         // the worker acknowledges its last mapped stripe or times out.
-        const retire=active.retire;
-        active.retire=null;
-        const finish=()=>{clearTimeout(timer);sampler.terminate();retire();};
-        const timer=setTimeout(finish,30000);
+        const finish=()=>{
+          if(finished)return;
+          finished=true;
+          clearTimeout(timer);
+          active.executionRetired=true;
+          try{sampler.terminate();}catch{}
+          safeRetire(active);
+        };
+        let finished=false;
+        const timer=setTimeout(finish,this.cancelRetireTimeoutMs);
+        timer.unref?.();
         sampler.onmessage=({data})=>{if(data.jobId===active.jobId)finish();};
         sampler.onerror=sampler.onmessageerror=finish;
         try{sampler.postMessage({type:'cancel',sourceId:state.sourceId,generation:state.generation,jobId:active.jobId});}
@@ -425,10 +538,16 @@
       }else sampler?.terminate();
       state.decoder?.terminate();state.decoder=null;state.sampler=null;
       if(!state.opened)state.reject(error);
-      for(const job of [state.active,state.pending,state.background])if(job){clearTimeout(job.timer);job.admission?.abort();job.retire?.();this.settle(job,error);}
+      for(const job of [state.active,state.pending,state.background])if(job){
+        clearTimeout(job.timer);job.timer=null;
+        job.executionRetired=true;
+        try{job.admission?.abort();}catch{}
+        safeRetire(job);
+        this.settle(job,error);
+      }
       state.active=null;state.pending=null;state.background=null;state.file=null;state.initialFit=null;state.metrics.retainedBytes=0;state.metrics.persistentScratchBytes=0;
     }
-    dispose() {if(this.disposed)return;this.finishWarmup();this.disposed=true;if(this.current)this.closeSource(this.current,failure('DISPOSED',t('raw.region.disposeProviderIsDisposed.error', null, 'Provider is disposed')));}
+    dispose() {if(this.disposed)return;this.finishWarmup();this.disposed=true;if(this.current)this.closeSource(this.current,failure('DISPOSED',t('raw.region.disposeProviderIsDisposed.error', null, 'Provider is disposed')),{allowSamplerReuse:false});}
   }
   root.addEventListener?.('pagehide',()=>RawRegionProvider.releaseIdle());
   RawRegionProvider.computeSampleTimeoutMs=computeSampleTimeoutMs;

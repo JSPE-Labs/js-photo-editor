@@ -209,23 +209,218 @@ export function planWasmScratch({
   return chosenLayout;
 }
 
-const WASM_ABI_VERSION = 1;
+const WASM_ABI_MIN_VERSION = 1;
+const WASM_ABI_MAX_VERSION = 2;
 const WASM_MIN_REGION_PIXELS = 4096;
 const ERR_NONFINITE_SCENE = -1;
 const ERR_HALF_RANGE_OVERFLOW = -2;
+const ERR_INVALID_ARGS = -3;
+const FLAG_NORMALIZED = 1;
+const FLAG_DST_HALF = 2;
+const FLAG_COUNT_EXTREMA = 4;
+const FLAG_FLIP_X = 8;
+const FLAG_FLIP_Y = 16;
+const FLAG_SWAP = 32;
+const FLAG_FIT_REDUCE = 64;
+const FLAG_LINEAR_RGB = 128;
+
+const WASM_POOL_MAX_INSTANCES = 2;
+const WASM_MAX_ACTIVE_LEASES = 2;
+const WASM_POOL_MAX_IDLE_BYTES = 24 * 1024 * 1024;
+const _f64 = new Float64Array(1);
+const _f64U32 = new Uint32Array(_f64.buffer);
 
 let cachedWasmModulePromise = null;
+let cachedWasmMeta = null;
 let lastWasmLoadError = null;
+let wasmInstancePool = [];
+let activeWasmLeases = 0;
+const wasmLeaseWaiters = [];
+
+export function planLinearRgbWasmScratch({
+  width,
+  height,
+  outputType = 'f16',
+  byteBudget = 8 * 1024 * 1024,
+  scratchBase = 65536,
+} = {}) {
+  if (
+    !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+    width < 1 || height < 1 || width > 65536 || height > 65536 ||
+    (outputType !== 'f16' && outputType !== 'f32') ||
+    !Number.isFinite(byteBudget) || byteBudget <= 0 || byteBudget > 0x7fffffff ||
+    !Number.isSafeInteger(scratchBase) || scratchBase < 65536 || (scratchBase % 16) !== 0 || scratchBase > 0x7fffffff
+  ) {
+    return null;
+  }
+  const outBpe = outputType === 'f16' ? 2 : 4;
+  const paramsBytes = 256;
+  const statsBytes = 64;
+  const fixedBytes = paramsBytes + statsBytes;
+  if (byteBudget <= fixedBytes) return null;
+  const rowInBytes = width * 3 * 2;
+  const rowOutBytes = width * 3 * outBpe;
+  const affordable = Math.floor((byteBudget - fixedBytes) / (rowInBytes + rowOutBytes));
+  if (affordable < 1) return null;
+
+  let maxSlice = Math.min(64, height, affordable);
+  while (maxSlice >= 1) {
+    const rawInBytes = align16(maxSlice * rowInBytes);
+    const outBytes = align16(maxSlice * rowOutBytes);
+    const totalBytes = fixedBytes + rawInBytes + outBytes;
+    const requiredMemoryBytes = scratchBase + totalBytes;
+    if (totalBytes <= byteBudget && requiredMemoryBytes <= 0xffff0000) {
+      const paramsPtr = scratchBase;
+      const statsPtr = paramsPtr + paramsBytes;
+      const rawInPtr = statsPtr + statsBytes;
+      const outPtr = rawInPtr + rawInBytes;
+      return {
+        width,
+        height,
+        outBpe,
+        maxSlice,
+        paramsPtr,
+        statsPtr,
+        rawInPtr,
+        outPtr,
+        totalBytes,
+        requiredMemoryBytes,
+      };
+    }
+    maxSlice--;
+  }
+  return null;
+}
+
+function validateBayerInputBounds(rawData, { rawPitch, baseLeft, baseTop, tileX = 0, tileY = 0, tileW, tileH, isNormalized = false }) {
+  const validType = isNormalized ? (rawData instanceof Float32Array) : (rawData instanceof Uint16Array);
+  if (
+    !validType ||
+    !Number.isSafeInteger(rawPitch) || !Number.isSafeInteger(baseLeft) || !Number.isSafeInteger(baseTop) ||
+    !Number.isSafeInteger(tileX) || !Number.isSafeInteger(tileY) ||
+    !Number.isSafeInteger(tileW) || !Number.isSafeInteger(tileH) ||
+    baseLeft < 0 || baseTop < 0 || tileX < 0 || tileY < 0 || tileW < 1 || tileH < 1 ||
+    rawPitch < baseLeft + tileX + tileW
+  ) {
+    throw Object.assign(Error('Bayer input buffer is truncated or has invalid geometry'), { code: 'INVALID_SOURCE' });
+  }
+  const required = (baseTop + tileY + tileH - 1) * rawPitch + baseLeft + tileX + tileW;
+  if (!Number.isSafeInteger(required) || required > rawData.length) {
+    throw Object.assign(Error('Bayer input buffer is truncated or has invalid geometry'), { code: 'INVALID_SOURCE' });
+  }
+}
+
+function validateLinearRgbInputBounds(src, { rawWidth, left, top, width, height }) {
+  if (
+    !(src instanceof Uint16Array) ||
+    !Number.isSafeInteger(rawWidth) || !Number.isSafeInteger(left) || !Number.isSafeInteger(top) ||
+    !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+    left < 0 || top < 0 || width < 1 || height < 1 ||
+    rawWidth < left + width
+  ) {
+    throw Object.assign(Error('Linear RGB input buffer is truncated or has invalid geometry'), { code: 'INVALID_SOURCE' });
+  }
+  const required = ((top + height - 1) * rawWidth + left + width) * 3;
+  if (!Number.isSafeInteger(required) || required > src.length) {
+    throw Object.assign(Error('Linear RGB input buffer is truncated or has invalid geometry'), { code: 'INVALID_SOURCE' });
+  }
+}
 
 export function resetWasmLoaderForTest() {
   cachedWasmModulePromise = null;
+  cachedWasmMeta = null;
   lastWasmLoadError = null;
+  wasmInstancePool = [];
+  if (wasmLeaseWaiters.length === 0) activeWasmLeases = 0;
+}
+
+function acquireWasmInstance(wasmModule) {
+  for (let i = wasmInstancePool.length - 1; i >= 0; i--) {
+    if (wasmInstancePool[i].module === wasmModule) {
+      return wasmInstancePool.splice(i, 1)[0];
+    }
+  }
+  const instance = new WebAssembly.Instance(wasmModule);
+  return { module: wasmModule, instance };
+}
+
+function releaseWasmInstance(slot, poisoned = false) {
+  if (!slot || poisoned) return;
+  const memBytes = slot.instance?.exports?.memory?.buffer?.byteLength ?? 0;
+  if (memBytes > WASM_POOL_MAX_IDLE_BYTES || wasmInstancePool.length >= WASM_POOL_MAX_INSTANCES) return;
+  wasmInstancePool.push(slot);
+}
+
+function releaseWasmPermit() {
+  while (wasmLeaseWaiters.length > 0) {
+    const waiter = wasmLeaseWaiters.shift();
+    if (waiter.wake()) return;
+  }
+  activeWasmLeases = Math.max(0, activeWasmLeases - 1);
+}
+
+async function acquireWasmLease(wasmModule, checkCancel = () => {}) {
+  checkCancel();
+  if (activeWasmLeases >= WASM_MAX_ACTIVE_LEASES) {
+    await new Promise((resolve, reject) => {
+      let done = false;
+      const waiter = {
+        wake() {
+          if (done) return false;
+          done = true;
+          clearInterval(poll);
+          resolve();
+          return true;
+        },
+      };
+      const poll = setInterval(() => {
+        if (done) return;
+        try {
+          checkCancel();
+        } catch (err) {
+          done = true;
+          clearInterval(poll);
+          const idx = wasmLeaseWaiters.indexOf(waiter);
+          if (idx >= 0) wasmLeaseWaiters.splice(idx, 1);
+          reject(err);
+        }
+      }, 20);
+      wasmLeaseWaiters.push(waiter);
+    });
+    try {
+      checkCancel();
+    } catch (err) {
+      releaseWasmPermit();
+      throw err;
+    }
+  } else {
+    activeWasmLeases++;
+  }
+  try {
+    return acquireWasmInstance(wasmModule);
+  } catch (err) {
+    releaseWasmPermit();
+    throw err;
+  }
+}
+
+function releaseWasmLease(slot, poisoned = false) {
+  try {
+    if (slot) releaseWasmInstance(slot, poisoned);
+  } finally {
+    releaseWasmPermit();
+  }
 }
 
 export function getWasmLoaderStatus() {
   return {
     simd128: supportsWasmSimd128(),
     cached: cachedWasmModulePromise !== null,
+    abiVersion: cachedWasmMeta?.abiVersion ?? null,
+    supportsFusedFit: Boolean(cachedWasmMeta?.supportsFusedFit),
+    supportsLinearRgb: Boolean(cachedWasmMeta?.supportsLinearRgb),
+    pooledInstances: wasmInstancePool.length,
+    activeLeases: activeWasmLeases,
     lastError: lastWasmLoadError,
   };
 }
@@ -378,6 +573,7 @@ function createCpuKernel(profile, packet, normalizedData) {
     flip, dst, dstHalf, dstCoreOnly,
     range, countExtrema, checkCancel, yieldState,
   }) {
+    validateBayerInputBounds(rawData, { rawPitch, baseLeft, baseTop, tileX, tileY, tileW, tileH, isNormalized });
     const endX = tileW - 1;
     const endY = tileH - 1;
     const halo = 6;
@@ -728,7 +924,7 @@ function createCpuKernel(profile, packet, normalizedData) {
   return { developRegion };
 }
 
-function createWasmKernel(wasmModule, profile, packet, normalizedData, wasmByteBudget) {
+function createWasmKernel(wasmState, poolSlot, profile, packet, normalizedData, wasmByteBudget) {
   const k = precomputeConstants(profile);
   const rawData = normalizedData || packet.data;
   const rawPitch = normalizedData ? profile.width : packet.raw_width;
@@ -736,67 +932,42 @@ function createWasmKernel(wasmModule, profile, packet, normalizedData, wasmByteB
   const baseTop = normalizedData ? 0 : packet.top_margin;
   const isNormalized = Boolean(normalizedData);
 
-  // Per-job exclusive WebAssembly.Instance (no shared mutable linear memory across concurrent calls).
-  const instance = new WebAssembly.Instance(wasmModule);
+  // Exclusive pooled WebAssembly.Instance lease; poisoned by default until explicit clean exit!
+  let activeSlot = poolSlot;
+  let poisoned = true;
+  let trapped = false;
+  const instance = activeSlot.instance;
   const exports = instance.exports;
   const memory = exports.memory;
   const scratchBase = exports.scratch_base();
 
-  async function developRegion({
-    tileX, tileY, tileW, tileH,
-    coreLeft, coreRight, coreTop, coreBottom,
-    flip, dst, dstHalf, dstCoreOnly,
-    range, countExtrema, checkCancel, yieldState,
-  }) {
-    const coreW = coreRight - coreLeft;
-    const plan = planWasmScratch({
-      width: tileW,
-      height: tileH,
-      coreWidth: coreW,
-      inputType: isNormalized ? 'f32' : 'u16',
-      outputType: dstHalf ? 'f16' : 'f32',
-      byteBudget: wasmByteBudget ?? (12 * 1024 * 1024),
-      scratchBase,
-    });
-    if (!plan) return null; // Caller falls back cleanly to pure-JS.
+  function markClean() {
+    if (!trapped) poisoned = false;
+  }
 
+  function release(failed = false) {
+    if (failed) poisoned = true;
+    if (activeSlot) {
+      releaseWasmLease(activeSlot, poisoned);
+      activeSlot = null;
+    }
+  }
+
+  function ensureMemory(requiredMemoryBytes, totalBytes) {
     const currentBytes = memory.buffer.byteLength;
-    if (currentBytes < plan.requiredMemoryBytes) {
-      const needPages = Math.ceil((plan.requiredMemoryBytes - currentBytes) / 65536);
+    if (currentBytes < requiredMemoryBytes) {
+      const needPages = Math.ceil((requiredMemoryBytes - currentBytes) / 65536);
       try {
         memory.grow(needPages);
       } catch {
-        return null; // OOM growing WASM memory -> clean pure-JS fallback.
+        return false;
       }
     }
-    if (exports.scratch_capacity() < plan.totalBytes) return null;
+    return exports.scratch_capacity() >= totalBytes;
+  }
 
-    const buf = memory.buffer;
-    const paramsU32 = new Uint32Array(buf, plan.paramsPtr, 64);
-    const paramsF32 = new Float32Array(buf, plan.paramsPtr, 64);
-    const statsU32 = new Uint32Array(buf, plan.statsPtr, 8);
-    const rawInView = isNormalized
-      ? new Float32Array(buf, plan.rawInPtr, Math.min(tileH, plan.stripeRows + 6) * tileW)
-      : new Uint16Array(buf, plan.rawInPtr, Math.min(tileH, plan.stripeRows + 6) * tileW);
-    const outView = dstHalf
-      ? new Uint16Array(buf, plan.outPtr, plan.sliceRows * coreW * 3)
-      : new Float32Array(buf, plan.outPtr, plan.sliceRows * coreW * 3);
-
-    const swap = flip >= 4;
-    const flipX = (flip & 1) !== 0;
-    const flipY = (flip & 2) !== 0;
-    const cw = dstCoreOnly ? coreW : tileW;
-    const ch = dstCoreOnly ? (coreBottom - coreTop) : tileH;
-    const dxBase = flipX ? (cw - (dstCoreOnly ? coreW : coreRight)) : (dstCoreOnly ? 0 : coreLeft);
-    const flags =
-      (isNormalized ? 1 : 0) |
-      (dstHalf ? 2 : 0) |
-      (countExtrema ? 4 : 0) |
-      (flipX ? 8 : 0) |
-      (flipY ? 16 : 0) |
-      (swap ? 32 : 0);
-
-    // Static region header & float constants
+  function writeStaticParams(paramsU32, paramsF32, plan, tileW, tileH, coreLeft, coreRight, flags) {
+    paramsU32.fill(0);
     paramsU32[0] = tileW;
     paramsU32[1] = tileH;
     paramsU32[6] = coreLeft;
@@ -821,6 +992,55 @@ function createWasmKernel(wasmModule, profile, packet, normalizedData, wasmByteB
     paramsF32[42] = k.rangeR;
     paramsF32[43] = k.rangeG;
     paramsF32[44] = k.rangeB;
+  }
+
+  async function developRegion({
+    tileX, tileY, tileW, tileH,
+    coreLeft, coreRight, coreTop, coreBottom,
+    flip, dst, dstHalf, dstCoreOnly,
+    range, countExtrema, checkCancel, yieldState,
+  }) {
+    validateBayerInputBounds(rawData, { rawPitch, baseLeft, baseTop, tileX, tileY, tileW, tileH, isNormalized });
+    const coreW = coreRight - coreLeft;
+    const plan = planWasmScratch({
+      width: tileW,
+      height: tileH,
+      coreWidth: coreW,
+      inputType: isNormalized ? 'f32' : 'u16',
+      outputType: dstHalf ? 'f16' : 'f32',
+      byteBudget: wasmByteBudget ?? (12 * 1024 * 1024),
+      scratchBase,
+    });
+    if (!plan) return null; // Caller falls back cleanly to pure-JS.
+
+    if (!ensureMemory(plan.requiredMemoryBytes, plan.totalBytes)) return null;
+
+    const buf = memory.buffer;
+    const paramsU32 = new Uint32Array(buf, plan.paramsPtr, 64);
+    const paramsF32 = new Float32Array(buf, plan.paramsPtr, 64);
+    const statsU32 = new Uint32Array(buf, plan.statsPtr, 8);
+    const rawInView = isNormalized
+      ? new Float32Array(buf, plan.rawInPtr, Math.min(tileH, plan.stripeRows + 6) * tileW)
+      : new Uint16Array(buf, plan.rawInPtr, Math.min(tileH, plan.stripeRows + 6) * tileW);
+    const outView = dstHalf
+      ? new Uint16Array(buf, plan.outPtr, plan.sliceRows * coreW * 3)
+      : new Float32Array(buf, plan.outPtr, plan.sliceRows * coreW * 3);
+
+    const swap = flip >= 4;
+    const flipX = (flip & 1) !== 0;
+    const flipY = (flip & 2) !== 0;
+    const cw = dstCoreOnly ? coreW : tileW;
+    const ch = dstCoreOnly ? (coreBottom - coreTop) : tileH;
+    const dxBase = flipX ? (cw - (dstCoreOnly ? coreW : coreRight)) : (dstCoreOnly ? 0 : coreLeft);
+    const flags =
+      (isNormalized ? FLAG_NORMALIZED : 0) |
+      (dstHalf ? FLAG_DST_HALF : 0) |
+      (countExtrema ? FLAG_COUNT_EXTREMA : 0) |
+      (flipX ? FLAG_FLIP_X : 0) |
+      (flipY ? FLAG_FLIP_Y : 0) |
+      (swap ? FLAG_SWAP : 0);
+
+    writeStaticParams(paramsU32, paramsF32, plan, tileW, tileH, coreLeft, coreRight, flags);
 
     let min = Infinity, max = -Infinity, negative = 0, aboveOne = 0;
 
@@ -834,10 +1054,14 @@ function createWasmKernel(wasmModule, profile, packet, normalizedData, wasmByteB
       const sensorEndY = Math.min(tileH, y1 + 3);
       const sensorRows = sensorEndY - sensorStartY;
 
-      // Copy active sensor rows into WASM raw input buffer (1 memcpy per row).
+      // Copy active sensor rows into WASM raw input buffer (1 verified memcpy per row).
       for (let r = 0; r < sensorRows; r++) {
         const rawOff = (baseTop + tileY + sensorStartY + r) * rawPitch + baseLeft + tileX;
-        rawInView.set(rawData.subarray(rawOff, rawOff + tileW), r * tileW);
+        const row = rawData.subarray(rawOff, rawOff + tileW);
+        if (rawOff < 0 || row.length !== tileW) {
+          throw Object.assign(Error('Bayer input row truncated'), { code: 'INVALID_SOURCE' });
+        }
+        rawInView.set(row, r * tileW);
       }
 
       paramsU32[2] = sensorStartY;
@@ -845,15 +1069,39 @@ function createWasmKernel(wasmModule, profile, packet, normalizedData, wasmByteB
       paramsU32[4] = greenStartY;
       paramsU32[5] = greenRows;
 
-      const prepRc = exports.prepare_stripe(plan.paramsPtr);
-      if (prepRc !== 0) throw Error(`WASM prepare_stripe failed (${prepRc})`);
+      let prepRc;
+      let callOk = false;
+      try {
+        prepRc = exports.prepare_stripe(plan.paramsPtr);
+        callOk = true;
+      } finally {
+        if (!callOk) {
+          trapped = true;
+          poisoned = true;
+        }
+      }
+      if (prepRc !== 0) {
+        trapped = true;
+        poisoned = true;
+        throw Error(`WASM prepare_stripe failed (${prepRc})`);
+      }
 
       // Responsive slice execution (4-8 rows per develop_slice) with pre/post cancellation + 24ms cooperative yields.
       for (let sy0 = y0; sy0 < y1; sy0 += plan.sliceRows) {
         checkCancel();
         const sy1 = Math.min(y1, sy0 + plan.sliceRows);
         const sliceRows = sy1 - sy0;
-        const rc = exports.develop_slice(plan.paramsPtr, sy0, sy1);
+        let rc;
+        let sliceOk = false;
+        try {
+          rc = exports.develop_slice(plan.paramsPtr, sy0, sy1);
+          sliceOk = true;
+        } finally {
+          if (!sliceOk) {
+            trapped = true;
+            poisoned = true;
+          }
+        }
         if (rc === ERR_NONFINITE_SCENE) {
           throw Object.assign(Error('Scene contains NaN/Infinity'), { code: 'NONFINITE_SCENE' });
         }
@@ -862,6 +1110,8 @@ function createWasmKernel(wasmModule, profile, packet, normalizedData, wasmByteB
           halfOverflow(-maxAbs, maxAbs);
         }
         if (rc !== 0) {
+          trapped = true;
+          poisoned = true;
           throw Error(`WASM develop_slice failed (${rc})`);
         }
 
@@ -919,15 +1169,318 @@ function createWasmKernel(wasmModule, profile, packet, normalizedData, wasmByteB
     };
   }
 
-  return { developRegion };
+  // Fused exact Fit area-box reduction inside WASM (0-ULP bit-exact vs SceneRegion.sampleRows
+  // across all flips 0..7, f16 & f32, compact & wide ranges, with zero JS stripe sampling).
+  async function developFitFused({
+    flip, fitW, fitH, fitColor, dstHalf, range, checkCancel, yieldState,
+  }) {
+    if (!wasmState.supportsFusedFit) return null;
+    const w = profile.width, h = profile.height;
+    validateBayerInputBounds(rawData, { rawPitch, baseLeft, baseTop, tileX: 0, tileY: 0, tileW: w, tileH: h, isNormalized });
+    const swap = flip >= 4;
+    const flipX = (flip & 1) !== 0;
+    const flipY = (flip & 2) !== 0;
+    const displayW = swap ? h : w;
+    const displayH = swap ? w : h;
+    if (fitW > displayW || fitH > displayH || (fitW === displayW && fitH === displayH)) return null;
+
+    const region = { x: 0, y: 0, width: displayW, height: displayH };
+    const geometry = RawFrame.validateRegion(displayW, displayH, region, fitW, fitH);
+    const sx = displayW / fitW;
+    const sy = displayH / fitH;
+
+    const totalBudget = wasmByteBudget ?? (16 * 1024 * 1024);
+    const spansXBytes = align16(fitW * 24);
+    const spansYBytes = align16(fitH * 24);
+    const hrowLen = swap ? displayH : fitW;
+    const hrowBytes = align16(hrowLen * 3 * 8);
+    const wideAccBytes = swap ? 0 : align16(fitW * 3 * 8);
+    const compAccBytes = swap ? 0 : align16(fitW * 3 * 8);
+    const fitStateBytes = 32;
+    const maxEmit = 16; // sliceRows <= 8 and sx,sy >= 1 => at most 9 emitted per slice
+    const outWideBytes = align16(maxEmit * (swap ? fitH * 3 : fitW * 4) * 4);
+    const outCompBytes = align16(maxEmit * (swap ? fitH * 3 : fitW * 3) * 4);
+    const fitExtraBytes = spansXBytes + spansYBytes + hrowBytes + wideAccBytes + compAccBytes + fitStateBytes + outWideBytes + outCompBytes;
+    const bayerBudget = totalBudget - fitExtraBytes;
+    if (bayerBudget <= 0) return null;
+
+    const plan = planWasmScratch({
+      width: w,
+      height: h,
+      coreWidth: w,
+      inputType: isNormalized ? 'f32' : 'u16',
+      outputType: dstHalf ? 'f16' : 'f32',
+      byteBudget: bayerBudget,
+      scratchBase,
+    });
+    if (!plan) return null;
+
+    const spansXPtr = plan.outPtr + align16(plan.sliceRows * w * 3 * plan.outputBpe);
+    const spansYPtr = spansXPtr + spansXBytes;
+    const hrowPtr = spansYPtr + spansYBytes;
+    const wideAccPtr = swap ? 0 : (hrowPtr + hrowBytes);
+    const compAccPtr = swap ? 0 : (wideAccPtr + wideAccBytes);
+    const fitStatePtr = (swap ? (hrowPtr + hrowBytes) : (compAccPtr + compAccBytes));
+    const outWidePtr = fitStatePtr + fitStateBytes;
+    const outCompPtr = outWidePtr + outWideBytes;
+    const fullTotalBytes = (outCompPtr + outCompBytes) - scratchBase;
+    const requiredMemoryBytes = scratchBase + fullTotalBytes;
+    if (requiredMemoryBytes > 0xffff0000 || !ensureMemory(requiredMemoryBytes, fullTotalBytes)) return null;
+
+    const buf = memory.buffer;
+    const paramsU32 = new Uint32Array(buf, plan.paramsPtr, 64);
+    const paramsF32 = new Float32Array(buf, plan.paramsPtr, 64);
+    const statsU32 = new Uint32Array(buf, plan.statsPtr, 8);
+    const fitStateU32 = new Uint32Array(buf, fitStatePtr, 8);
+    const rawInView = isNormalized
+      ? new Float32Array(buf, plan.rawInPtr, Math.min(h, plan.stripeRows + 6) * w)
+      : new Uint16Array(buf, plan.rawInPtr, Math.min(h, plan.stripeRows + 6) * w);
+    const outWideView = new Float32Array(buf, outWidePtr, maxEmit * (swap ? fitH * 3 : fitW * 4));
+    const outCompView = new Float32Array(buf, outCompPtr, maxEmit * (swap ? fitH * 3 : fitW * 3));
+
+    // Populate exact SceneRegion interval/coverage spans into WASM linear memory
+    const writeSpans = (ptr, count, scale, limit) => {
+      const view = new DataView(buf, ptr, count * 24);
+      for (let i = 0; i < count; i++) {
+        const a = i * scale, b = (i + 1) * scale;
+        const first = Math.max(0, Math.min(limit - 1, Math.floor(a)));
+        const last = Math.max(0, Math.min(limit - 1, Math.ceil(b) - 1));
+        const cov = idx => Math.max(0, (idx === limit - 1 ? b : Math.min(b, idx + 1)) - (idx === 0 ? a : Math.max(a, idx)));
+        const off = i * 24;
+        view.setUint32(off, first, true);
+        view.setUint32(off + 4, last, true);
+        view.setFloat64(off + 8, cov(first), true);
+        view.setFloat64(off + 16, cov(last), true);
+      }
+    };
+    writeSpans(spansXPtr, fitW, sx, displayW);
+    writeSpans(spansYPtr, fitH, sy, displayH);
+
+    const flags =
+      (isNormalized ? FLAG_NORMALIZED : 0) |
+      (dstHalf ? FLAG_DST_HALF : 0) |
+      FLAG_COUNT_EXTREMA |
+      (flipX ? FLAG_FLIP_X : 0) |
+      (flipY ? FLAG_FLIP_Y : 0) |
+      (swap ? FLAG_SWAP : 0) |
+      FLAG_FIT_REDUCE;
+
+    writeStaticParams(paramsU32, paramsF32, plan, w, h, 0, w, flags);
+    paramsU32[45] = fitW;
+    paramsU32[46] = fitH;
+    paramsU32[47] = spansXPtr;
+    paramsU32[48] = spansYPtr;
+    paramsU32[49] = hrowPtr;
+    paramsU32[50] = wideAccPtr;
+    paramsU32[51] = compAccPtr;
+    paramsU32[52] = fitStatePtr;
+    paramsU32[53] = outWidePtr;
+    paramsU32[54] = outCompPtr;
+    paramsU32[55] = maxEmit;
+
+    // Emit compact directly into fitData with zero extra compactRgb scratch;
+    // only replay in wide mode on the rare scene with |v| > 64.
+    const fitData = new Float32Array(fitW * fitH * 4);
+    const expectedOut = swap ? fitW : fitH;
+    const stripeCount = Math.ceil(h / plan.stripeRows);
+    let min = Infinity, max = -Infinity, negative = 0, aboveOne = 0;
+
+    for (let pass = 0; pass < 2; pass++) {
+      const useWide = pass === 1;
+      fitStateU32.fill(0);
+      _f64[0] = sx; fitStateU32[4] = _f64U32[0]; fitStateU32[5] = _f64U32[1];
+      _f64[0] = sy; fitStateU32[6] = _f64U32[0]; fitStateU32[7] = _f64U32[1];
+      min = Infinity; max = -Infinity; negative = 0; aboveOne = 0;
+      let totalEmitted = 0;
+      let needWideReplay = false;
+
+      // Traverse sensor stripes in strictly increasing display order (y forward when !flipY,
+      // y backward from h down to 0 when flipY) so fused Fit accumulation runs in exact order.
+      for (let sIdx = 0; sIdx < stripeCount && !needWideReplay; sIdx++) {
+        checkCancel();
+        const y0 = flipY ? Math.max(0, h - (sIdx + 1) * plan.stripeRows) : (sIdx * plan.stripeRows);
+        const y1 = flipY ? (h - sIdx * plan.stripeRows) : Math.min(h, (sIdx + 1) * plan.stripeRows);
+        const greenStartY = Math.max(0, y0 - 1);
+        const greenEndY = Math.min(h, y1 + 1);
+        const greenRows = greenEndY - greenStartY;
+        const sensorStartY = Math.max(0, y0 - 3);
+        const sensorEndY = Math.min(h, y1 + 3);
+        const sensorRows = sensorEndY - sensorStartY;
+
+        for (let r = 0; r < sensorRows; r++) {
+          const rawOff = (baseTop + sensorStartY + r) * rawPitch + baseLeft;
+          const row = rawData.subarray(rawOff, rawOff + w);
+          if (rawOff < 0 || row.length !== w) {
+            throw Object.assign(Error('Bayer fit input row truncated'), { code: 'INVALID_SOURCE' });
+          }
+          rawInView.set(row, r * w);
+        }
+
+        paramsU32[2] = sensorStartY;
+        paramsU32[3] = sensorRows;
+        paramsU32[4] = greenStartY;
+        paramsU32[5] = greenRows;
+
+        let prepRc;
+        let prepOk = false;
+        try {
+          prepRc = exports.prepare_stripe(plan.paramsPtr);
+          prepOk = true;
+        } finally {
+          if (!prepOk) {
+            trapped = true;
+            poisoned = true;
+          }
+        }
+        if (prepRc !== 0) {
+          trapped = true;
+          poisoned = true;
+          throw Error(`WASM prepare_stripe failed (${prepRc})`);
+        }
+
+        const sliceCount = Math.ceil((y1 - y0) / plan.sliceRows);
+        for (let slIdx = 0; slIdx < sliceCount; slIdx++) {
+          checkCancel();
+          const sy0 = flipY ? Math.max(y0, y1 - (slIdx + 1) * plan.sliceRows) : (y0 + slIdx * plan.sliceRows);
+          const sy1 = flipY ? (y1 - slIdx * plan.sliceRows) : Math.min(y1, y0 + (slIdx + 1) * plan.sliceRows);
+          fitStateU32[3] = flipY ? (h - sy1) : sy0;
+
+          let rc;
+          let sliceOk = false;
+          try {
+            rc = exports.develop_slice(plan.paramsPtr, sy0, sy1);
+            sliceOk = true;
+          } finally {
+            if (!sliceOk) {
+              trapped = true;
+              poisoned = true;
+            }
+          }
+          if (rc === ERR_NONFINITE_SCENE) {
+            throw Object.assign(Error('Scene contains NaN/Infinity'), { code: 'NONFINITE_SCENE' });
+          }
+          if (rc === ERR_HALF_RANGE_OVERFLOW) {
+            const maxAbs = bitsToF32(statsU32[5]);
+            halfOverflow(-maxAbs, maxAbs);
+          }
+          if (rc !== 0) {
+            trapped = true;
+            poisoned = true;
+            throw Error(`WASM develop_slice (fit) failed (${rc})`);
+          }
+
+          const nextOut = fitStateU32[0];
+          const emitted = fitStateU32[1];
+          const firstOut = fitStateU32[2];
+          if (
+            emitted > maxEmit ||
+            (emitted > 0 && (firstOut !== totalEmitted || firstOut + emitted > expectedOut || nextOut !== totalEmitted + emitted)) ||
+            (emitted === 0 && nextOut !== totalEmitted)
+          ) {
+            trapped = true;
+            poisoned = true;
+            throw Error(`WASM fused fit emission invariant failed (next=${nextOut}, emitted=${emitted}, first=${firstOut}, total=${totalEmitted}/${expectedOut})`);
+          }
+          totalEmitted += emitted;
+
+          const sMin = decodeOrderedF32(statsU32[0]);
+          const sMax = decodeOrderedF32(statsU32[1]);
+          min = Math.min(min, sMin);
+          max = Math.max(max, sMax);
+          negative += statsU32[2];
+          aboveOne += statsU32[3];
+
+          if (!useWide && (sMin < -64 || sMax > 64)) {
+            needWideReplay = true;
+            break;
+          }
+
+          if (emitted > 0) {
+            if (!swap) {
+              if (useWide) {
+                fitData.set(outWideView.subarray(0, emitted * fitW * 4), firstOut * fitW * 4);
+              } else {
+                for (let rOut = 0; rOut < emitted; rOut++) {
+                  let s3 = rOut * fitW * 3;
+                  let d4 = (firstOut + rOut) * fitW * 4;
+                  for (let ox = 0; ox < fitW; ox++, s3 += 3, d4 += 4) {
+                    fitData[d4] = outCompView[s3];
+                    fitData[d4 + 1] = outCompView[s3 + 1];
+                    fitData[d4 + 2] = outCompView[s3 + 2];
+                    fitData[d4 + 3] = 1;
+                  }
+                }
+              }
+            } else {
+              const srcView = useWide ? outWideView : outCompView;
+              for (let c = 0; c < emitted; c++) {
+                const ox = firstOut + c;
+                const srcBase = c * fitH * 3;
+                for (let oy = 0; oy < fitH; oy++) {
+                  const s3 = srcBase + oy * 3;
+                  const d4 = (oy * fitW + ox) * 4;
+                  fitData[d4] = srcView[s3];
+                  fitData[d4 + 1] = srcView[s3 + 1];
+                  fitData[d4 + 2] = srcView[s3 + 2];
+                  fitData[d4 + 3] = 1;
+                }
+              }
+            }
+          }
+
+          checkCancel();
+          const now = performance.now();
+          if (now >= yieldState.nextYieldAt) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            checkCancel();
+            yieldState.nextYieldAt = performance.now() + 24;
+          }
+        }
+      }
+
+      if (needWideReplay) continue;
+      if (fitStateU32[0] !== expectedOut || totalEmitted !== expectedOut) {
+        trapped = true;
+        poisoned = true;
+        throw Error(`WASM fused fit incomplete emission: ${totalEmitted}/${expectedOut} (next=${fitStateU32[0]})`);
+      }
+      break;
+    }
+
+    range.min = Math.min(range.min, min);
+    range.max = Math.max(range.max, max);
+    range.negative += negative;
+    range.aboveOne += aboveOne;
+
+    return {
+      initialFit: {
+        width: fitW,
+        height: fitH,
+        data: fitData,
+        colorContract: { ...fitColor, storage: 'f32' },
+        sourceStorage: fitColor.storage,
+        sourceKey: SceneColor.sourceKey(fitColor),
+        originalWidth: displayW,
+        originalHeight: displayH,
+        ...geometry,
+      },
+      stripeRows: plan.stripeRows,
+      sliceRows: plan.sliceRows,
+      scratchBytes: fullTotalBytes,
+      cpuKernel: 'wasm-simd128',
+    };
+  }
+
+  return { developRegion, developFitFused, markClean, release };
 }
 
 async function runWasmSelfTest(mod) {
   const inst = new WebAssembly.Instance(mod);
   const exp = inst.exports;
   if (!(exp.memory instanceof WebAssembly.Memory)) throw Error('WASM missing memory export');
-  if (typeof exp.abi_version !== 'function' || exp.abi_version() !== WASM_ABI_VERSION) {
-    throw Error(`WASM ABI mismatch: ${exp.abi_version?.()}`);
+  const abiVersion = typeof exp.abi_version === 'function' ? exp.abi_version() : -1;
+  if (abiVersion < WASM_ABI_MIN_VERSION || abiVersion > WASM_ABI_MAX_VERSION) {
+    throw Error(`WASM ABI mismatch: ${abiVersion}`);
   }
   if (typeof exp.scratch_base !== 'function' || typeof exp.scratch_capacity !== 'function' ||
       typeof exp.prepare_stripe !== 'function' || typeof exp.develop_slice !== 'function') {
@@ -938,7 +1491,9 @@ async function runWasmSelfTest(mod) {
     throw Error(`Invalid WASM scratch_base: ${base}`);
   }
 
-  // Known tiny 8x8 Bayer self-test against pure-JS kernel (0-ULP bit parity!).
+  const state = { module: mod, abiVersion, scratchBase: base, supportsFusedFit: false, supportsLinearRgb: false };
+
+  // 1. Known tiny 8x8 Bayer self-test against pure-JS kernel (0-ULP bit parity!).
   const w = 8, h = 8;
   const raw = new Uint16Array(w * h);
   for (let i = 0; i < raw.length; i++) raw[i] = 512 + ((i * 733 + (i % 7) * 97) % 15000);
@@ -961,15 +1516,120 @@ async function runWasmSelfTest(mod) {
     countExtrema: true, checkCancel: () => {}, yieldState: { nextYieldAt: Infinity },
   };
   await createCpuKernel(profile, packet, null).developRegion({ ...opts, dst: jsDst, range: jsRange });
-  const wInfo = await createWasmKernel(mod, profile, packet, null, 2 * 1024 * 1024).developRegion({ ...opts, dst: wasmDst, range: wasmRange });
-  if (!wInfo) throw Error('WASM self-test returned null layout');
-  const jsBits = new Uint32Array(jsDst.buffer);
-  const wasmBits = new Uint32Array(wasmDst.buffer);
-  for (let i = 0; i < jsBits.length; i++) {
-    if (jsBits[i] !== wasmBits[i]) {
-      throw Error(`WASM self-test mismatch at ${i}: js=0x${jsBits[i].toString(16)} wasm=0x${wasmBits[i].toString(16)}`);
+
+  const bayerSlot = await acquireWasmLease(mod);
+  const testKernel = createWasmKernel(state, bayerSlot, profile, packet, null, 2 * 1024 * 1024);
+  let wInfo;
+  try {
+    wInfo = await testKernel.developRegion({ ...opts, dst: wasmDst, range: wasmRange });
+    if (!wInfo) throw Error('WASM self-test returned null layout');
+    const jsBits = new Uint32Array(jsDst.buffer);
+    const wasmBits = new Uint32Array(wasmDst.buffer);
+    for (let i = 0; i < jsBits.length; i++) {
+      if (jsBits[i] !== wasmBits[i]) {
+        throw Error(`WASM self-test mismatch at ${i}: js=0x${jsBits[i].toString(16)} wasm=0x${wasmBits[i].toString(16)}`);
+      }
+    }
+    testKernel.markClean();
+  } finally {
+    testKernel.release();
+  }
+
+  // 2. Capability probe for FLAG_FIT_REDUCE (v2+; older v1 binaries cleanly fall back to JS).
+  if (abiVersion >= 2) {
+    try {
+      const probeState = { ...state, supportsFusedFit: true };
+      const fitColor = globalThis.AdvancedColorEngine?.processing?.colorContract
+        ? globalThis.AdvancedColorEngine.processing.colorContract(SceneColor.model, {
+          sourceId: 'wasm-selftest', sourceGeneration: 1,
+          profile: { id: 'selftest', version: '1' }, decoder: { id: 'selftest', version: '1' }, storage: 'f32',
+        })
+        : { storage: 'f32', sourceId: 'wasm-selftest', sourceGeneration: 1 };
+      const fitSlot = await acquireWasmLease(mod);
+      const fitKernel = createWasmKernel(probeState, fitSlot, profile, packet, null, 2 * 1024 * 1024);
+      let fitRes = null;
+      try {
+        fitRes = await fitKernel.developFitFused({
+          flip: 0, fitW: 4, fitH: 4, fitColor, dstHalf: false,
+          range: { min: Infinity, max: -Infinity, negative: 0, aboveOne: 0 },
+          checkCancel: () => {}, yieldState: { nextYieldAt: Infinity },
+        });
+        if (fitRes && fitRes.initialFit?.data?.length === 4 * 4 * 4) {
+          let nonZero = 0;
+          for (let i = 0; i < fitRes.initialFit.data.length; i += 4) {
+            if (fitRes.initialFit.data[i + 3] !== 1) throw Error('Invalid fit alpha');
+            if (fitRes.initialFit.data[i] !== 0 || fitRes.initialFit.data[i + 1] !== 0 || fitRes.initialFit.data[i + 2] !== 0) nonZero++;
+          }
+          if (nonZero > 0) {
+            state.supportsFusedFit = true;
+            fitKernel.markClean();
+          }
+        }
+      } finally {
+        fitKernel.release();
+      }
+    } catch {
+      state.supportsFusedFit = false;
+    }
+
+    // 3. Capability probe for FLAG_LINEAR_RGB (v2+; also verifies 0xC0 conflict rejection).
+    try {
+      const linSlot = await acquireWasmLease(mod);
+      let linPoisoned = true;
+      try {
+        const lexp = linSlot.instance.exports;
+        const lmem = lexp.memory;
+        const lbase = lexp.scratch_base();
+        const plan = planLinearRgbWasmScratch({ width: 4, height: 2, outputType: 'f32', byteBudget: 65536, scratchBase: lbase });
+        if (plan) {
+          if (lmem.buffer.byteLength < plan.requiredMemoryBytes) {
+            lmem.grow(Math.ceil((plan.requiredMemoryBytes - lmem.buffer.byteLength) / 65536));
+          }
+          const buf = lmem.buffer;
+          const pu = new Uint32Array(buf, plan.paramsPtr, 64);
+          const pf = new Float32Array(buf, plan.paramsPtr, 64);
+          const rawIn = new Uint16Array(buf, plan.rawInPtr, 4 * 2 * 3);
+          const outF32 = new Float32Array(buf, plan.outPtr, 4 * 2 * 3);
+          const sampleCodes = [
+            1000, 2000, 3000, 20000, 25000, 30000, 56000, 58000, 60000, 65535, 65535, 65535,
+            0, 100, 500, 40000, 45000, 50000, 62000, 63000, 64000, 12345, 23456, 34567,
+          ];
+          rawIn.set(sampleCodes);
+          pu.fill(0);
+          pu[0] = 4; pu[1] = 2;
+          pu[9] = FLAG_LINEAR_RGB | FLAG_COUNT_EXTREMA;
+          pu[12] = plan.rawInPtr; pu[16] = plan.outPtr; pu[17] = plan.statsPtr;
+          pf[28] = 2.0; pf[29] = 1.0; pf[30] = 1.5;
+          pf[33] = 1; pf[37] = 1; pf[41] = 1;
+          // Verify conflicting FLAG_LINEAR_RGB | FLAG_FIT_REDUCE returns ERR_INVALID_ARGS (-3)
+          pu[9] = FLAG_LINEAR_RGB | FLAG_FIT_REDUCE;
+          const conflictRc = lexp.develop_slice(plan.paramsPtr, 0, 2);
+          pu[9] = FLAG_LINEAR_RGB | FLAG_COUNT_EXTREMA;
+          const rc = lexp.develop_slice(plan.paramsPtr, 0, 2);
+          const expected0 = f(f(1000 * f(1 / 65535)) * 2.0);
+          const expected1 = f(f(2000 * f(1 / 65535)) * 1.0);
+          const expected2 = f(f(3000 * f(1 / 65535)) * 1.5);
+          if (
+            conflictRc === ERR_INVALID_ARGS &&
+            rc === 0 &&
+            outF32[0] === expected0 &&
+            outF32[1] === expected1 &&
+            outF32[2] === expected2 &&
+            Number.isFinite(outF32[9]) && outF32[9] > 0.85
+          ) {
+            state.supportsLinearRgb = true;
+            linPoisoned = false;
+          }
+        }
+      } finally {
+        releaseWasmLease(linSlot, linPoisoned);
+      }
+    } catch {
+      state.supportsLinearRgb = false;
     }
   }
+
+  return state;
 }
 
 async function loadWasmModule() {
@@ -977,20 +1637,203 @@ async function loadWasmModule() {
   cachedWasmModulePromise = (async () => {
     if (!supportsWasmSimd128()) {
       lastWasmLoadError = 'simd128-unsupported';
+      cachedWasmMeta = null;
       return null;
     }
     try {
       const bytes = await fetchWasmBytes();
       const mod = await WebAssembly.compile(bytes);
-      await runWasmSelfTest(mod);
+      const state = await runWasmSelfTest(mod);
+      cachedWasmMeta = state;
       lastWasmLoadError = null;
-      return mod;
+      return state;
     } catch (error) {
+      cachedWasmMeta = null;
       lastWasmLoadError = String(error?.message || error);
       return null;
     }
   })();
   return cachedWasmModulePromise;
+}
+
+// M4 Exact Linear-RGB WASM SIMD128 accelerator for Fuji X-Trans & Apple ProRAW.
+// Preserves exact f32(1/65535) and f64->f32 highlight checkpoints (0 differing bits vs JS).
+export async function developLinearRgbWasm(
+  packet,
+  profile,
+  { storage = 'f16', cancelled = () => false, wasmByteBudget = 8 * 1024 * 1024 } = {}
+) {
+  const check = () => {
+    if (cancelled()) throw Object.assign(Error('Scene RAW cancelled'), { name: 'AbortError', code: 'ABORTED' });
+  };
+  check();
+
+  const w = profile?.width, h = profile?.height, flip = profile?.flip ?? 0;
+  const src = packet?.data, rawWidth = packet?.raw_width, left = packet?.left_margin, top = packet?.top_margin;
+  validateLinearRgbInputBounds(src, { rawWidth, left, top, width: w, height: h });
+  if (w > 65536 || h > 65536) return null;
+
+  const swap = flip >= 4, displayWidth = swap ? h : w, displayHeight = swap ? w : h;
+  const flipX = (flip & 1) !== 0, flipY = (flip & 2) !== 0;
+  const isHalf = storage === 'f16';
+  const totalSamples = displayWidth * displayHeight * 3;
+  if (totalSamples * (isHalf ? 2 : 4) > SceneRawProfile.LIMITS.maxRetainedLinearRgbBytes) {
+    throw Object.assign(Error('Linear RGB scene exceeds 512 MiB retained memory budget'), { code: 'SOURCE_BUDGET' });
+  }
+
+  const wasmState = await loadWasmModule();
+  if (!wasmState || !wasmState.supportsLinearRgb) return null;
+  check();
+
+  const plan = planLinearRgbWasmScratch({
+    width: w,
+    height: h,
+    outputType: isHalf ? 'f16' : 'f32',
+    byteBudget: wasmByteBudget,
+    scratchBase: wasmState.scratchBase,
+  });
+  if (!plan) return null;
+
+  let poisoned = true;
+  const slot = await acquireWasmLease(wasmState.module, check);
+  try {
+    const exp = slot.instance.exports;
+    const memory = exp.memory;
+    const scratchBase = exp.scratch_base();
+    if (scratchBase !== plan.scratchBase && scratchBase !== wasmState.scratchBase) return null;
+
+    if (memory.buffer.byteLength < plan.requiredMemoryBytes) {
+      const needPages = Math.ceil((plan.requiredMemoryBytes - memory.buffer.byteLength) / 65536);
+      try {
+        memory.grow(needPages);
+      } catch {
+        return null;
+      }
+    }
+    if (exp.scratch_capacity() < plan.totalBytes) return null;
+
+    const { maxSlice, paramsPtr, statsPtr, rawInPtr, outPtr } = plan;
+    const buf = memory.buffer;
+    const paramsU32 = new Uint32Array(buf, paramsPtr, 64);
+    const paramsF32 = new Float32Array(buf, paramsPtr, 64);
+    const statsU32 = new Uint32Array(buf, statsPtr, 8);
+    const rawInView = new Uint16Array(buf, rawInPtr, maxSlice * w * 3);
+    const outView = isHalf
+      ? new Uint16Array(buf, outPtr, maxSlice * w * 3)
+      : new Float32Array(buf, outPtr, maxSlice * w * 3);
+
+    const wb0 = f(profile.wb[0]), wb1 = f(profile.wb[1]), wb2 = f(profile.wb[2]);
+    const smoothJs = (e0, e1, x) => {
+      let u = f(f(x - e0) / f(e1 - e0));
+      if (u < 0) u = 0; else if (u > 1) u = 1;
+      return f(f(u * u) * f(3 - f(2 * u)));
+    };
+    const gapR = f(f(f(wb1 + wb2) - 1) - wb0);
+    const gapB = f(f(f(wb0 + wb1) - 1) - wb2);
+    const rangeR = f(f(0.55 * smoothJs(-0.015, 0.295, gapR)) + f(0.45 * smoothJs(0.74, 1.2, gapR)));
+    const rangeB = f(f(0.55 * smoothJs(-0.015, 0.295, gapB)) + f(0.45 * smoothJs(0.74, 1.2, gapB)));
+
+    const flags =
+      FLAG_LINEAR_RGB |
+      (isHalf ? FLAG_DST_HALF : 0) |
+      FLAG_COUNT_EXTREMA |
+      (flipX ? FLAG_FLIP_X : 0) |
+      (flipY ? FLAG_FLIP_Y : 0) |
+      (swap ? FLAG_SWAP : 0);
+
+    paramsU32.fill(0);
+    paramsU32[0] = w;
+    paramsU32[9] = flags;
+    paramsU32[12] = rawInPtr;
+    paramsU32[16] = outPtr;
+    paramsU32[17] = statsPtr;
+
+    paramsF32[28] = wb0; paramsF32[29] = wb1; paramsF32[30] = wb2;
+    for (let i = 0; i < 3; i++) {
+      paramsF32[33 + i * 3] = f(profile.cameraToDWG[i][0]);
+      paramsF32[33 + i * 3 + 1] = f(profile.cameraToDWG[i][1]);
+      paramsF32[33 + i * 3 + 2] = f(profile.cameraToDWG[i][2]);
+    }
+    paramsF32[42] = rangeR;
+    paramsF32[44] = rangeB;
+
+    const out = isHalf ? new Uint16Array(totalSamples) : new Float32Array(totalSamples);
+    let min = Infinity, max = -Infinity, negative = 0, aboveOne = 0;
+    let nextYieldAt = performance.now() + 24;
+
+    for (let y0 = 0; y0 < h; y0 += maxSlice) {
+      check();
+      const sliceRows = Math.min(maxSlice, h - y0);
+      if (left === 0 && rawWidth === w) {
+        const startOff = (top + y0) * w * 3;
+        const expectedLen = sliceRows * w * 3;
+        const slice = src.subarray(startOff, startOff + expectedLen);
+        if (startOff < 0 || slice.length !== expectedLen) {
+          throw Object.assign(Error('Linear RGB input slice truncated'), { code: 'INVALID_SOURCE' });
+        }
+        rawInView.set(slice, 0);
+      } else {
+        const expectedLen = w * 3;
+        for (let r = 0; r < sliceRows; r++) {
+          const srcOff = ((top + y0 + r) * rawWidth + left) * 3;
+          const row = src.subarray(srcOff, srcOff + expectedLen);
+          if (srcOff < 0 || row.length !== expectedLen) {
+            throw Object.assign(Error('Linear RGB input row truncated'), { code: 'INVALID_SOURCE' });
+          }
+          rawInView.set(row, r * expectedLen);
+        }
+      }
+      paramsU32[1] = sliceRows;
+
+      const rc = exp.develop_slice(paramsPtr, 0, sliceRows);
+      if (rc === ERR_NONFINITE_SCENE) {
+        throw Object.assign(Error('Scene contains NaN/Infinity'), { code: 'NONFINITE_SCENE' });
+      }
+      if (rc === ERR_HALF_RANGE_OVERFLOW) {
+        const maxAbs = bitsToF32(statsU32[5]);
+        halfOverflow(-maxAbs, maxAbs);
+      }
+      if (rc !== 0) {
+        throw Error(`WASM linear RGB slice failed (${rc})`);
+      }
+
+      const dyBase = flipY ? (h - (y0 + sliceRows)) : y0;
+      if (!swap) {
+        out.set(outView.subarray(0, sliceRows * w * 3), dyBase * w * 3);
+      } else {
+        const stripLen = sliceRows * 3;
+        for (let dxLocal = 0; dxLocal < w; dxLocal++) {
+          const srcOff = dxLocal * stripLen;
+          const dstOff = (dxLocal * h + dyBase) * 3;
+          for (let i = 0; i < stripLen; i++) out[dstOff + i] = outView[srcOff + i];
+        }
+      }
+
+      const sMin = decodeOrderedF32(statsU32[0]);
+      const sMax = decodeOrderedF32(statsU32[1]);
+      min = Math.min(min, sMin);
+      max = Math.max(max, sMax);
+      negative += statsU32[2];
+      aboveOne += statsU32[3];
+
+      check();
+      if (performance.now() >= nextYieldAt) {
+        await new Promise(r => setTimeout(r, 0));
+        check();
+        nextYieldAt = performance.now() + 24;
+      }
+    }
+
+    poisoned = false;
+    return {
+      data: out,
+      storage: isHalf ? 'f16' : 'f32',
+      range: { samples: totalSamples, min, max, negative, aboveOne },
+      cpuKernel: 'wasm-simd128',
+    };
+  } finally {
+    releaseWasmLease(slot, poisoned);
+  }
 }
 
 export async function developSceneCpu(
@@ -1035,6 +1878,18 @@ export async function developSceneCpu(
   const preparedAt = performance.now();
   checkCancel();
 
+  // Strictly validate full Bayer source bounds before acquiring any WASM lease/scratch.
+  validateBayerInputBounds(normalized ? normalized.data : packet?.data, {
+    rawPitch: normalized ? w : packet?.raw_width,
+    baseLeft: normalized ? 0 : packet?.left_margin,
+    baseTop: normalized ? 0 : packet?.top_margin,
+    tileX: 0,
+    tileY: 0,
+    tileW: w,
+    tileH: h,
+    isNormalized: Boolean(normalized),
+  });
+
   const coreForThreshold = regionRows ? (regionCore || { left: 0, right: w, top: 0, bottom: h }) : null;
   const regionPixels = coreForThreshold
     ? (coreForThreshold.right - coreForThreshold.left) * (coreForThreshold.bottom - coreForThreshold.top)
@@ -1043,20 +1898,30 @@ export async function developSceneCpu(
     cpuEngine === 'wasm' ||
     (cpuEngine !== 'js' && (!regionRows || regionPixels >= WASM_MIN_REGION_PIXELS));
 
-  let wasmModule = null;
+  let wasmState = null;
   if (wantWasm) {
-    wasmModule = await loadWasmModule();
+    wasmState = await loadWasmModule();
     checkCancel();
   }
 
-  const jsKernel = createCpuKernel(profile, packet, normalized ? normalized.data : null);
-  const wasmKernel = wasmModule ? createWasmKernel(wasmModule, profile, packet, normalized ? normalized.data : null, wasmByteBudget) : null;
+  let jsKernel = null;
+  const getJsKernel = () => jsKernel ??= createCpuKernel(profile, packet, normalized ? normalized.data : null);
+  let wasmKernel = null;
+  if (wasmState) {
+    const slot = await acquireWasmLease(wasmState.module, checkCancel);
+    try {
+      wasmKernel = createWasmKernel(wasmState, slot, profile, packet, normalized ? normalized.data : null, wasmByteBudget);
+    } catch (err) {
+      releaseWasmLease(slot, true);
+      throw err;
+    }
+  }
   const runDevelopRegion = async (args) => {
     if (wasmKernel) {
       const res = await wasmKernel.developRegion(args);
       if (res) return res;
     }
-    return jsKernel.developRegion(args);
+    return getJsKernel().developRegion(args);
   };
 
   const yieldState = { nextYieldAt: performance.now() + 24 };
@@ -1081,96 +1946,205 @@ export async function developSceneCpu(
     } : {}),
   };
 
-  if (fit) {
-    const half = storage === 'f16';
-    const stripe = computeCpuStripeRows(displayWidth, 6);
-    const stripeRgb = new (half ? Uint16Array : Float32Array)(displayWidth * stripe * 3);
-    const range = { min: Infinity, max: -Infinity, negative: 0, aboveOne: 0 };
-    let next = 0, scratchBytes = 0, usedKernel = 'js-f32', sliceRows = 0;
+  try {
+    if (fit) {
+      const half = storage === 'f16';
+      const range = { min: Infinity, max: -Infinity, negative: 0, aboveOne: 0 };
+      if (wasmKernel) {
+        const fused = await wasmKernel.developFitFused({
+          flip,
+          fitW: fit.width,
+          fitH: fit.height,
+          fitColor: fit.color,
+          dstHalf: half,
+          range,
+          checkCancel,
+          yieldState,
+        });
+        if (fused) {
+          checkCancel();
+          range.samples = w * h * 3;
+          const now = performance.now();
+          wasmKernel?.markClean();
+          return {
+            initialFit: fused.initialFit,
+            profile,
+            ...(normalized ? { sourceStage: normalized.sourceStage } : {}),
+            metrics: {
+              ...baseMetrics,
+              cpuKernel: fused.cpuKernel,
+              fusedFit: true,
+              ...(fused.sliceRows ? { sliceRows: fused.sliceRows } : {}),
+              stripeRows: fused.stripeRows,
+              haloRows: 6,
+              cpuScratchBytes: fused.scratchBytes,
+              sourceRange: range,
+              storeMs: 0,
+              developMs: now - preparedAt,
+              totalMs: now - start,
+            },
+          };
+        }
+      }
 
-    const consume = async () => {
+      const stripe = computeCpuStripeRows(displayWidth, 6);
+      const stripeRgb = new (half ? Uint16Array : Float32Array)(displayWidth * stripe * 3);
+      let next = 0, scratchBytes = 0, usedKernel = 'js-f32', sliceRows = 0;
+
+      const consume = async () => {
+        checkCancel();
+        const offset = next;
+        const end = Math.min(displayHeight, offset + stripe);
+        next = end;
+        const tile = sensorTile(profile, 0, offset, displayWidth, end);
+        const info = await runDevelopRegion({
+          tileX: tile.x,
+          tileY: tile.y,
+          tileW: tile.width,
+          tileH: tile.height,
+          coreLeft: tile.core.left,
+          coreRight: tile.core.right,
+          coreTop: tile.core.top,
+          coreBottom: tile.core.bottom,
+          flip,
+          dst: stripeRgb,
+          dstHalf: half,
+          dstCoreOnly: true,
+          range,
+          countExtrema: true,
+          checkCancel,
+          yieldState,
+        });
+        scratchBytes = Math.max(scratchBytes, info.scratchBytes);
+        usedKernel = info.cpuKernel || usedKernel;
+        if (info.sliceRows) sliceRows = info.sliceRows;
+        return { left: 0, top: offset, width: displayWidth, end, data: stripeRgb, channels: 3, range };
+      };
+
+      const size = { width: displayWidth, height: displayHeight };
+      const initialFit = await SceneRegion.sampleRows(
+        size, fit.color, { x: 0, y: 0, ...size }, fit.width, fit.height, { cancelled }, consume
+      );
       checkCancel();
-      const offset = next;
-      const end = Math.min(displayHeight, offset + stripe);
-      next = end;
-      const tile = sensorTile(profile, 0, offset, displayWidth, end);
+      range.samples = w * h * 3;
+      const now = performance.now();
+      wasmKernel?.markClean();
+      return {
+        initialFit,
+        profile,
+        ...(normalized ? { sourceStage: normalized.sourceStage } : {}),
+        metrics: {
+          ...baseMetrics,
+          cpuKernel: usedKernel,
+          ...(sliceRows ? { sliceRows } : {}),
+          stripeRows: stripe,
+          haloRows: 6,
+          cpuScratchBytes: scratchBytes + stripeRgb.byteLength,
+          sourceRange: range,
+          storeMs: 0,
+          developMs: now - preparedAt,
+          totalMs: now - start,
+        },
+      };
+    }
+
+    if (regionRows) {
+      const half = storage === 'f16';
+      const data = new (half ? Uint16Array : Float32Array)(w * h * 3);
+      const range = { min: Infinity, max: -Infinity };
+      const core = regionCore || { left: 0, right: w, top: 0, bottom: h };
       const info = await runDevelopRegion({
-        tileX: tile.x,
-        tileY: tile.y,
-        tileW: tile.width,
-        tileH: tile.height,
-        coreLeft: tile.core.left,
-        coreRight: tile.core.right,
-        coreTop: tile.core.top,
-        coreBottom: tile.core.bottom,
+        tileX: 0,
+        tileY: 0,
+        tileW: w,
+        tileH: h,
+        coreLeft: core.left,
+        coreRight: core.right,
+        coreTop: core.top,
+        coreBottom: core.bottom,
         flip,
-        dst: stripeRgb,
+        dst: data,
         dstHalf: half,
-        dstCoreOnly: true,
+        dstCoreOnly: false,
         range,
-        countExtrema: true,
+        countExtrema: false,
         checkCancel,
         yieldState,
       });
-      scratchBytes = Math.max(scratchBytes, info.scratchBytes);
-      usedKernel = info.cpuKernel || usedKernel;
-      if (info.sliceRows) sliceRows = info.sliceRows;
-      return { left: 0, top: offset, width: displayWidth, end, data: stripeRgb, channels: 3, range };
-    };
+      checkCancel();
+      const now = performance.now();
+      wasmKernel?.markClean();
+      return {
+        image: { width: displayWidth, height: displayHeight, colors: 3, data, storage, range },
+        profile,
+        ...(normalized ? { sourceStage: normalized.sourceStage } : {}),
+        metrics: {
+          ...baseMetrics,
+          cpuKernel: info.cpuKernel || 'js-f32',
+          ...(info.sliceRows ? { sliceRows: info.sliceRows } : {}),
+          stripeRows: info.stripeRows,
+          haloRows: info.haloRows,
+          cpuScratchBytes: info.scratchBytes,
+          sourceRange: range,
+          storeMs: 0,
+          developMs: now - preparedAt,
+          totalMs: now - start,
+        },
+      };
+    }
 
-    const size = { width: displayWidth, height: displayHeight };
-    const initialFit = await SceneRegion.sampleRows(
-      size, fit.color, { x: 0, y: 0, ...size }, fit.width, fit.height, { cancelled }, consume
-    );
+    // Full-frame development: write directly to Uint16Array (f16) or Float32Array (f32)
+    // without an extra full-frame RGBA intermediate buffer. Promote automatically to f32
+    // if binary16 range [-65504, 65504] is exceeded (matching SceneColor.store contract).
+    let effectiveStorage = storage;
+    let storageReason = storage === 'f16' ? 'binary16-rne' : 'requested-f32';
+    let data, range, info;
+    for (;;) {
+      const half = effectiveStorage === 'f16';
+      data = new (half ? Uint16Array : Float32Array)(w * h * 3);
+      range = { samples: w * h * 3, min: Infinity, max: -Infinity, negative: 0, aboveOne: 0 };
+      try {
+        info = await runDevelopRegion({
+          tileX: 0,
+          tileY: 0,
+          tileW: w,
+          tileH: h,
+          coreLeft: 0,
+          coreRight: w,
+          coreTop: 0,
+          coreBottom: h,
+          flip,
+          dst: data,
+          dstHalf: half,
+          dstCoreOnly: false,
+          range,
+          countExtrema: true,
+          checkCancel,
+          yieldState,
+        });
+        break;
+      } catch (error) {
+        if (error?.code === 'SCENE_HALF_RANGE_OVERFLOW' && effectiveStorage === 'f16') {
+          effectiveStorage = 'f32';
+          storageReason = 'half-range-promotion';
+          continue;
+        }
+        throw error;
+      }
+    }
     checkCancel();
-    range.samples = w * h * 3;
     const now = performance.now();
+    wasmKernel?.markClean();
     return {
-      initialFit,
-      profile,
-      ...(normalized ? { sourceStage: normalized.sourceStage } : {}),
-      metrics: {
-        ...baseMetrics,
-        cpuKernel: usedKernel,
-        ...(sliceRows ? { sliceRows } : {}),
-        stripeRows: stripe,
-        haloRows: 6,
-        cpuScratchBytes: scratchBytes + stripeRgb.byteLength,
-        sourceRange: range,
-        storeMs: 0,
-        developMs: now - preparedAt,
-        totalMs: now - start,
+      image: {
+        width: displayWidth,
+        height: displayHeight,
+        colors: 3,
+        data,
+        storage: effectiveStorage,
+        storageReason,
+        range,
       },
-    };
-  }
-
-  if (regionRows) {
-    const half = storage === 'f16';
-    const data = new (half ? Uint16Array : Float32Array)(w * h * 3);
-    const range = { min: Infinity, max: -Infinity };
-    const core = regionCore || { left: 0, right: w, top: 0, bottom: h };
-    const info = await runDevelopRegion({
-      tileX: 0,
-      tileY: 0,
-      tileW: w,
-      tileH: h,
-      coreLeft: core.left,
-      coreRight: core.right,
-      coreTop: core.top,
-      coreBottom: core.bottom,
-      flip,
-      dst: data,
-      dstHalf: half,
-      dstCoreOnly: false,
-      range,
-      countExtrema: false,
-      checkCancel,
-      yieldState,
-    });
-    checkCancel();
-    const now = performance.now();
-    return {
-      image: { width: displayWidth, height: displayHeight, colors: 3, data, storage, range },
       profile,
       ...(normalized ? { sourceStage: normalized.sourceStage } : {}),
       metrics: {
@@ -1186,72 +2160,7 @@ export async function developSceneCpu(
         totalMs: now - start,
       },
     };
+  } finally {
+    wasmKernel?.release();
   }
-
-  // Full-frame development: write directly to Uint16Array (f16) or Float32Array (f32)
-  // without an extra full-frame RGBA intermediate buffer. Promote automatically to f32
-  // if binary16 range [-65504, 65504] is exceeded (matching SceneColor.store contract).
-  let effectiveStorage = storage;
-  let storageReason = storage === 'f16' ? 'binary16-rne' : 'requested-f32';
-  let data, range, info;
-  for (;;) {
-    const half = effectiveStorage === 'f16';
-    data = new (half ? Uint16Array : Float32Array)(w * h * 3);
-    range = { samples: w * h * 3, min: Infinity, max: -Infinity, negative: 0, aboveOne: 0 };
-    try {
-      info = await runDevelopRegion({
-        tileX: 0,
-        tileY: 0,
-        tileW: w,
-        tileH: h,
-        coreLeft: 0,
-        coreRight: w,
-        coreTop: 0,
-        coreBottom: h,
-        flip,
-        dst: data,
-        dstHalf: half,
-        dstCoreOnly: false,
-        range,
-        countExtrema: true,
-        checkCancel,
-        yieldState,
-      });
-      break;
-    } catch (error) {
-      if (error?.code === 'SCENE_HALF_RANGE_OVERFLOW' && effectiveStorage === 'f16') {
-        effectiveStorage = 'f32';
-        storageReason = 'half-range-promotion';
-        continue;
-      }
-      throw error;
-    }
-  }
-  checkCancel();
-  const now = performance.now();
-  return {
-    image: {
-      width: displayWidth,
-      height: displayHeight,
-      colors: 3,
-      data,
-      storage: effectiveStorage,
-      storageReason,
-      range,
-    },
-    profile,
-    ...(normalized ? { sourceStage: normalized.sourceStage } : {}),
-    metrics: {
-      ...baseMetrics,
-      cpuKernel: info.cpuKernel || 'js-f32',
-      ...(info.sliceRows ? { sliceRows: info.sliceRows } : {}),
-      stripeRows: info.stripeRows,
-      haloRows: info.haloRows,
-      cpuScratchBytes: info.scratchBytes,
-      sourceRange: range,
-      storeMs: 0,
-      developMs: now - preparedAt,
-      totalMs: now - start,
-    },
-  };
 }

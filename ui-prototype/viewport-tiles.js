@@ -130,7 +130,9 @@
       while(stageIds.length<settings.length)stageIds.push(++this.nextVersion);
       if(!exporting){
         this.stageIds=stageIds;
-        this.lastSettings=structuredClone(settings);
+        if(common<settings.length||settings.length!==this.lastSettings.length){
+          this.lastSettings=[...this.lastSettings.slice(0,common),...structuredClone(settings.slice(common))];
+        }
       }
       const prefixes=[sourceKey+':input',...stageIds.map(id=>sourceKey+':'+id)];
       const tileSize = this.tileSize, engine = this.engine;
@@ -147,20 +149,35 @@
       const singleUse=engine.singleUse&&!prefetch;
       const pointInput=singleUse&&settings.length&&!optics[0]&&!settings[0].crop&&
         !engine.halo(settings[0])&&!engine.pins(settings[0].masks).length;
-      const cropScales = settings.map((s,i) => engine.cropScale(s.crop, sizes[i].width, sizes[i].height));
+      const cropTransforms = settings.map((s, i) => {
+        const crop = s.crop;
+        if (!crop) return null;
+        const input = sizes[i], output = sizes[i + 1], a = crop.rotation * Math.PI / 180;
+        const scale = engine.cropScale(crop, input.width, input.height);
+        const cos = Math.cos(a), sin = Math.sin(a);
+        return {
+          inW: input.width, inH: input.height, halfInW: input.width / 2, halfInH: input.height / 2,
+          outW: output.width, outH: output.height,
+          cx0: crop.x, cy0: crop.y, cw: crop.w, ch: crop.h,
+          offX: crop.offsetX || 0, offY: crop.offsetY || 0,
+          cosOverScale: cos / scale, sinOverScale: sin / scale, negSinOverScale: -sin / scale,
+          flipX: crop.flipX ? -1 : 1,
+        };
+      });
       const map = (x, y, stage) => {
-        const crop = settings[stage - 1].crop;
-        if (!crop) return {x, y};
-        const input = sizes[stage - 1], output = sizes[stage], a = crop.rotation * Math.PI / 180;
-        const px = (crop.x + (x + .5) / output.width * crop.w - .5 - (crop.offsetX || 0)) * input.width;
-        const py = (crop.y + (y + .5) / output.height * crop.h - .5 - (crop.offsetY || 0)) * input.height;
-        const scale = cropScales[stage - 1];
-        return {x:Math.floor(((Math.cos(a) / scale) * px + (Math.sin(a) / scale) * py) * (crop.flipX ? -1 : 1) + input.width / 2), y:Math.floor((-Math.sin(a) / scale) * px + (Math.cos(a) / scale) * py + input.height / 2)};
+        const ct = cropTransforms[stage - 1];
+        if (!ct) return {x, y};
+        const px = (ct.cx0 + (x + .5) / ct.outW * ct.cw - .5 - ct.offX) * ct.inW;
+        const py = (ct.cy0 + (y + .5) / ct.outH * ct.ch - .5 - ct.offY) * ct.inH;
+        return {
+          x: Math.floor((ct.cosOverScale * px + ct.sinOverScale * py) * ct.flipX + ct.halfInW),
+          y: Math.floor(ct.negSinOverScale * px + ct.cosOverScale * py + ct.halfInH),
+        };
       };
-      return {source,settings,native,level,sizes,maskSpaces,prefixes,tileSize,engine,optics,effects,singleUse,pointInput,map};
+      return {source,settings,native,level,sizes,maskSpaces,prefixes,tileSize,engine,optics,effects,singleUse,pointInput,cropTransforms,map};
     }
     async #renderRegion(plan,request,cancelled,prefetch,started) {
-      const {source,settings,native,level,sizes,maskSpaces,prefixes,tileSize,engine,effects,singleUse,pointInput,map}=plan;
+      const {source,settings,native,level,sizes,maskSpaces,prefixes,tileSize,engine,effects,singleUse,pointInput,cropTransforms,map}=plan;
       // The legacy row adapter temporarily attaches its linear input to ctx.
       const optics=plan.handle&&!engine.nativeGrid?plan.optics.map(ctx=>ctx&&{...ctx}):plan.optics;
       const stats = {computed:0, reused:0, sourceReads:0, finalTiles:0};
@@ -250,14 +267,41 @@
                 const start=((y+row-top)*input.width+x-left)*4;
                 output.data.set(colored.data.subarray(start,start+width*4),row*width*4);
               }
-            }else for (let row = 0; row < height; row++) for (let col = 0; col < width; col++) {
-              const p = map(x + col, y + row, stage);
-              if (p.x < 0 || p.y < 0 || p.x >= inputSize.width || p.y >= inputSize.height) continue;
-              const i = ((p.y - top) * input.width + p.x - left) * 4, out = (row * width + col) * 4;
-              const alpha = setting.maskScope && !setting.masks?.length ? 0 : engine.maskAlpha(setting.masks || [],(p.x+.5)/inputSize.width,(p.y+.5)/inputSize.height,inputSize.width/inputSize.height,maskSpaces[stage-1],refs?{refs,lab:engine.pinLab(input.data,i)}:null);
-              for (let c = 0; c < 3; c++) output.data[out + c] = alpha === 1 ? colored.data[i + c] : input.data[i + c] + (colored.data[i + c] - input.data[i + c]) * alpha;
-              output.data[out + 3] = input.data[i + 3];
-              if(!engine.nativeGrid&&effects[stage-1])engine.fx.pixel(effects[stage-1],output.data,out,x+col,y+row);
+            }else{
+              const ct = cropTransforms[stage - 1];
+              const inW = inputSize.width, inH = inputSize.height, aspect = inW / inH;
+              const maskSpace = maskSpaces[stage - 1], masks = setting.masks || [];
+              const emptyScope = setting.maskScope && !masks.length;
+              const fxStage = !engine.nativeGrid ? effects[stage - 1] : null;
+              const inpW = input.width, inpData = input.data, colData = colored.data, outData = output.data;
+              const sampleCtx = refs ? {refs, lab: null} : null;
+              for (let row = 0; row < height; row++) {
+                const gy = y + row, rowOutBase = row * width;
+                const py = ct ? (ct.cy0 + (gy + .5) / ct.outH * ct.ch - .5 - ct.offY) * ct.inH : 0;
+                for (let col = 0; col < width; col++) {
+                  let sx, sy;
+                  if (ct) {
+                    const px = (ct.cx0 + (x + col + .5) / ct.outW * ct.cw - .5 - ct.offX) * ct.inW;
+                    sx = Math.floor((ct.cosOverScale * px + ct.sinOverScale * py) * ct.flipX + ct.halfInW);
+                    sy = Math.floor(ct.negSinOverScale * px + ct.cosOverScale * py + ct.halfInH);
+                  } else {
+                    sx = x + col; sy = gy;
+                  }
+                  if (sx < 0 || sy < 0 || sx >= inW || sy >= inH) continue;
+                  const i = ((sy - top) * inpW + sx - left) * 4, out = (rowOutBase + col) * 4;
+                  if (sampleCtx) sampleCtx.lab = engine.pinLab(inpData, i);
+                  const alpha = emptyScope ? 0 : engine.maskAlpha(masks, (sx + .5) / inW, (sy + .5) / inH, aspect, maskSpace, sampleCtx);
+                  if (alpha === 1) {
+                    outData[out] = colData[i]; outData[out + 1] = colData[i + 1]; outData[out + 2] = colData[i + 2];
+                  } else {
+                    outData[out] = inpData[i] + (colData[i] - inpData[i]) * alpha;
+                    outData[out + 1] = inpData[i + 1] + (colData[i + 1] - inpData[i + 1]) * alpha;
+                    outData[out + 2] = inpData[i + 2] + (colData[i + 2] - inpData[i + 2]) * alpha;
+                  }
+                  outData[out + 3] = inpData[i + 3];
+                  if (fxStage) engine.fx.pixel(fxStage, outData, out, x + col, gy);
+                }
+              }
             }
           }
           // Scene post runs on the entire cropped grid. Transparent sites can

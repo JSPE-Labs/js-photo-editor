@@ -172,17 +172,56 @@
     if(!Number.isFinite(settings.exposure??0))throw fail('NONFINITE_SCENE',t('scene.color.exposureMustBeFinite.error', null, 'Exposure must be finite'));
     if(settings.effectStrength!==undefined&&settings.effectStrength!==100){const effective=effectiveSettings(settings);assertSettings(effective);T.prepare(effective);B.prepare(effective);Q.prepare(effective);O.prepare(effective);Wheels.prepare(effective);}
   }
+  const toneY0=f32(T.Y[0]),toneY1=f32(T.Y[1]),toneY2=f32(T.Y[2]);
   function evaluateColor(frame,settings={processingModel:model,exposure:0},{storage=frame.colorContract?.storage||'f32',selectionBand=-1}={}){
     const color=assertFrame(frame);assertSettings(settings);const gain=f32(2**(settings.exposure??0)),tone=T.prepare(settings),balance=B.prepare(settings),curves=Q.prepare(settings),oklab=O.prepare(settings,{selection:selectionBand>=0});
     if(!Number.isInteger(selectionBand)||selectionBand < -1||selectionBand>7)throw fail('SCENE_OKLAB_INVALID',t('scene.color.invalidSelectionBand.error', null, 'Invalid selection band'));
     if(!Number.isFinite(gain)||gain===0)throw fail('SCENE_RANGE',t('scene.color.exposureGainOutsideF32Range.error', null, 'Exposure gain outside f32 range'));
-    const data=new Float32Array(frame.data.length);
-    for(let i=0;i<data.length;i++){const v=at(frame,i);if(!Number.isFinite(v)||i%4===3&&(v<0||v>1))throw fail('NONFINITE_SCENE',t('scene.color.invalidSceneValueAlpha.error', null, 'Invalid scene value/alpha'));data[i]=i%4===3||balance?v:f32(v*gain);}
-    if(balance)for(let i=0;i<data.length;i+=4){const rgb=B.apply(balance,data[i],data[i+1],data[i+2]);for(let k=0;k<3;k++)data[i+k]=f32(rgb[k]*gain);}
-    if(tone)for(let i=0;i<data.length;i+=4)data.set(T.apply(tone,data[i],data[i+1],data[i+2]),i);
-    if(curves)for(let i=0;i<data.length;i+=4)data.set(Q.apply(curves,data[i],data[i+1],data[i+2]),i);
-    if(oklab)for(let i=0;i<data.length;i+=4){if(selectionBand>=0){const a=O.selection(oklab,data[i],data[i+1],data[i+2]).alpha[selectionBand];data.set([a,a,a],i);}else data.set(O.apply(oklab,data[i],data[i+1],data[i+2]),i);}
-    const result=store(data,storage);return {...frame,...result,colorContract:{...color,storage:result.storage},computePrecision:'f32',operation:oklab?O.model:curves?Q.model:balance?B.model:tone?T.model:'neutral-exposure-v1'};
+    if(!['f16','f32'].includes(storage))throw fail('INVALID_SCENE_STORAGE',t('scene.color.expectedFloat32InputAndF16F32Policy.error', null, 'Expected Float32 input and f16/f32 policy'));
+    const src=frame.data,len=src.length,isHalf=color.storage==='f16',data=new Float32Array(len);
+    const kernel=oklab?O.createCpuKernel(oklab,{selectionBand}):null;
+    const bm=balance?.matrix;
+    const bm00=bm?bm[0][0]:0,bm01=bm?bm[0][1]:0,bm02=bm?bm[0][2]:0;
+    const bm10=bm?bm[1][0]:0,bm11=bm?bm[1][1]:0,bm12=bm?bm[1][2]:0;
+    const bm20=bm?bm[2][0]:0,bm21=bm?bm[2][1]:0,bm22=bm?bm[2][2]:0;
+    const applyGain=gain!==1;
+    const wantF32=storage==='f32';
+    let min=Infinity,max=-Infinity,negative=0,aboveOne=0;
+    for(let i=0;i<len;i+=4){
+      let r=isHalf?fromHalf(src[i]):src[i],g=isHalf?fromHalf(src[i+1]):src[i+1],b=isHalf?fromHalf(src[i+2]):src[i+2];
+      const a=isHalf?fromHalf(src[i+3]):src[i+3];
+      if(!Number.isFinite(r)||!Number.isFinite(g)||!Number.isFinite(b)||!Number.isFinite(a)||a<0||a>1)throw fail('NONFINITE_SCENE',t('scene.color.invalidSceneValueAlpha.error', null, 'Invalid scene value/alpha'));
+      if(bm){
+        const nr=f32(f32(f32(bm00*r)+f32(bm01*g))+f32(bm02*b));
+        const ng=f32(f32(f32(bm10*r)+f32(bm11*g))+f32(bm12*b));
+        const nb=f32(f32(f32(bm20*r)+f32(bm21*g))+f32(bm22*b));
+        r=f32(nr*gain);g=f32(ng*gain);b=f32(nb*gain);
+      }else if(applyGain){
+        r=f32(r*gain);g=f32(g*gain);b=f32(b*gain);
+      }
+      if(tone){
+        const y=f32(f32(f32(toneY0*r)+f32(toneY1*g))+f32(toneY2*b)),sc=T.gain(tone,y);
+        r=f32(r*sc);g=f32(g*sc);b=f32(b*sc);
+      }
+      if(curves){const rgb=Q.apply(curves,r,g,b);r=rgb[0];g=rgb[1];b=rgb[2];}
+      if(kernel)kernel.apply(r,g,b,data,i);
+      else{data[i]=r;data[i+1]=g;data[i+2]=b;}
+      data[i+3]=a;
+      if(wantF32){
+        const o0=data[i],o1=data[i+1],o2=data[i+2];
+        if(!Number.isFinite(o0)||!Number.isFinite(o1)||!Number.isFinite(o2))throw fail('NONFINITE_SCENE',t('scene.color.sceneContainsNanInfinity.error', null, 'Scene contains NaN/Infinity'));
+        min=Math.min(min,Math.min(Math.min(o0,o1),Math.min(o2,a)));
+        max=Math.max(max,Math.max(Math.max(o0,o1),Math.max(o2,a)));
+        if(o0<0)negative++;if(o0>1)aboveOne++;
+        if(o1<0)negative++;if(o1>1)aboveOne++;
+        if(o2<0)negative++;if(o2>1)aboveOne++;
+        if(a<0)negative++;if(a>1)aboveOne++;
+      }
+    }
+    const result=wantF32
+      ?{data,storage:'f32',storageReason:len>0&&(min<-65504||max>65504)?'half-range-promotion':'requested-f32',range:{samples:len,min,max,negative,aboveOne}}
+      :store(data,storage);
+    return {...frame,...result,colorContract:{...color,storage:result.storage},computePrecision:'f32',operation:oklab?O.model:curves?Q.model:balance?B.model:tone?T.model:'neutral-exposure-v1'};
   }
   // Preview-only card preparation. Range execution writes directly into the
   // job output; its caller owns whole-frame precision planning and storage.
@@ -193,29 +232,45 @@
     const gain=f32(2**(settings.exposure??0)),tone=T.prepare(settings),balance=B.prepare(settings),curves=Q.prepare(settings),oklab=O.prepare(settings,{selection:selectionBand>=0});
     if(!Number.isFinite(gain)||gain===0)throw fail('SCENE_RANGE',t('scene.color.cpuGainRange.error', null, 'Exposure gain outside f32 range'));
     const profile=settings.rawProfile&&raw().prepare(settings.rawProfile,profileSpace,cameraToDWG,settings.profileMix??1);
-    return Object.freeze({profile,extend:settings.rawProfile?.kind==='cube',gain,tone,balance,curves,oklab,lut:prepareLut(settings.lut),lutMix:settings.lutMix??1,selectionBand,operation:oklab?O.model:curves?Q.model:balance?B.model:tone?T.model:'neutral-exposure-v1'});
+    const preparedLut=prepareLut(settings.lut);
+    const neutral=gain===1&&!balance&&!tone&&!curves&&!oklab&&!preparedLut&&!profile;
+    return Object.freeze({profile,extend:settings.rawProfile?.kind==='cube',gain,tone,balance,curves,oklab,lut:preparedLut,lutMix:settings.lutMix??1,selectionBand,neutral,operation:oklab?O.model:curves?Q.model:balance?B.model:tone?T.model:'neutral-exposure-v1'});
+  }
+  function isNeutralCpuCard(prepared){
+    return Boolean(prepared?.neutral);
   }
   function createCpuRange(prepared,inputStorage,profileResidual){
-    const {gain,tone,balance,curves,oklab,lut,lutMix,selectionBand}=prepared,kernel=oklab?O.createCpuKernel(oklab,{selectionBand}):null;
-    const lutScratch=lut?[0,0,0]:null;
+    const {gain,tone,balance,curves,oklab,lut,lutMix,selectionBand,profile}=prepared,kernel=oklab?O.createCpuKernel(oklab,{selectionBand}):null;
+    const lutScratch=lut?[0,0,0]:null,isHalf=inputStorage==='f16',applyGain=gain!==1;
+    const bm=balance?.matrix;
+    const bm00=bm?bm[0][0]:0,bm01=bm?bm[0][1]:0,bm02=bm?bm[0][2]:0;
+    const bm10=bm?bm[1][0]:0,bm11=bm?bm[1][1]:0,bm12=bm?bm[1][2]:0;
+    const bm20=bm?bm[2][0]:0,bm21=bm?bm[2][1]:0,bm22=bm?bm[2][2]:0;
     return function applyRange(input,output,start,end){
       for(let i=start;i<end;i+=4){
-        let r=inputStorage==='f16'?fromHalf(input[i]):input[i],g=inputStorage==='f16'?fromHalf(input[i+1]):input[i+1],b=inputStorage==='f16'?fromHalf(input[i+2]):input[i+2];
-        const alpha=inputStorage==='f16'?fromHalf(input[i+3]):input[i+3];
+        let r=isHalf?fromHalf(input[i]):input[i],g=isHalf?fromHalf(input[i+1]):input[i+1],b=isHalf?fromHalf(input[i+2]):input[i+2];
+        const alpha=isHalf?fromHalf(input[i+3]):input[i+3];
         if(!Number.isFinite(r)||!Number.isFinite(g)||!Number.isFinite(b)||!Number.isFinite(alpha)||alpha<0||alpha>1)throw fail('NONFINITE_SCENE',t('scene.color.createCpuRangeInvalidSceneValueAlpha.error', null, 'Invalid scene value/alpha'));
         if(lut){const rgb=applyLut(lut,r,g,b,lutMix,prepared.extend,lutScratch);r=rgb[0];g=rgb[1];b=rgb[2];}
-        if(balance){const rgb=B.apply(balance,r,g,b);r=rgb[0];g=rgb[1];b=rgb[2];}
-        r=f32(r*gain);g=f32(g*gain);b=f32(b*gain);
-        if(prepared.profile){
-          [r,g,b]=prepared.profile(r,g,b);
+        if(bm){
+          const nr=f32(f32(f32(bm00*r)+f32(bm01*g))+f32(bm02*b));
+          const ng=f32(f32(f32(bm10*r)+f32(bm11*g))+f32(bm12*b));
+          const nb=f32(f32(f32(bm20*r)+f32(bm21*g))+f32(bm22*b));
+          r=nr;g=ng;b=nb;
+        }
+        if(applyGain){r=f32(r*gain);g=f32(g*gain);b=f32(b*gain);}
+        if(profile){
+          [r,g,b]=profile(r,g,b);
           if(profileResidual){
             profileResidual[i]=r-f32(r);profileResidual[i+1]=g-f32(g);profileResidual[i+2]=b-f32(b);
           }
         }
-        if(tone){const rgb=T.apply(tone,r,g,b);r=rgb[0];g=rgb[1];b=rgb[2];}
+        if(tone){
+          const y=f32(f32(f32(toneY0*r)+f32(toneY1*g))+f32(toneY2*b)),sc=T.gain(tone,y);
+          r=f32(r*sc);g=f32(g*sc);b=f32(b*sc);
+        }
         if(curves){const rgb=Q.apply(curves,r,g,b);r=rgb[0];g=rgb[1];b=rgb[2];}
         if(kernel)kernel.apply(r,g,b,output,i);else{output[i]=r;output[i+1]=g;output[i+2]=b;}
-
         output[i+3]=alpha;
       }
     };
@@ -309,6 +364,6 @@
     // This is a display copy with a different contract, not a relabelled scene.
     return {width:frame.width,height:frame.height,data,processingModel:'display-copy-v1',presentation:{version:1,sourceKey:frame.sourceKey||sourceKey(frame.colorContract),coefficientVersion,colorSpace,transfer:'srgb-signed',rgbScale:1,alphaMode:'straight',alphaScale:1,mode}};
   }
-  return {model,rawRecoveryVersion,lut,tone:T,balance:B,curves:Q,oklab:O,wheels:Wheels,coefficientVersion,xyz,inverse,multiply,matrix,transform,encode,decode,toHalf,fromHalf,store,assertFrame,assertSettings,sourceKey,evaluate,evaluateAsync,fx,optics,hasPost,needsFloat,needsFrame,requiresCpu,halo,cropMapper,cropSample,maskSampler,spatialStages,spatialKeys,effectiveSettings,prepareLut,applyLut,prepareCpuCard,createCpuRange,presentation,
+  return {model,rawRecoveryVersion,lut,tone:T,balance:B,curves:Q,oklab:O,wheels:Wheels,coefficientVersion,xyz,inverse,multiply,matrix,transform,encode,decode,toHalf,fromHalf,store,assertFrame,assertSettings,sourceKey,evaluate,evaluateAsync,fx,optics,hasPost,needsFloat,needsFrame,requiresCpu,halo,cropMapper,cropSample,maskSampler,spatialStages,spatialKeys,effectiveSettings,prepareLut,applyLut,prepareCpuCard,isNeutralCpuCard,createCpuRange,presentation,
     capabilities:Object.freeze({model,operations:['neutral','exposure',...T.keys,...B.keys,...spatialKeys,'masks','maskScope','crop','lut','lutMix','effectStrength','saturation','vibrance','colorMixer','wheels','wheelRange','curves','hhRange','effects','film-simulation','optics','u-point','contrastPivot','presentation-srgb','presentation-display-p3'],publicWork:false})};
 });

@@ -224,7 +224,16 @@
     if(meta.bridge)normalization.bridge=meta.bridge;
     return {width:w,height:h,...(flip?{flip}:{}),filters,black,white,wb,camera,cameraToDWG,labMatrix,profile,normalization,active:{left:packet.left_margin,top:packet.top_margin,rawWidth:packet.raw_width}};
   }
-  function packActive(packet,profile){const w=profile.width,h=profile.height,out=new Uint16Array(Math.ceil(w*h/2)*2);for(let y=0;y<h;y++){const offset=(y+profile.active.top)*profile.active.rawWidth+profile.active.left;out.set(packet.data.subarray(offset,offset+w),y*w);}return out;}
+  function packActive(packet,profile){
+    const w=profile.width,h=profile.height,count=w*h;
+    if(profile.active.left===0&&profile.active.top===0&&profile.active.rawWidth===w&&
+       (count&1)===0&&packet.data.length>=count&&(packet.data.byteOffset&3)===0){
+      return packet.data.length===count?packet.data:packet.data.subarray(0,count);
+    }
+    const out=new Uint16Array(Math.ceil(count/2)*2);
+    for(let y=0;y<h;y++){const offset=(y+profile.active.top)*profile.active.rawWidth+profile.active.left;out.set(packet.data.subarray(offset,offset+w),y*w);}
+    return out;
+  }
   // Legacy CPU reference API for diagnostics. Production uses the two GPU passes.
   function highlightBand(p){
     return 2**(Math.ceil(Math.log2(p.white[0]+1))-5);

@@ -53,35 +53,58 @@ function gemm(k,n,fold=false) {
 
 const stripeRows=64;
 const bindingTableSha256='31410d52c53be54a9b60d5c03210ee132161e490c76bce17b628b37637d7e2c7';
-const MAX_DISPATCHES_PER_SUBMIT=24;
+// Universal WDDM TDR safety cap: NEVER submit more than 8 compute dispatches
+// per queue.submit() on any adapter (including unknown/privacy-masked/iGPUs).
+const MAX_DISPATCHES_PER_SUBMIT=8;
 const CONSERVATIVE_DISPATCHES_PER_SUBMIT=8;
 const GPU_INIT_TIMEOUT_MS=15000;
+const GPU_PIPELINE_TIMEOUT_MS=30000;
 const GPU_SUBMIT_TIMEOUT_MS=30000;
 const GPU_MAP_TIMEOUT_MS=60000;
+const GPU_ERROR_SCOPE_TIMEOUT_MS=5000;
 
-export function isIntegratedGpuAdapter(info){
-  if(!info||typeof info!=='object')return false;
-  if(info.isFallbackAdapter)return true;
+export function isKnownDiscreteGpuAdapter(info){
+  if(!info||typeof info!=='object'||info.isFallbackAdapter)return false;
   const vendor=String(info.vendor||'').toLowerCase();
   const desc=String(info.description||'').toLowerCase();
   const arch=String(info.architecture||'').toLowerCase();
   const dev=String(info.device||'').toLowerCase();
   const text=`${vendor} ${desc} ${arch} ${dev}`;
-  if(/\b(nvidia|geforce|rtx|gtx|quadro|tesla|titan)\b/.test(text))return false;
-  if(/\b(rx\s*\d{3,4}|radeon\s+pro|radeon\s+vii|firepro|instinct|w\d{4})\b/.test(text))return false;
-  if(/\barc(?:\(tm\))?\s*(?:[ab][357]\d{2}|pro\s*[ab]?\d{2,3})\b/.test(text))return false;
-  if(/\b(intel|uhd|iris|hd\s*graphics|xe\s*graphics|arc\(tm\)\s*graphics|alder|raptor|meteor|lunar|arrow|tiger|ice|comet|coffee)\b/.test(text))return true;
+  // Integrated NVIDIA Tegra SoCs must NOT be classified as desktop discrete GPUs.
+  if(/\btegra\b/.test(text))return false;
+  if(/\b(geforce|rtx|gtx|quadro|tesla|titan)\b/.test(text))return true;
+  if(/\bnvidia\b/.test(text)&&!/\b(tegra|integrated|mobile\s*soc)\b/.test(text))return true;
+  if(/\b(rx\s*\d{3,4}|radeon\s+pro|radeon\s+vii|firepro|instinct|w\d{4})\b/.test(text))return true;
+  if(/\barc(?:\(tm\))?\s*(?:[ab][357]\d{2}|pro\s*[ab]?\d{2,3})\b/.test(text))return true;
+  return false;
+}
+
+export function isIntegratedGpuAdapter(info){
+  if(!info||typeof info!=='object')return true;
+  if(info.isFallbackAdapter)return true;
+  if(isKnownDiscreteGpuAdapter(info))return false;
+  const vendor=String(info.vendor||'').toLowerCase();
+  const desc=String(info.description||'').toLowerCase();
+  const arch=String(info.architecture||'').toLowerCase();
+  const dev=String(info.device||'').toLowerCase();
+  const text=`${vendor} ${desc} ${arch} ${dev}`;
+  if(/\b(tegra|intel|uhd|iris|hd\s*graphics|xe\s*graphics|arc\(tm\)\s*graphics|alder|raptor|meteor|lunar|arrow|tiger|ice|comet|coffee)\b/.test(text))return true;
   if(/\b(amd|radeon|ati)\b/.test(text)){
     if(/radeon\(tm\)\s*graphics|\bradeon\s+graphics\b|\bvega\s*\d|\b[678]\d0m\b|\b(cezanne|rembrandt|phoenix|hawk\s*point|strix|renoir|lucienne|barcelo|mendocino|picasso|raven)\b/.test(text))return true;
     // Generic AMD adapter with no discrete RX/Pro model identifier is treated conservatively as iGPU.
     if(!desc||desc==='amd'||/^amd\s+radeon(?:\(tm\))?\s*graphics?$/i.test(desc.trim()))return true;
   }
-  if(/\b(microsoft\s+basic|warp|swiftshader|llvmpipe|qualcomm|adreno|mali)\b/.test(text))return true;
-  return false;
+  if(/\b(microsoft\s+basic|warp|swiftshader|llvmpipe|qualcomm|adreno|mali|apple)\b/.test(text))return true;
+  // Unknown / privacy-masked / unrecognized adapters are treated conservatively as integrated/constrained.
+  return true;
 }
 
 export function selectDispatchChunkSize(mode,adapterInfo){
-  if(mode==='mini'||mode==='nano'||isIntegratedGpuAdapter(adapterInfo))return CONSERVATIVE_DISPATCHES_PER_SUBMIT;
+  // Enforce <= 8 dispatches/submit across all modes and adapters, including
+  // unknown/unrecognized/privacy-masked adapters (strict cross-iGPU TDR protection).
+  if(mode==='mini'||mode==='nano'||!isKnownDiscreteGpuAdapter(adapterInfo)||isIntegratedGpuAdapter(adapterInfo)){
+    return CONSERVATIVE_DISPATCHES_PER_SUBMIT;
+  }
   return MAX_DISPATCHES_PER_SUBMIT;
 }
 
@@ -89,6 +112,7 @@ function withTimeout(promise,ms,message,code){
   let timer;
   const timeout=new Promise((_,reject)=>{
     timer=setTimeout(()=>reject(Object.assign(Error(message),{code})),ms);
+    timer.unref?.();
   });
   return Promise.race([promise,timeout]).finally(()=>clearTimeout(timer));
 }
@@ -140,6 +164,7 @@ export class WebDirectMixedAinr {
     this.pending=new Map();
     this.parameterBytes=0;
     this.closed=false;
+    this.lastBuildMetrics=null;
   }
   add_tensor(name,bytes,binding){
     const spec=this.specs.get(name);
@@ -166,7 +191,9 @@ export class WebDirectMixedAinr {
       const d=await withTimeout(devicePromise,GPU_INIT_TIMEOUT_MS,'WebGPU requestDevice timed out','WEB_NR_GPU_TIMEOUT');
       if(this.closed){d.destroy();throw Error('Mixed session closed');}
       this.device=d;
+      this.adapterInfo=adapter.info||null;
       this.maxDispatchesPerSubmit=selectDispatchChunkSize(this.mode,adapter.info);
+      this.pipelineCompileConcurrency=isKnownDiscreteGpuAdapter(adapter.info)?4:2;
       this.engine=createEngine(d,this);
       await this.engine.uploadWeights();
       this.pending.clear();
@@ -179,13 +206,13 @@ export class WebDirectMixedAinr {
         adapterInfo:{vendor,architecture,description}});
     }catch(error){this.free();throw error;}
   }
-  async infer_tile(input,height,width){
+  async infer_tile(input,height,width,options={}){
     if(!this.engine||this.pending.size||this.busy||this.closed)throw Error('Mixed session unavailable');
     if(![height,width].every(n=>Number.isSafeInteger(n)&&n>=4&&n%4===0)||
        !(input instanceof Float32Array)||input.length!==height*width*8||!input.every(Number.isFinite))
       throw Error('Expected finite aligned NCHW8 tile');
     this.busy=true;
-    try{return await this.engine.infer(input,height,width);}
+    try{return await this.engine.infer(input,height,width,options);}
     catch(error){this.free();throw error;}
     finally{this.busy=false;}
   }
@@ -202,7 +229,8 @@ export class WebDirectMixedAinr {
 export {WebDirectMixedAinr as WebMixedAinr};
 
 function createEngine(d,session) {
-  let failure,plan,weightBytes=0;
+  let failure,plan,weightBytes=0,buildGen=0;
+  let inferChain=Promise.resolve();
   let rejectLost;
   const lostPromise=new Promise((_,reject)=>{rejectLost=reject;});
   lostPromise.catch(()=>{});
@@ -212,6 +240,11 @@ function createEngine(d,session) {
     rejectLost(failure);
   });
   const U=GPUBufferUsage,pipelines=new Map(),weights=new Map();
+  function invalidatePlan(target=plan){
+    if(!target)return;
+    if(plan===target)plan=null;
+    try{target.free();}catch{}
+  }
   function checkSize(size,total){
     if(!Number.isSafeInteger(size)||size<=0||size>d.limits.maxStorageBufferBindingSize||
        size>d.limits.maxBufferSize||total>session.workingBudgetBytes)
@@ -219,12 +252,43 @@ function createEngine(d,session) {
   }
   async function checked(fn){
     if(failure)throw failure;
+    if(session.closed)throw Error('Mixed session closed');
     d.pushErrorScope('out-of-memory');
     d.pushErrorScope('validation');
-    try{fn();}
-    finally{
-      const error=await d.popErrorScope(),oom=await d.popErrorScope();
-      if(error||oom||failure||session.closed)throw Error((error||oom||failure)?.message||'Mixed session closed');
+    let bodyError=null;
+    try{await fn();}
+    catch(err){bodyError=err;}
+    // Issue both popErrorScope() calls upfront so a failure in one never leaks
+    // the second scope, and race against bounded timeout + device.lost so a
+    // hung driver can NEVER deadlock cleanup.
+    let pVal,pOom;
+    try{pVal=Promise.resolve(d.popErrorScope());}catch(err){pVal=Promise.reject(err);}
+    try{pOom=Promise.resolve(d.popErrorScope());}catch(err){pOom=Promise.reject(err);}
+    pVal.catch(()=>{});
+    pOom.catch(()=>{});
+    const scopeTimeoutMs=Number.isFinite(session.errorScopeTimeoutMs)&&session.errorScopeTimeoutMs>0
+      ? session.errorScopeTimeoutMs : GPU_ERROR_SCOPE_TIMEOUT_MS;
+    let settled;
+    try{
+      settled=await withTimeout(
+        Promise.race([Promise.allSettled([pVal,pOom]),lostPromise]),
+        scopeTimeoutMs,
+        'Direct WebGPU popErrorScope timed out',
+        'WEB_NR_GPU_TIMEOUT'
+      );
+    }catch(scopeErr){
+      if(!failure)failure=scopeErr;
+      try{session.free();}catch{}
+      if(bodyError)throw bodyError;
+      throw scopeErr;
+    }
+    if(bodyError)throw bodyError;
+    const valErr=settled?.[0]?.status==='fulfilled'?settled[0].value:settled?.[0]?.reason;
+    const oomErr=settled?.[1]?.status==='fulfilled'?settled[1].value:settled?.[1]?.reason;
+    if(valErr||oomErr||failure||session.closed){
+      const err=valErr||oomErr||failure;
+      if(err&&!failure)failure=err instanceof Error?err:Error(err.message||String(err));
+      throw Object.assign(Error(err?.message||'Mixed session closed'),{code:err?.code||'WEB_NR_GPU_ERROR'});
     }
   }
   function upload(data,label) {
@@ -243,9 +307,69 @@ function createEngine(d,session) {
       for(const [name,data] of session.pending)weights.set(name,{buffer:upload(data,name)});
     });
   }
+  async function compileMissingPipelines(ops,signal){
+    const pending=[];
+    const seen=new Set();
+    for(const {label,code} of ops){
+      if(!pipelines.has(code)&&!seen.has(code)){
+        seen.add(code);
+        pending.push({label,code});
+      }
+    }
+    if(!pending.length)return 0;
+    const myGen=++buildGen;
+    const concurrency=Math.max(1,session.pipelineCompileConcurrency||4);
+    const addedCodes=[];
+    const compileTimeoutMs=Number.isFinite(session.pipelineTimeoutMs)&&session.pipelineTimeoutMs>0
+      ? session.pipelineTimeoutMs : GPU_PIPELINE_TIMEOUT_MS;
+    const abortError=()=>Object.assign(Error('Direct WebGPU pipeline compilation aborted'),{name:'AbortError',code:'ABORTED'});
+    const compileOne=async({label,code})=>{
+      if(signal?.aborted)throw abortError();
+      if(failure||session.closed||myGen!==buildGen)throw failure||Error('Mixed session closed');
+      const module=d.createShaderModule({code,label});
+      let pipe;
+      if(typeof d.createComputePipelineAsync==='function'){
+        const p=Promise.resolve(d.createComputePipelineAsync({label,layout:'auto',compute:{module,entryPoint:'main'}}));
+        p.catch(()=>{});
+        pipe=await withTimeout(Promise.race([p,lostPromise]),compileTimeoutMs,
+          'Direct WebGPU pipeline compilation timed out','WEB_NR_GPU_TIMEOUT');
+      }else{
+        pipe=d.createComputePipeline({label,layout:'auto',compute:{module,entryPoint:'main'}});
+      }
+      if(signal?.aborted)throw abortError();
+      if(failure||session.closed||myGen!==buildGen)throw failure||Error('Mixed session closed');
+      return {code,pipe};
+    };
+    try{
+      for(let i=0;i<pending.length;i+=concurrency){
+        if(signal?.aborted)throw abortError();
+        if(failure||session.closed||myGen!==buildGen)throw failure||Error('Mixed session closed');
+        const batch=pending.slice(i,i+concurrency);
+        const results=await Promise.allSettled(batch.map(compileOne));
+        let firstErr=null;
+        for(const r of results){
+          if(r.status==='rejected'){
+            if(!firstErr)firstErr=r.reason;
+          }else if(r.value){
+            pipelines.set(r.value.code,r.value.pipe);
+            addedCodes.push(r.value.code);
+          }
+        }
+        if(firstErr)throw firstErr;
+      }
+      return addedCodes.length;
+    }catch(error){
+      // Clear partial pipelines added during a failed/aborted build so retries start clean.
+      for(const code of addedCodes)pipelines.delete(code);
+      buildGen++;
+      throw error;
+    }
+  }
   // First describe every live allocation, including the unique stripe
-  // dimensions. Only materialize GPU buffers once the entire plan fits.
-  function build(height,width) {
+  // dimensions. Compile missing pipelines concurrently via createComputePipelineAsync,
+  // and materialize GPU buffers once the entire plan fits.
+  async function build(height,width,signal) {
+    const buildStart=performance.now();
     const ops=[],buffers=[],dimensions=new Map();
     let bytes=weightBytes;
     function alloc(label,size,usage=U.STORAGE,data){
@@ -523,69 +647,122 @@ function createEngine(d,session) {
     spatial('tail',v,output,32,4,'tail');
     const free=()=>buffers.forEach(slot=>slot.buffer?.destroy());
     try{
-      for(const slot of buffers){
-        const {label,size,usage,data}=slot;
-        slot.buffer=data?upload(data,label):d.createBuffer({size,usage,label});
-      }
-      const commands=ops.map(({label,code,entries,x,y})=>{
-        if(!pipelines.has(code)){
-          const module=d.createShaderModule({code,label});
-          pipelines.set(code,d.createComputePipeline({label,layout:'auto',compute:{module,entryPoint:'main'}}));
+      // Compile all unique pipelines in bounded parallel async batches first.
+      const compiledShaderCount=await compileMissingPipelines(ops,signal);
+      let commands;
+      await checked(()=>{
+        for(const slot of buffers){
+          const {label,size,usage,data}=slot;
+          slot.buffer=data?upload(data,label):d.createBuffer({size,usage,label});
         }
-        const pipe=pipelines.get(code);
-        for(const {resource} of entries)resource.buffer=resource.buffer.buffer;
-        const group=d.createBindGroup({layout:pipe.getBindGroupLayout(0),entries});
-        return {pipe,group,x,y};
+        commands=ops.map(({code,entries,x,y})=>{
+          const pipe=pipelines.get(code);
+          for(const {resource} of entries)resource.buffer=resource.buffer.buffer;
+          const group=d.createBindGroup({layout:pipe.getBindGroupLayout(0),entries});
+          return {pipe,group,x,y};
+        });
       });
-      return {height,width,input:input.buffer,output:output.buffer,read:read.buffer,commands,free};
+      session.lastBuildMetrics={
+        height,width,
+        compiledShaderCount,
+        totalUniqueShaders:pipelines.size,
+        dispatchCount:commands.length,
+        pipelineBuildMs:performance.now()-buildStart,
+      };
+      return {height,width,shapeKey:`${height}x${width}`,input:input.buffer,output:output.buffer,read:read.buffer,commands,free};
     }catch(error){free();throw error;}
   }
-  async function infer(x,height,width) {
-    await checked(()=>{
-      if(plan?.height!==height||plan?.width!==width){
-        plan?.free();
-        plan=build(height,width);
-      }
-      d.queue.writeBuffer(plan.input,0,x);
-    });
-    const {output,read,commands}=plan;
-    const chunkSize=Math.max(1,session.maxDispatchesPerSubmit||MAX_DISPATCHES_PER_SUBMIT);
-    // Submit compute dispatches in bounded chunks so WDDM can preempt between
-    // command buffers instead of holding the GPU in one monolithic pass.
-    for(let offset=0;offset<commands.length;offset+=chunkSize){
-      if(session.closed||failure)throw failure||Error('Mixed session closed');
-      const end=Math.min(offset+chunkSize,commands.length);
-      const isLast=end===commands.length;
-      await checked(()=>{
-        const e=d.createCommandEncoder(),pass=e.beginComputePass();
-        for(let i=offset;i<end;i++){
-          const op=commands[i];
-          pass.setPipeline(op.pipe);pass.setBindGroup(0,op.group);pass.dispatchWorkgroups(op.x,op.y);
-        }
-        pass.end();
-        if(isLast)e.copyBufferToBuffer(output,0,read,0,output.size);
-        d.queue.submit([e.finish()]);
-      });
-      if(!isLast){
-        const done=d.queue.onSubmittedWorkDone();
-        done.catch(()=>{});
-        await withTimeout(Promise.race([done,lostPromise]),GPU_SUBMIT_TIMEOUT_MS,
-          'Direct WebGPU chunk timed out','WEB_NR_GPU_TIMEOUT');
-      }
+  async function runInferExclusive(x,height,width,signal) {
+    if(signal?.aborted)throw Object.assign(Error('Direct WebGPU inference aborted'),{name:'AbortError',code:'ABORTED'});
+    if(failure||session.closed)throw failure||Error('Mixed session closed');
+    if(plan?.height!==height||plan?.width!==width){
+      invalidatePlan(plan);
+      plan=await build(height,width,signal);
     }
-    const mapped=read.mapAsync(GPUMapMode.READ);
-    mapped.catch(()=>{});
-    await withTimeout(Promise.race([mapped,lostPromise]),GPU_MAP_TIMEOUT_MS,
-      'Direct WebGPU mapAsync timed out','WEB_NR_GPU_TIMEOUT');
+    const currentPlan=plan;
+    const {output,read,commands}=currentPlan;
+    if(!(x instanceof Float32Array)||x.byteLength!==currentPlan.input.size){
+      invalidatePlan(currentPlan);
+      throw Object.assign(Error('Direct WebGPU input buffer size mismatch'),{code:'WEB_NR_INPUT_SIZE'});
+    }
+    // Strictly enforce <= 8 dispatches/submit on every adapter to prevent WDDM TDR.
+    const chunkSize=Math.max(1,Math.min(CONSERVATIVE_DISPATCHES_PER_SUBMIT,session.maxDispatchesPerSubmit||CONSERVATIVE_DISPATCHES_PER_SUBMIT));
+    const submitTimeoutMs=Number.isFinite(session.submitTimeoutMs)&&session.submitTimeoutMs>0
+      ? session.submitTimeoutMs : GPU_SUBMIT_TIMEOUT_MS;
+    const mapTimeoutMs=Number.isFinite(session.mapTimeoutMs)&&session.mapTimeoutMs>0
+      ? session.mapTimeoutMs : GPU_MAP_TIMEOUT_MS;
+    const submitChunk=(offset,end,isLast)=>{
+      const e=d.createCommandEncoder(),pass=e.beginComputePass();
+      for(let i=offset;i<end;i++){
+        const op=commands[i];
+        pass.setPipeline(op.pipe);pass.setBindGroup(0,op.group);pass.dispatchWorkgroups(op.x,op.y);
+      }
+      pass.end();
+      if(isLast)e.copyBufferToBuffer(output,0,read,0,output.size);
+      d.queue.submit([e.finish()]);
+    };
+    // Wrap upload + ALL chunked submits in ONE lightweight outer validation+OOM
+    // error scope on EVERY tile (Tile 1 AND Tile 2+), avoiding per-chunk scope
+    // overhead while never silently dropping validation/OOM errors on Tile 2+.
     try{
+      await checked(async()=>{
+        if(signal?.aborted)throw Object.assign(Error('Direct WebGPU inference aborted'),{name:'AbortError',code:'ABORTED'});
+        d.queue.writeBuffer(currentPlan.input,0,x);
+        for(let offset=0;offset<commands.length;offset+=chunkSize){
+          if(signal?.aborted)throw Object.assign(Error('Direct WebGPU inference aborted'),{name:'AbortError',code:'ABORTED'});
+          if(session.closed||failure)throw failure||Error('Mixed session closed');
+          const end=Math.min(offset+chunkSize,commands.length);
+          const isLast=end===commands.length;
+          submitChunk(offset,end,isLast);
+          if(!isLast){
+            const done=d.queue.onSubmittedWorkDone();
+            done.catch(()=>{});
+            await withTimeout(Promise.race([done,lostPromise]),submitTimeoutMs,
+              'Direct WebGPU chunk timed out','WEB_NR_GPU_TIMEOUT');
+          }
+        }
+      });
+    }catch(error){
+      invalidatePlan(currentPlan);
+      throw error;
+    }
+    // Guard mapAsync timeout so a timed-out readback can never leave plan.read
+    // mapped/poisoned for subsequent tiles.
+    let mapCompleted=false;
+    let mapTimedOut=false;
+    const mapped=Promise.resolve(read.mapAsync(GPUMapMode.READ));
+    mapped.then(()=>{
+      mapCompleted=true;
+      if(mapTimedOut){
+        try{read.unmap();}catch{}
+        try{read.destroy();}catch{}
+      }
+    },()=>{});
+    try{
+      await withTimeout(Promise.race([mapped,lostPromise]),mapTimeoutMs,
+        'Direct WebGPU mapAsync timed out','WEB_NR_GPU_TIMEOUT');
       if(failure||session.closed)throw failure||Error('Mixed session closed');
       return new Float32Array(read.getMappedRange().slice(0));
+    }catch(error){
+      if(error?.code==='WEB_NR_GPU_TIMEOUT'&&!mapCompleted)mapTimedOut=true;
+      invalidatePlan(currentPlan);
+      throw error;
     }finally{
-      try{read.unmap();}catch{}
+      if(mapCompleted){
+        try{read.unmap();}catch{}
+      }
     }
   }
+  function infer(x,height,width,{signal}={}) {
+    // Serialize infer() per engine instance with a single-flight chain so
+    // overlapping calls can NEVER destroy or corrupt shared plan GPU buffers.
+    const run=inferChain.then(()=>runInferExclusive(x,height,width,signal));
+    inferChain=run.catch(()=>{});
+    return run;
+  }
   function free(){
-    plan?.free();plan=null;
+    buildGen++;
+    invalidatePlan(plan);
     for(const {buffer} of weights.values())buffer.destroy();
     weights.clear();pipelines.clear();
   }

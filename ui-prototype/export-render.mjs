@@ -21,6 +21,7 @@ export async function renderPixels(source,settings,{engine,geometry,TileRenderer
       exportLimitsFor({width:target[0],height:target[1],format,bits,colorMode:normalized.mode,runtimeBudgetBytes}).ok;
     assertExportLimits({width:streamDown?target[0]:width,height:streamDown?target[1]:height,format,bits,colorMode:normalized.mode,runtimeBudgetBytes});
     const ArrayType=normalized.mode==='linear'?Float32Array:bits===16?Uint16Array:Uint8Array,convert=ExportColor.converter(normalized,bits);
+    const fastSrgb=normalized.mode==='sdr'&&normalized.gamut==='srgb',factor=bits===16?257:1;
     const resampler=streamDown?createStreamingResampler(width,height,target[0],target[1],ArrayType,normalized):null;
     const pixels=resampler?null:new ArrayType(width*height*4);
     let processed=0;
@@ -28,17 +29,32 @@ export async function renderPixels(source,settings,{engine,geometry,TileRenderer
       if(cancelled())throw new DOMException(t('export.render.cancelled', null, '내보내기를 취소했습니다.'),'AbortError');
       const rows=Math.min(256,height-y),columns=Math.min(256,width-x);
       const frame=await renderer.renderPrepared(plan,{region:{x,y,width:columns,height:rows},width:columns,height:rows},cancelled);
+      const src=frame.data;
       if(resampler){
-        const scratch=resampler.tileScratch;
-        for(let row=0;row<rows;row++){
-          const from=row*columns*4;
-          for(let i=0;i<columns*4;i+=4)convert(frame.data[from+i],frame.data[from+i+1],frame.data[from+i+2],frame.data[from+i+3],scratch,from+i);
+        const scratch=resampler.tileScratch,total=rows*columns*4;
+        if(fastSrgb){
+          if(factor===1){
+            for(let i=0;i<total;i++){const v=src[i];scratch[i]=Number.isFinite(v)?(v<=0?0:v>=255?255:Math.round(v)):0;}
+          }else{
+            for(let i=0;i<total;i++){const v=src[i];scratch[i]=Number.isFinite(v)?(v<=0?0:v>=255?65535:Math.round(v*factor)):0;}
+          }
+        }else{
+          for(let i=0;i<total;i+=4)convert(src[i],src[i+1],src[i+2],src[i+3],scratch,i);
         }
         resampler.pushTile(x,y,columns,rows,scratch);
+      }else if(fastSrgb){
+        for(let row=0;row<rows;row++){
+          const from=row*columns*4,to=((y+row)*width+x)*4,len=columns*4;
+          if(factor===1){
+            for(let i=0;i<len;i++){const v=src[from+i];pixels[to+i]=Number.isFinite(v)?(v<=0?0:v>=255?255:Math.round(v)):0;}
+          }else{
+            for(let i=0;i<len;i++){const v=src[from+i];pixels[to+i]=Number.isFinite(v)?(v<=0?0:v>=255?65535:Math.round(v*factor)):0;}
+          }
+        }
       }else{
         for(let row=0;row<rows;row++){
           const from=row*columns*4,to=((y+row)*width+x)*4;
-          for(let i=0;i<columns*4;i+=4)convert(frame.data[from+i],frame.data[from+i+1],frame.data[from+i+2],frame.data[from+i+3],pixels,to+i);
+          for(let i=0;i<columns*4;i+=4)convert(src[from+i],src[from+i+1],src[from+i+2],src[from+i+3],pixels,to+i);
         }
       }
       processed+=columns*rows;progress(processed/(width*height));

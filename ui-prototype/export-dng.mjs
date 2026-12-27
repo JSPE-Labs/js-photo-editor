@@ -58,14 +58,34 @@ export function dng(pixels,width,height,{bitDepth,compression,effort=6},color,me
   const floating=bitDepth===32,compressed=compression==='deflate',size=bitDepth/8;
   const predictor3=floating&&compressed;
   const rows=Math.min(16,height),stride=width*3*size,counts=[],strips=[];
-  const f32One=predictor3?new Float32Array(1):null;
-  const u8One=predictor3?new Uint8Array(f32One.buffer):null;
-  const hostLE=predictor3?new Uint8Array(Uint16Array.of(1).buffer)[0]===1:true;
-  const rowPlane=predictor3?new Uint8Array(stride):null;
-  function writeRGB(view,y,length){
+  const hostLE=new Uint8Array(Uint16Array.of(1).buffer)[0]===1;
+  const bits=new Uint32Array(pixels.buffer,pixels.byteOffset,pixels.length);
+  function writeRGB(target,offset,y,rowCount){
+    const length=rowCount*stride,pixelCount=rowCount*width;
     let src=y*width*4;
+    if(floating&&hostLE&&((target.byteOffset+offset)&3)===0){
+      const dst=new Uint32Array(target.buffer,target.byteOffset+offset,length>>>2);
+      for(let p=0,at=0;p<pixelCount;p++,src+=4,at+=3){
+        const v0=bits[src],v1=bits[src+1],v2=bits[src+2];
+        if((v0&0x7f800000)===0x7f800000||(v1&0x7f800000)===0x7f800000||(v2&0x7f800000)===0x7f800000)throw Error('Nonfinite DNG pixel');
+        dst[at]=v0;dst[at+1]=v1;dst[at+2]=v2;
+      }
+      return;
+    }
+    if(!floating&&hostLE&&((target.byteOffset+offset)&1)===0){
+      const dst=new Uint16Array(target.buffer,target.byteOffset+offset,length>>>1);
+      for(let p=0,at=0;p<pixelCount;p++,src+=4,at+=3){
+        const r=pixels[src],g=pixels[src+1],b=pixels[src+2];
+        if(!Number.isFinite(r)||!Number.isFinite(g)||!Number.isFinite(b))throw Error('Nonfinite DNG pixel');
+        dst[at]=Math.round((r<=0?0:r>=1?1:r)*65535);
+        dst[at+1]=Math.round((g<=0?0:g>=1?1:g)*65535);
+        dst[at+2]=Math.round((b<=0?0:b>=1?1:b)*65535);
+      }
+      return;
+    }
+    const view=new DataView(target.buffer,target.byteOffset+offset,length);
     for(let at=0;at<length;src++){
-      if(src%4===3)continue;
+      if((src&3)===3)continue;
       const value=pixels[src];
       if(!Number.isFinite(value))throw Error('Nonfinite DNG pixel');
       if(floating)view.setFloat32(at,value,true);
@@ -76,39 +96,29 @@ export function dng(pixels,width,height,{bitDepth,compression,effort=6},color,me
   // TIFF Technical Note 3 / DNG 1.4 Predictor 3: big-endian byte-plane split
   // per row followed by horizontal byte differencing with stride = SamplesPerPixel (3).
   function writePredictor3(out,yStart,rowCount){
-    const samplesPerRow=width*3;
+    const samplesPerRow=width*3,s2=samplesPerRow*2,s3=samplesPerRow*3;
     for(let r=0;r<rowCount;r++){
       let src=(yStart+r)*width*4;
-      for(let x=0,idx=0;x<width;x++,src+=4){
-        for(let c=0;c<3;c++,idx++){
-          const value=pixels[src+c];
-          if(!Number.isFinite(value))throw Error('Nonfinite DNG pixel');
-          f32One[0]=value;
-          if(hostLE){
-            rowPlane[idx]=u8One[3];
-            rowPlane[samplesPerRow+idx]=u8One[2];
-            rowPlane[2*samplesPerRow+idx]=u8One[1];
-            rowPlane[3*samplesPerRow+idx]=u8One[0];
-          }else{
-            rowPlane[idx]=u8One[0];
-            rowPlane[samplesPerRow+idx]=u8One[1];
-            rowPlane[2*samplesPerRow+idx]=u8One[2];
-            rowPlane[3*samplesPerRow+idx]=u8One[3];
-          }
-        }
-      }
       const rowOff=r*stride;
-      out[rowOff]=rowPlane[0];out[rowOff+1]=rowPlane[1];out[rowOff+2]=rowPlane[2];
-      for(let i=3;i<stride;i++)out[rowOff+i]=(rowPlane[i]-rowPlane[i-3])&0xff;
+      const p0=rowOff,p1=rowOff+samplesPerRow,p2=rowOff+s2,p3=rowOff+s3;
+      for(let x=0,idx=0;x<width;x++,src+=4,idx+=3){
+        const v0=bits[src],v1=bits[src+1],v2=bits[src+2];
+        if((v0&0x7f800000)===0x7f800000||(v1&0x7f800000)===0x7f800000||(v2&0x7f800000)===0x7f800000)throw Error('Nonfinite DNG pixel');
+        out[p0+idx]=v0>>>24;out[p1+idx]=(v0>>>16)&255;out[p2+idx]=(v0>>>8)&255;out[p3+idx]=v0&255;
+        out[p0+idx+1]=v1>>>24;out[p1+idx+1]=(v1>>>16)&255;out[p2+idx+1]=(v1>>>8)&255;out[p3+idx+1]=v1&255;
+        out[p0+idx+2]=v2>>>24;out[p1+idx+2]=(v2>>>16)&255;out[p2+idx+2]=(v2>>>8)&255;out[p3+idx+2]=v2&255;
+      }
+      for(let i=stride-1;i>=3;i--)out[rowOff+i]=(out[rowOff+i]-out[rowOff+i-3])&0xff;
     }
   }
   const scratch=compressed?new Uint8Array(rows*stride):null;
+  const zLevel=Math.round(effort*.9);
   for(let y=0;y<height;y+=rows){
     const rowCount=Math.min(rows,height-y),length=rowCount*stride;
     if(compressed){
       if(predictor3)writePredictor3(scratch,y,rowCount);
-      else writeRGB(new DataView(scratch.buffer),y,length);
-      const strip=zlibSync(scratch.subarray(0,length),{level:Math.round(effort*.9)});
+      else writeRGB(scratch,0,y,rowCount);
+      const strip=zlibSync(scratch.subarray(0,length),{level:zLevel});
       strips.push(strip);
       counts.push(strip.length);
     }else counts.push(length);
@@ -133,7 +143,7 @@ export function dng(pixels,width,height,{bitDepth,compression,effort=6},color,me
   const {out,offsets}=directory(tags,counts);
   offsets.forEach((offset,i)=>{
     if(compressed)out.set(strips[i],offset);
-    else writeRGB(new DataView(out.buffer,offset,counts[i]),i*rows,counts[i]);
+    else writeRGB(out,offset,i*rows,Math.min(rows,height-i*rows));
   });
   return out;
 }

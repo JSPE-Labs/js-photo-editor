@@ -427,22 +427,36 @@
     const p=o.lensfun?(o.profile===undefined||stale?profile(match(meta,database,o.lensId),meta):o.profile):null;
     const theta=(o.tilt||0)*Math.PI/180,c=Math.cos(theta),s=Math.sin(theta);
     const matrix=[c,s*h/w,0,-s*w/h,c,0,(o.horizontal||0)*.006,(o.vertical||0)*.006,1];
+    const m0=matrix[0],m1=matrix[1],m3=matrix[3],m4=matrix[4],m6=matrix[6],m7=matrix[7];
+    const pd=p?.d||null,pt=p?.t||null,pv=p?.v||null;
+    const distCoef=(o.distortion||0)*.002,vigCoef=(o.vignetting||0)*.01;
+    const hasDist=!!(pd||distCoef),hasTca=!!pt,hasVig=!!(pv||vigCoef);
+    const hasNonAffine=!!(pd||pt||distCoef||m6||m7);
+    const hasDefringe=!!(o.ca||o.purple||o.green);
     const diagonal=Math.hypot(w,h),ratio=p?.ratio||1,radial=Math.hypot(p?.aspect||1.5,1);
+    const halfW=w/2,halfH=h/2;
     let fit=1;
     // Keep public map() results independent. Synchronous inner loops borrow
     // one coordinate block per prepared warp, even across successive tiles.
     const scratch={xs:[0,0,0],ys:[0,0,0],gain:1};
-    function map(x,y,out={xs:[],ys:[]}){
-      const a=((2*x+1)/w-1)*fit,b=((2*y+1)/h-1)*fit,z=1+matrix[6]*a+matrix[7]*b;
-      const dx=(matrix[0]*a+matrix[1]*b)/z,dy=(matrix[3]*a+matrix[4]*b)/z;
+    function map(x,y,out={xs:[0,0,0],ys:[0,0,0]}){
+      const a=((2*x+1)/w-1)*fit,b=((2*y+1)/h-1)*fit,z=1+m6*a+m7*b;
+      const dx=(m0*a+m1*b)/z,dy=(m3*a+m4*b)/z;
       const r=Math.hypot(dx*w,dy*h)/diagonal,q=r*ratio*radial;
-      const scale=distortion(p?.d,q)*(1+(o.distortion||0)*.002*r*r);
-      for(let k=0;k<3;k++){
-        const factor=tca(p?.t,q,k);
-        out.xs[k]=(1+dx*scale*factor)*w/2-.5;
-        out.ys[k]=(1+dy*scale*factor)*h/2-.5;
+      const scale=hasDist?distortion(pd,q)*(1+distCoef*r*r):1;
+      const xs=out.xs,ys=out.ys;
+      if(hasTca){
+        const sx=dx*scale,sy=dy*scale;
+        const f0=tca(pt,q,0),f2=tca(pt,q,2);
+        xs[0]=(1+sx*f0)*halfW-.5;ys[0]=(1+sy*f0)*halfH-.5;
+        xs[1]=(1+sx)*halfW-.5;ys[1]=(1+sy)*halfH-.5;
+        xs[2]=(1+sx*f2)*halfW-.5;ys[2]=(1+sy*f2)*halfH-.5;
+      }else{
+        const gx=(1+dx*scale)*halfW-.5,gy=(1+dy*scale)*halfH-.5;
+        xs[0]=gx;xs[1]=gx;xs[2]=gx;
+        ys[0]=gy;ys[1]=gy;ys[2]=gy;
       }
-      out.gain=vignette(p?.v,r*ratio*scale)*2**((o.vignetting||0)*.01*r*r);
+      out.gain=hasVig?vignette(pv,r*ratio*scale)*2**(vigCoef*r*r):1;
       return out;
     }
     // Bound all three channels on all four edges. The inverse mapping keeps
@@ -456,7 +470,7 @@
       if(extent<=1.000001)break;
       fit*=Math.max(.75,1/extent)*.9999;
     }
-    return {map,matrix,fit,w,h,o,scratch};
+    return {map,matrix,fit,w,h,o,scratch,hasTca,hasNonAffine,hasDefringe};
   }
   function defringe(rgb,edge,o){
     const [r,g,b]=rgb,mean=(r+g+b)/3;
@@ -466,43 +480,156 @@
     return rgb.map(v=>v+(mean-v)*a);
   }
   function bounds(ctx,box){
+    const x0=box.x,y0=box.y,bw=box.width,bh=box.height;
+    const x1=x0+bw-1,y1=y0+bh-1;
+    const scratch=ctx.scratch,map=ctx.map;
     let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
-    for(let y=box.y;y<box.y+box.height;y++)for(let x=box.x;x<box.x+box.width;x++){
-      const m=ctx.map(x,y,ctx.scratch);
-      l=Math.min(l,...m.xs);r=Math.max(r,...m.xs);t=Math.min(t,...m.ys);b=Math.max(b,...m.ys);
+    const visit=(x,y)=>{
+      const m=map(x,y,scratch),xs=m.xs,ys=m.ys;
+      const a0=xs[0],a1=xs[1],a2=xs[2],b0=ys[0],b1=ys[1],b2=ys[2];
+      if(a0<l)l=a0;if(a1<l)l=a1;if(a2<l)l=a2;
+      if(a0>r)r=a0;if(a1>r)r=a1;if(a2>r)r=a2;
+      if(b0<t)t=b0;if(b1<t)t=b1;if(b2<t)t=b2;
+      if(b0>b)b=b0;if(b1>b)b=b1;if(b2>b)b=b2;
+    };
+    if(bw*bh<=256){
+      for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++)visit(x,y);
+    }else{
+      // Sample every pixel on all four perimeter edges (2*(w+h)-4 calls).
+      for(let x=x0;x<=x1;x++){visit(x,y0);if(y1>y0)visit(x,y1);}
+      for(let y=y0+1;y<y1;y++){visit(x0,y);if(x1>x0)visit(x1,y);}
+      if(ctx.hasNonAffine!==false||ctx.hasTca!==false){
+        // Coarse interior grid (anchored at box edges) + discrete second-difference
+        // curvature safety margin across all 3 channels whenever TCA is active.
+        const step=Math.max(1,Math.min(16,Math.floor(Math.min(bw,bh)/4)));
+        const cols=[x0];
+        for(let x=x0+step;x<x1;x+=step)cols.push(x);
+        if(x1>x0)cols.push(x1);
+        const rows=[y0];
+        for(let y=y0+step;y<y1;y+=step)rows.push(y);
+        if(y1>y0)rows.push(y1);
+        const nCols=cols.length,nRows=rows.length;
+        let maxD2X=0,maxD2Y=0;
+        const multiChan=ctx.hasTca!==false;
+        const chCount=multiChan?3:1;
+        if(nCols>0&&nRows>0){
+          const prevRowX=new Float64Array(nCols*chCount),prevRowY=new Float64Array(nCols*chCount);
+          const prev2RowX=new Float64Array(nCols*chCount),prev2RowY=new Float64Array(nCols*chCount);
+          const p1x=new Float64Array(chCount),p2x=new Float64Array(chCount);
+          const p1y=new Float64Array(chCount),p2y=new Float64Array(chCount);
+          for(let ri=0;ri<nRows;ri++){
+            const y=rows[ri];
+            for(let ci=0;ci<nCols;ci++){
+              visit(cols[ci],y);
+              const base=ci*chCount;
+              for(let k=0;k<chCount;k++){
+                const ch=multiChan?k:1;
+                const cx=scratch.xs[ch],cy=scratch.ys[ch];
+                if(ci>=2){
+                  const d2x=Math.abs(cx-2*p1x[k]+p2x[k]),d2y=Math.abs(cy-2*p1y[k]+p2y[k]);
+                  if(d2x>maxD2X)maxD2X=d2x;if(d2y>maxD2Y)maxD2Y=d2y;
+                }
+                p2x[k]=p1x[k];p1x[k]=cx;p2y[k]=p1y[k];p1y[k]=cy;
+                if(ri>=2){
+                  const idx=base+k;
+                  const d2x=Math.abs(cx-2*prevRowX[idx]+prev2RowX[idx]);
+                  const d2y=Math.abs(cy-2*prevRowY[idx]+prev2RowY[idx]);
+                  if(d2x>maxD2X)maxD2X=d2x;if(d2y>maxD2Y)maxD2Y=d2y;
+                }
+                const idx=base+k;
+                prev2RowX[idx]=prevRowX[idx];prevRowX[idx]=cx;
+                prev2RowY[idx]=prevRowY[idx];prevRowY[idx]=cy;
+              }
+            }
+          }
+        }
+        const padX=multiChan?Math.ceil(maxD2X*.5)+2:Math.ceil(maxD2X*.25)+1;
+        const padY=multiChan?Math.ceil(maxD2Y*.5)+2:Math.ceil(maxD2Y*.25)+1;
+        l-=padX;r+=padX;t-=padY;b+=padY;
+      }
     }
     const x=clamp(Math.floor(l)-1,0,ctx.w-1),y=clamp(Math.floor(t)-1,0,ctx.h-1);
     return {x,y,width:clamp(Math.ceil(r)+2,x+1,ctx.w)-x,height:clamp(Math.ceil(b)+2,y+1,ctx.h)-y};
   }
   function row(ctx,input,out,y,x0=0,y0=0,left=0,top=0){
-    const w=input.width,h=input.height,d=input.data;
-    const index=(x,y)=>(clamp(y,0,h-1)*w+clamp(x,0,w-1))*4;
-    const read=(x,y,k)=>d[index(x,y)+k];
-    function sample(x,y,k){
-      const i=Math.floor(x),j=Math.floor(y),a=x-i,b=y-j;
-      const p=index(i,j),q=index(i+1,j),r=index(i,j+1),s=index(i+1,j+1);
-      const blend=(u,v,w,z)=>(u*(1-a)+v*a)*(1-b)+(w*(1-a)+z*a)*b;
+    const w=input.width,h=input.height,wm1=w-1,hm1=h-1,d=input.data;
+    const od=out.data,outW=out.width,rowBase=y*outW*4;
+    const o=ctx.o,scratch=ctx.scratch,map=ctx.map;
+    const hasDefringe=ctx.hasDefringe!==undefined?ctx.hasDefringe:!!(o.ca||o.purple||o.green);
+    const hasTca=ctx.hasTca!==undefined?ctx.hasTca:true;
+    const caBase=o.ca?.65:0,purpleAmt=(o.purple||0)/100,greenAmt=(o.green||0)/100;
+    const srcY=y+y0;
+    function sampleChan(sx,sy,k){
+      const i=Math.floor(sx),j=Math.floor(sy),a=sx-i,b=sy-j,ia=1-a,ib=1-b;
+      const i0=i<0?0:i>wm1?wm1:i,i1=i+1<0?0:i+1>wm1?wm1:i+1;
+      const j0=(j<0?0:j>hm1?hm1:j)*w,j1=(j+1<0?0:j+1>hm1?hm1:j+1)*w;
+      const p=(j0+i0)*4,q=(j0+i1)*4,r=(j1+i0)*4,s=(j1+i1)*4;
       const ap=d[p+3],aq=d[q+3],ar=d[r+3],as=d[s+3];
-      if(k===3)return blend(ap,aq,ar,as);
+      if(k===3)return (ap*ia+aq*a)*ib+(ar*ia+as*a)*b;
       // TCA can give each channel a different footprint. Associate and
       // divide by its own coverage, keeping constant-alpha arithmetic exact.
-      if(ap===aq&&ap===ar&&ap===as)return ap?blend(d[p+k],d[q+k],d[r+k],d[s+k]):0;
-      const alpha=blend(ap,aq,ar,as);
-      return alpha>0?blend(d[p+k]*ap,d[q+k]*aq,d[r+k]*ar,d[s+k]*as)/alpha:0;
+      if(ap===aq&&ap===ar&&ap===as)return ap?(d[p+k]*ia+d[q+k]*a)*ib+(d[r+k]*ia+d[s+k]*a)*b:0;
+      const alpha=(ap*ia+aq*a)*ib+(ar*ia+as*a)*b;
+      return alpha>0?((d[p+k]*ap*ia+d[q+k]*aq*a)*ib+(d[r+k]*ar*ia+d[s+k]*as*a)*b)/alpha:0;
     }
-    for(let x=0;x<out.width;x++){
-      const m=ctx.map(x+x0,y+y0,ctx.scratch),at=(y*out.width+x)*4;
-      const alpha=sample(m.xs[1]-left,m.ys[1]-top,3);
-      if(alpha===0){out.data.fill(0,at,at+4);continue;}
-      let rgb=[0,1,2].map(k=>sample(m.xs[k]-left,m.ys[k]-top,k));
-      if(ctx.o.ca||ctx.o.purple||ctx.o.green){
-        const i=Math.round(m.xs[1])-left,j=Math.round(m.ys[1])-top;
-        const l=(x,y)=>.25*read(x,y,0)+.65*read(x,y,1)+.1*read(x,y,2);
-        const values=[l(i,j),l(i-1,j),l(i+1,j),l(i,j-1),l(i,j+1)];
-        rgb=defringe(rgb,Math.max(...values)-Math.min(...values),ctx.o);
+    const lumaAt=(cx,cy)=>{
+      const ix=cx<0?0:cx>wm1?wm1:cx,iy=cy<0?0:cy>hm1?hm1:cy;
+      const idx=(iy*w+ix)*4;
+      return .25*d[idx]+.65*d[idx+1]+.1*d[idx+2];
+    };
+    for(let x=0;x<outW;x++){
+      const m=map(x+x0,srcY,scratch),at=rowBase+x*4;
+      const xs=m.xs,ys=m.ys;
+      const gx=xs[1]-left,gy=ys[1]-top;
+      let alpha,r0,g0,b0;
+      if(!hasTca||(xs[0]===xs[1]&&xs[2]===xs[1]&&ys[0]===ys[1]&&ys[2]===ys[1])){
+        const i=Math.floor(gx),j=Math.floor(gy),a=gx-i,b=gy-j,ia=1-a,ib=1-b;
+        const i0=i<0?0:i>wm1?wm1:i,i1=i+1<0?0:i+1>wm1?wm1:i+1;
+        const j0=(j<0?0:j>hm1?hm1:j)*w,j1=(j+1<0?0:j+1>hm1?hm1:j+1)*w;
+        const p=(j0+i0)*4,q=(j0+i1)*4,r=(j1+i0)*4,s=(j1+i1)*4;
+        const ap=d[p+3],aq=d[q+3],ar=d[r+3],as=d[s+3];
+        alpha=(ap*ia+aq*a)*ib+(ar*ia+as*a)*b;
+        if(alpha===0){od[at]=0;od[at+1]=0;od[at+2]=0;od[at+3]=0;continue;}
+        if(ap===aq&&ap===ar&&ap===as){
+          if(ap){
+            r0=(d[p]*ia+d[q]*a)*ib+(d[r]*ia+d[s]*a)*b;
+            g0=(d[p+1]*ia+d[q+1]*a)*ib+(d[r+1]*ia+d[s+1]*a)*b;
+            b0=(d[p+2]*ia+d[q+2]*a)*ib+(d[r+2]*ia+d[s+2]*a)*b;
+          }else{r0=0;g0=0;b0=0;}
+        }else if(alpha>0){
+          r0=((d[p]*ap*ia+d[q]*aq*a)*ib+(d[r]*ar*ia+d[s]*as*a)*b)/alpha;
+          g0=((d[p+1]*ap*ia+d[q+1]*aq*a)*ib+(d[r+1]*ar*ia+d[s+1]*as*a)*b)/alpha;
+          b0=((d[p+2]*ap*ia+d[q+2]*aq*a)*ib+(d[r+2]*ar*ia+d[s+2]*as*a)*b)/alpha;
+        }else{r0=0;g0=0;b0=0;}
+      }else{
+        alpha=sampleChan(gx,gy,3);
+        if(alpha===0){od[at]=0;od[at+1]=0;od[at+2]=0;od[at+3]=0;continue;}
+        r0=sampleChan(xs[0]-left,ys[0]-top,0);
+        g0=sampleChan(gx,gy,1);
+        b0=sampleChan(xs[2]-left,ys[2]-top,2);
       }
-      for(let k=0;k<3;k++)out.data[at+k]=rgb[k]*m.gain;
-      out.data[at+3]=alpha;
+      if(hasDefringe){
+        const ci=Math.round(xs[1])-left,cj=Math.round(ys[1])-top;
+        const e0=lumaAt(ci,cj),e1=lumaAt(ci-1,cj),e2=lumaAt(ci+1,cj),e3=lumaAt(ci,cj-1),e4=lumaAt(ci,cj+1);
+        let mn=e0,mx=e0;
+        if(e1<mn)mn=e1;if(e1>mx)mx=e1;
+        if(e2<mn)mn=e2;if(e2>mx)mx=e2;
+        if(e3<mn)mn=e3;if(e3>mx)mx=e3;
+        if(e4<mn)mn=e4;if(e4>mx)mx=e4;
+        const edge=mx-mn,mean=(r0+g0+b0)/3,absMean=Math.abs(mean);
+        const minRB=r0<b0?r0:b0,maxRB=r0>b0?r0:b0;
+        const purple=minRB-g0>0?minRB-g0:0,green=g0-maxRB>0?g0-maxRB:0;
+        const sRaw=caBase+(purple?purpleAmt:greenAmt);
+        const strength=sRaw<0?0:sRaw>1?1:sRaw;
+        const eNorm=edge/(.025+absMean),eClamped=eNorm<0?0:eNorm>1?1:eNorm;
+        const cNorm=(purple+green)/(.02+absMean*.35),cClamped=cNorm<0?0:cNorm>1?1:cNorm;
+        const amt=strength*eClamped*cClamped;
+        r0=r0+(mean-r0)*amt;
+        g0=g0+(mean-g0)*amt;
+        b0=b0+(mean-b0)*amt;
+      }
+      const gain=m.gain;
+      od[at]=r0*gain;od[at+1]=g0*gain;od[at+2]=b0*gain;od[at+3]=alpha;
     }
   }
   root.SceneOptics={load,active,match,idOf,interpolate,profile,resolve,exif,normalizeMeta,distortion,tca,vignette,prepare,defringe,bounds,row};

@@ -61,18 +61,37 @@
   const logs=Array.from({length:8},(_,i)=>f(2*Math.LOG2E/(2*i+1)));
   const exps=[1];
   for(let i=1;i<=8;i++)exps.push(exps[i-1]*Math.LN2/i);
-  function series(c,x){
-    let y=f(c[c.length-1]);
-    for(let i=c.length-2;i>=0;i--)y=f(f(y*x)+f(c[i]));
-    return y;
-  }
+  const Y0=f(Y[0]),Y1=f(Y[1]),Y2=f(Y[2]);
+  const l0=logs[0],l1=logs[1],l2=logs[2],l3=logs[3],l4=logs[4],l5=logs[5],l6=logs[6],l7=logs[7];
+  const e0=f(exps[0]),e1=f(exps[1]),e2=f(exps[2]),e3=f(exps[3]),e4=f(exps[4]),e5=f(exps[5]),e6=f(exps[6]),e7=f(exps[7]),e8=f(exps[8]);
+  const [a0,a1,a2,a3,a4,a5,a6,a7,a8,a9]=anchors;
+  const spans=Object.freeze(anchors.slice(1).map((x,i)=>f(x-anchors[i])));
+  const _tf32=new Float32Array(1),_tu32=new Uint32Array(_tf32.buffer);
+  const POW2=new Float64Array(256);
+  for(let i=0;i<256;i++)POW2[i]=2**(i-128);
   function logExposure(a){
-    const e=Math.floor(Math.log2(a)),m=a*2**-e,t=f((m-1)/f(m+1));
-    return f(e+f(t*series(logs,f(t*t))));
+    let e,m;
+    _tf32[0]=a;
+    if(_tf32[0]===a){
+      const b=_tu32[0],expBits=b>>>23;
+      if(expBits>0&&expBits<255){
+        e=expBits-127;
+        _tu32[0]=(b&0x7fffff)|0x3f800000;
+        m=_tf32[0];
+      }else{e=Math.floor(Math.log2(a));m=a*2**-e;}
+    }else{e=Math.floor(Math.log2(a));m=a*2**-e;}
+    const t=f((m-1)/f(m+1)),x=f(t*t);
+    let y=l7;
+    y=f(f(y*x)+l6);y=f(f(y*x)+l5);y=f(f(y*x)+l4);y=f(f(y*x)+l3);
+    y=f(f(y*x)+l2);y=f(f(y*x)+l1);y=f(f(y*x)+l0);
+    return f(e+f(t*y));
   }
   function expGain(x){
-    const e=Math.floor(x+.5);
-    return f(2**e*series(exps,f(x-e)));
+    const e=Math.floor(x+.5),d=f(x-e);
+    let y=e8;
+    y=f(f(y*d)+e7);y=f(f(y*d)+e6);y=f(f(y*d)+e5);y=f(f(y*d)+e4);
+    y=f(f(y*d)+e3);y=f(f(y*d)+e2);y=f(f(y*d)+e1);y=f(f(y*d)+e0);
+    return f((e>=-128&&e<=127?POW2[e+128]:2**e)*y);
   }
   function shaderSeries(c){
     return c.slice(0,-1).reverse().reduce((y,k)=>'fma(1.0,'+y+'*x,'+f(k)+')',String(f(c[c.length-1]))+'f');
@@ -92,12 +111,21 @@
   function gain(t,y){
     const a=Math.abs(y);if(a<t.threshold){const u=f(a/t.threshold),k=f(t.toeSlope-1);return f(t.toeGain*f(1+f(f(-k)*u)+f(f(k*u)*u)));}
     const e=f(logExposure(a)-t.logPivot),z=f(t.contrast*e);let hz=z;
-    if(z>-16&&z<16){let i=0;while(z>anchors[i+1])i++;const u=f(f(z-anchors[i])/f(anchors[i+1]-anchors[i])),c=t.coefficients[i];let v=f(f(c[0]*u)+c[1]);v=f(f(v*u)+c[2]);hz=f(f(v*u)+c[3]);}
+    if(z>a0&&z<a9){
+      const i=z<=a4?(z<=a2?(z<=a1?0:1):(z<=a3?2:3)):(z<=a6?(z<=a5?4:5):(z<=a7?6:(z<=a8?7:8)));
+      const u=f(f(z-anchors[i])/spans[i]),c=t.coefficients[i];
+      let v=f(f(c[0]*u)+c[1]);v=f(f(v*u)+c[2]);hz=f(f(v*u)+c[3]);
+    }
     // exp2(H-e) avoids overflowing an intermediate exp2(H) that later cancels.
     return expGain(f(hz-e));
   }
+  function applyTo(t,r,g,b,out,offset=0){
+    const y=f(f(f(Y0*r)+f(Y1*g))+f(Y2*b)),scale=gain(t,y);
+    out[offset]=f(r*scale);out[offset+1]=f(g*scale);out[offset+2]=f(b*scale);
+    return out;
+  }
   function apply(t,r,g,b){
-    const y=f(f(f(f(Y[0])*r)+f(f(Y[1])*g))+f(f(Y[2])*b)),scale=gain(t,y);
+    const y=f(f(f(Y0*r)+f(Y1*g))+f(Y2*b)),scale=gain(t,y);
     return [f(r*scale),f(g*scale),f(b*scale)];
   }
   function bound(tone,maximum){
@@ -124,5 +152,5 @@
     if(!Number.isFinite(result)||result>3.4028234663852886e38)throw Object.assign(Error(t('scene.tone.toneRgbBoundExceedsF32.error', null, 'Tone RGB bound exceeds f32')),{code:'SCENE_RANGE'});
     const value=Object.freeze({gain:upper,maximum:result,method:'cubic-stationary-endpoints-toe-v1'}),entries=cached||new Map();if(entries.size>=8)entries.delete(entries.keys().next().value);entries.set(maximum,value);boundsCache.set(tone,entries);return value;
   }
-  return {model,keys,anchors,Y,shaderMath,defaultPivot,validate,prepare,evaluateH,gain,apply,bound,roots};
+  return {model,keys,anchors,Y,shaderMath,defaultPivot,validate,prepare,evaluateH,gain,apply,applyTo,bound,roots};
 });

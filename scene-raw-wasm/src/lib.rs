@@ -12,7 +12,7 @@ unsafe extern "C" {
     static __heap_base: u8;
 }
 
-const ABI_VERSION: u32 = 1;
+const ABI_VERSION: u32 = 2;
 const APRON: usize = 4; // 16-byte aligned left apron; indices 1,2,3 store x=-3,-2,-1
 const ERR_OK: i32 = 0;
 const ERR_NONFINITE_SCENE: i32 = -1;
@@ -29,7 +29,15 @@ const P_GREEN_ROWS: usize = 5;
 const P_CORE_LEFT: usize = 6;
 const P_CORE_RIGHT: usize = 7;
 const P_BAYER_PHASE: usize = 8;
-const P_FLAGS: usize = 9; // bit0=is_normalized, bit1=dst_half, bit2=count_extrema, bit3=flip_x, bit4=flip_y, bit5=swap
+const P_FLAGS: usize = 9; // bit0=is_normalized, bit1=dst_half, bit2=count_extrema, bit3=flip_x, bit4=flip_y, bit5=swap, bit6=fit_reduce, bit7=linear_rgb
+const FLAG_NORMALIZED: u32 = 1 << 0;
+const FLAG_DST_HALF: u32 = 1 << 1;
+const FLAG_COUNT_EXTREMA: u32 = 1 << 2;
+const FLAG_FLIP_X: u32 = 1 << 3;
+const FLAG_FLIP_Y: u32 = 1 << 4;
+const FLAG_SWAP: u32 = 1 << 5;
+const FLAG_FIT_REDUCE: u32 = 1 << 6;
+const FLAG_LINEAR_RGB: u32 = 1 << 7;
 const P_SENSOR_STRIDE: usize = 10;
 const P_GREEN_STRIDE: usize = 11;
 const P_RAW_IN_PTR: usize = 12;
@@ -48,6 +56,19 @@ const PF_G2_SCALE: usize = 32;
 const PF_CAM00: usize = 33;
 const PF_RANGE_R: usize = 42;
 const PF_RANGE_B: usize = 44;
+
+// Params u32 fused-Fit extension indices (45..=55; unused/zeroed by legacy callers)
+const P_FIT_W: usize = 45;
+const P_FIT_H: usize = 46;
+const P_FIT_SPANS_X_PTR: usize = 47; // fit_w * 24 bytes: [first:u32, last:u32, left:f64, right:f64]
+const P_FIT_SPANS_Y_PTR: usize = 48; // fit_h * 24 bytes
+const P_FIT_HROW_PTR: usize = 49;    // landscape: fit_w*3*f64; portrait: display_h*3*f64
+const P_FIT_WIDE_ACC_PTR: usize = 50; // landscape: fit_w*3*f64; portrait: unused (0)
+const P_FIT_COMP_ACC_PTR: usize = 51; // landscape: fit_w*3*f64; portrait: unused (0)
+const P_FIT_STATE_PTR: usize = 52;    // 8 * u32: [next_out, emitted, first_out, disp_start, sx_lo, sx_hi, sy_lo, sy_hi]
+const P_FIT_OUT_WIDE_PTR: usize = 53; // landscape: max_emit*fit_w*4*f32; portrait: max_emit*fit_h*3*f32
+const P_FIT_OUT_COMP_PTR: usize = 54; // landscape: max_emit*fit_w*3*f32; portrait: max_emit*fit_h*3*f32
+const P_FIT_MAX_EMIT: usize = 55;
 
 // Stats u32 layout (at stats_ptr)
 const S_MIN_ORD: usize = 0;
@@ -225,6 +246,875 @@ fn f32x4_to_half_rne(v: v128) -> [u16; 4] {
             f32_to_half_rne_scalar(f32x4_extract_lane::<2>(v)),
             f32_to_half_rne_scalar(f32x4_extract_lane::<3>(v)),
         ]
+    }
+}
+
+#[inline(always)]
+fn half_to_f32(h: u16) -> f32 {
+    let bits = h as u32;
+    let sign = (bits & 0x8000) << 16;
+    let em = bits & 0x7fff;
+    // Fast single-check branch for normal binary16 (exp in 1..=30, >99.9% of pixels)
+    if em.wrapping_sub(0x0400) < 0x7800 {
+        return f32::from_bits(sign | ((em + 0x1c000) << 13));
+    }
+    if em == 0 {
+        return f32::from_bits(sign);
+    }
+    if em >= 0x7c00 {
+        return f32::NAN;
+    }
+    let val = (em as f32) * (1.0_f32 / 16777216.0_f32);
+    if sign != 0 { -val } else { val }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FitSpan {
+    first: u32,
+    last: u32,
+    left: f64,
+    right: f64,
+}
+
+#[inline(always)]
+fn read_f64_from_u32_pair(lo: u32, hi: u32) -> f64 {
+    f64::from_bits((lo as u64) | ((hi as u64) << 32))
+}
+
+#[inline(always)]
+fn smoothstep32_js(e0: f64, e1: f64, x: f32) -> f32 {
+    let num = ((x as f64) - e0) as f32;
+    let den = (e1 - e0) as f32;
+    let mut u = num / den;
+    if u < 0.0 {
+        u = 0.0;
+    } else if u > 1.0 {
+        u = 1.0;
+    }
+    let u2 = u * u;
+    let t = 3.0_f32 - (2.0_f32 * u);
+    u2 * t
+}
+
+#[inline(always)]
+fn pos32_js(x: f32) -> f32 {
+    let mut u = x * 1000.0_f32;
+    if u < 0.0 {
+        u = 0.0;
+    } else if u > 1.0 {
+        u = 1.0;
+    }
+    (x * u) * (2.0_f32 - u)
+}
+
+// Exact M4 checkpoint-preserving scalar highlight recovery for developLinearRgbPacket.
+// Matches scene-raw-producer.js lines 89-110 to 0 differing bits across all 65,536 codes.
+#[inline(never)]
+fn recover_linear_rgb_exact(
+    qr: f32,
+    qg: f32,
+    qb: f32,
+    wb0: f32,
+    wb1: f32,
+    wb2: f32,
+    range_r: f32,
+    range_b: f32,
+) -> (f32, f32, f32) {
+    let mr = qr * wb0;
+    let mg = qg * wb1;
+    let mb = qb * wb2;
+    let w_r = smoothstep32_js(0.85_f64, 0.995_f64, qr);
+    let w_g = smoothstep32_js(0.85_f64, 0.995_f64, qg);
+    let w_b = smoothstep32_js(0.85_f64, 0.995_f64, qb);
+    let cam_r = mr - pos32_js((((qr as f64) - 0.999_f64) as f32) * wb0);
+    let cam_g = mg - pos32_js((((qg as f64) - 0.999_f64) as f32) * wb1);
+    let cam_b = mb - pos32_js((((qb as f64) - 0.999_f64) as f32) * wb2);
+    let upper_r = cam_g + pos32_js(cam_b - cam_g);
+    let upper_b = cam_r + pos32_js(cam_g - cam_r);
+    let str_r = smoothstep32_js(0.23_f64, 0.99_f64, qr);
+    let str_g = smoothstep32_js(0.23_f64, 0.99_f64, qg);
+    let str_b = smoothstep32_js(0.23_f64, 0.99_f64, qb);
+    let pres_r = 1.0_f32 - ((1.0_f32 - w_g) * (1.0_f32 - w_b));
+    let pres_b = 1.0_f32 - ((1.0_f32 - w_r) * (1.0_f32 - w_g));
+    let sup_r = (pres_r * str_g) * str_b;
+    let sup_b = (pres_b * str_r) * str_g;
+    let om_r = 1.0_f32 - smoothstep32_js(0.07_f64, 0.94_f64, qr);
+    let om_r2 = om_r * om_r;
+    let broaden_r = 1.0_f32 - ((om_r2 * om_r2) * om_r);
+    let om_b = 1.0_f32 - smoothstep32_js(0.07_f64, 0.94_f64, qb);
+    let om_b2 = om_b * om_b;
+    let broaden_b = 1.0_f32 - ((om_b2 * om_b2) * om_b);
+    let soft_r = cam_r + (((sup_r * range_r) * broaden_r) * pos32_js(upper_r - cam_r));
+    let soft_g = cam_g;
+    let soft_b = cam_b + (((sup_b * range_b) * broaden_b) * pos32_js(upper_b - cam_b));
+
+    let dif_r = soft_g - soft_b;
+    let jk_r = soft_g + soft_b;
+    let bias_r = ((0.47_f64 * ((dif_r * dif_r) as f64)) as f32)
+        / ((((jk_r * jk_r) as f64) + 0.001_f64) as f32);
+    let donor_r = (0.5_f32
+        * ((jk_r + (w_g * pos32_js(soft_b - soft_g))) + (w_b * pos32_js(soft_g - soft_b))))
+        - (bias_r * ((pos32_js(dif_r) * (1.0_f32 - w_b)) + (pos32_js(-dif_r) * (1.0_f32 - w_g))));
+    let vr = soft_r + (w_r * pos32_js(donor_r - soft_r));
+
+    let dif_g = soft_b - soft_r;
+    let jk_g = soft_b + soft_r;
+    let bias_g = ((0.47_f64 * ((dif_g * dif_g) as f64)) as f32)
+        / ((((jk_g * jk_g) as f64) + 0.001_f64) as f32);
+    let donor_g = (0.5_f32
+        * ((jk_g + (w_b * pos32_js(soft_r - soft_b))) + (w_r * pos32_js(soft_b - soft_r))))
+        - (bias_g * ((pos32_js(dif_g) * (1.0_f32 - w_r)) + (pos32_js(-dif_g) * (1.0_f32 - w_b))));
+    let vg = soft_g + (w_g * pos32_js(donor_g - soft_g));
+
+    let dif_b = soft_r - soft_g;
+    let jk_b = soft_r + soft_g;
+    let bias_b = ((0.47_f64 * ((dif_b * dif_b) as f64)) as f32)
+        / ((((jk_b * jk_b) as f64) + 0.001_f64) as f32);
+    let donor_b = (0.5_f32
+        * ((jk_b + (w_r * pos32_js(soft_g - soft_r))) + (w_g * pos32_js(soft_r - soft_g))))
+        - (bias_b * ((pos32_js(dif_b) * (1.0_f32 - w_g)) + (pos32_js(-dif_b) * (1.0_f32 - w_r))));
+    let vb = soft_b + (w_b * pos32_js(donor_b - soft_b));
+
+    (vr, vg, vb)
+}
+
+#[inline(never)]
+unsafe fn develop_linear_rgb_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i32 {
+    unsafe {
+        let base = scratch_base();
+        let mem_bytes = (memory_size(0) as u32).saturating_mul(65536);
+        let Some(params_span) = span_range(params_ptr, Some(256), 16, base, mem_bytes) else {
+            return ERR_INVALID_ARGS;
+        };
+        let pu = params_ptr as *const u32;
+        let pf = params_ptr as *const f32;
+
+        let width = *pu.add(P_TILE_W) as usize;
+        let slice_rows = *pu.add(P_TILE_H) as usize;
+        let flags = *pu.add(P_FLAGS);
+        if (flags & FLAG_FIT_REDUCE) != 0 {
+            return ERR_INVALID_ARGS;
+        }
+        let dst_half = (flags & FLAG_DST_HALF) != 0;
+        let count_extrema = (flags & FLAG_COUNT_EXTREMA) != 0;
+        let flip_x = (flags & FLAG_FLIP_X) != 0;
+        let flip_y = (flags & FLAG_FLIP_Y) != 0;
+        let swap = (flags & FLAG_SWAP) != 0;
+
+        let raw_in_ptr_u32 = *pu.add(P_RAW_IN_PTR);
+        let out_ptr_u32 = *pu.add(P_OUT_PTR);
+        let stats_ptr_u32 = *pu.add(P_STATS_PTR);
+
+        if width == 0
+            || slice_rows == 0
+            || width > 65536
+            || slice_rows > 65536
+            || y_start != 0
+            || (y_end as usize) != slice_rows
+        {
+            return ERR_INVALID_ARGS;
+        }
+        let out_bpe = if dst_half { 2usize } else { 4usize };
+        let in_bytes = slice_rows
+            .checked_mul(width)
+            .and_then(|n| n.checked_mul(3))
+            .and_then(|n| n.checked_mul(2));
+        let out_bytes = slice_rows
+            .checked_mul(width)
+            .and_then(|n| n.checked_mul(3))
+            .and_then(|n| n.checked_mul(out_bpe));
+        let (Some(raw_in_span), Some(out_span), Some(stats_span)) = (
+            span_range(raw_in_ptr_u32, in_bytes, 2, base, mem_bytes),
+            span_range(out_ptr_u32, out_bytes, out_bpe as u32, base, mem_bytes),
+            span_range(stats_ptr_u32, Some(6 * 4), 4, base, mem_bytes),
+        ) else {
+            return ERR_INVALID_ARGS;
+        };
+        if has_mut_overlap(&[out_span, stats_span], &[params_span, raw_in_span]) {
+            return ERR_INVALID_ARGS;
+        }
+
+        let wb0_s = *pf.add(PF_WB0);
+        let wb1_s = *pf.add(PF_WB0 + 1);
+        let wb2_s = *pf.add(PF_WB0 + 2);
+        let range_r_s = *pf.add(PF_RANGE_R);
+        let range_b_s = *pf.add(PF_RANGE_B);
+        let wb_fast_safe = wb0_s.is_finite()
+            && wb1_s.is_finite()
+            && wb2_s.is_finite()
+            && wb0_s > 0.0
+            && wb1_s > 0.0
+            && wb2_s > 0.0
+            && wb0_s <= 1024.0
+            && wb1_s <= 1024.0
+            && wb2_s <= 1024.0
+            && range_r_s.is_finite()
+            && range_b_s.is_finite();
+
+        let inv_white = f32x4_splat((1.0_f64 / 65535.0_f64) as f32);
+        let zero = f32x4_splat(0.0);
+        let wb0 = f32x4_splat(wb0_s);
+        let wb1 = f32x4_splat(wb1_s);
+        let wb2 = f32x4_splat(wb2_s);
+        let c00 = f32x4_splat(*pf.add(PF_CAM00));
+        let c01 = f32x4_splat(*pf.add(PF_CAM00 + 1));
+        let c02 = f32x4_splat(*pf.add(PF_CAM00 + 2));
+        let c10 = f32x4_splat(*pf.add(PF_CAM00 + 3));
+        let c11 = f32x4_splat(*pf.add(PF_CAM00 + 4));
+        let c12 = f32x4_splat(*pf.add(PF_CAM00 + 5));
+        let c20 = f32x4_splat(*pf.add(PF_CAM00 + 6));
+        let c21 = f32x4_splat(*pf.add(PF_CAM00 + 7));
+        let c22 = f32x4_splat(*pf.add(PF_CAM00 + 8));
+        let k_085 = f32x4_splat(0.85_f32);
+
+        let abs_mask = u32x4_splat(0x7fff_ffff);
+        let inf_bits = u32x4_splat(0x7f80_0000);
+        let half_max_bits = u32x4_splat(0x477f_e000);
+        let neg_zero_ord = u32x4_splat(0x7fff_ffff);
+        let one_ord = u32x4_splat(0xbf80_0000);
+
+        let mut min_ord_v = u32x4_splat(0xffff_ffff);
+        let mut max_ord_v = u32x4_splat(0);
+        let mut neg_cnt_v = u32x4_splat(0);
+        let mut over_cnt_v = u32x4_splat(0);
+        let mut min_ord_s: u32 = 0xffff_ffff;
+        let mut max_ord_s: u32 = 0;
+        let mut neg_cnt_s: u32 = 0;
+        let mut over_cnt_s: u32 = 0;
+
+        let src_u16 = raw_in_ptr_u32 as *const u16;
+        let out_f32 = out_ptr_u32 as *mut f32;
+        let out_u16 = out_ptr_u32 as *mut u16;
+        let stats_ptr = stats_ptr_u32 as *mut u32;
+
+        for r in 0..slice_rows {
+            let local_dy = if flip_y { slice_rows - 1 - r } else { r };
+            let row_src = src_u16.add(r * width * 3);
+            let mut x = 0usize;
+            while x + 4 <= width {
+                let p = row_src.add(x * 3);
+                // Vectorized load of 12 u16 samples (24 bytes): v0=[r0,g0,b0,r1,g1,b1,r2,g2], v1=[b2,r3,g3,b3, ...]
+                let v0 = v128_load(p as *const v128);
+                let v1 = v128_load64_zero(p.add(8) as *const u64);
+                let r_u16 = i16x8_shuffle::<0, 3, 6, 9, 0, 0, 0, 0>(v0, v1);
+                let g_u16 = i16x8_shuffle::<1, 4, 7, 10, 0, 0, 0, 0>(v0, v1);
+                let b_u16 = i16x8_shuffle::<2, 5, 8, 11, 0, 0, 0, 0>(v0, v1);
+                let r_v = u32x4_extend_low_u16x8(r_u16);
+                let g_v = u32x4_extend_low_u16x8(g_u16);
+                let b_v = u32x4_extend_low_u16x8(b_u16);
+
+                let qr = f32x4_mul(f32x4_convert_u32x4(r_v), inv_white);
+                let qg = f32x4_mul(f32x4_convert_u32x4(g_v), inv_white);
+                let qb = f32x4_mul(f32x4_convert_u32x4(b_v), inv_white);
+
+                let fast = v128_and(
+                    f32x4_lt(qr, k_085),
+                    v128_and(f32x4_lt(qg, k_085), f32x4_lt(qb, k_085)),
+                );
+                let (vr, vg, vb) = if wb_fast_safe && i32x4_all_true(fast) {
+                    (
+                        f32x4_add(f32x4_mul(qr, wb0), zero),
+                        f32x4_add(f32x4_mul(qg, wb1), zero),
+                        f32x4_add(f32x4_mul(qb, wb2), zero),
+                    )
+                } else {
+                    let qrs = [
+                        f32x4_extract_lane::<0>(qr),
+                        f32x4_extract_lane::<1>(qr),
+                        f32x4_extract_lane::<2>(qr),
+                        f32x4_extract_lane::<3>(qr),
+                    ];
+                    let qgs = [
+                        f32x4_extract_lane::<0>(qg),
+                        f32x4_extract_lane::<1>(qg),
+                        f32x4_extract_lane::<2>(qg),
+                        f32x4_extract_lane::<3>(qg),
+                    ];
+                    let qbs = [
+                        f32x4_extract_lane::<0>(qb),
+                        f32x4_extract_lane::<1>(qb),
+                        f32x4_extract_lane::<2>(qb),
+                        f32x4_extract_lane::<3>(qb),
+                    ];
+                    let mut vrs = [0.0_f32; 4];
+                    let mut vgs = [0.0_f32; 4];
+                    let mut vbs = [0.0_f32; 4];
+                    for lane in 0..4 {
+                        if wb_fast_safe
+                            && qrs[lane] < 0.85_f32
+                            && qgs[lane] < 0.85_f32
+                            && qbs[lane] < 0.85_f32
+                        {
+                            vrs[lane] = (qrs[lane] * wb0_s) + 0.0_f32;
+                            vgs[lane] = (qgs[lane] * wb1_s) + 0.0_f32;
+                            vbs[lane] = (qbs[lane] * wb2_s) + 0.0_f32;
+                        } else {
+                            let (a, b, c) = recover_linear_rgb_exact(
+                                qrs[lane], qgs[lane], qbs[lane], wb0_s, wb1_s, wb2_s, range_r_s, range_b_s,
+                            );
+                            vrs[lane] = a;
+                            vgs[lane] = b;
+                            vbs[lane] = c;
+                        }
+                    }
+                    (
+                        f32x4(vrs[0], vrs[1], vrs[2], vrs[3]),
+                        f32x4(vgs[0], vgs[1], vgs[2], vgs[3]),
+                        f32x4(vbs[0], vbs[1], vbs[2], vbs[3]),
+                    )
+                };
+
+                let dr = f32x4_add(f32x4_add(f32x4_mul(c00, vr), f32x4_mul(c01, vg)), f32x4_mul(c02, vb));
+                let dg = f32x4_add(f32x4_add(f32x4_mul(c10, vr), f32x4_mul(c11, vg)), f32x4_mul(c12, vb));
+                let db = f32x4_add(f32x4_add(f32x4_mul(c20, vr), f32x4_mul(c21, vg)), f32x4_mul(c22, vb));
+
+                let abs_r = v128_and(dr, abs_mask);
+                let abs_g = v128_and(dg, abs_mask);
+                let abs_b = v128_and(db, abs_mask);
+                let max_abs_b = u32x4_max(u32x4_max(abs_r, abs_g), abs_b);
+                if v128_any_true(u32x4_ge(max_abs_b, inf_bits)) {
+                    *stats_ptr.add(S_ERROR_CODE) = ERR_NONFINITE_SCENE as u32;
+                    return ERR_NONFINITE_SCENE;
+                }
+                if dst_half && v128_any_true(u32x4_gt(max_abs_b, half_max_bits)) {
+                    let m0 = u32x4_extract_lane::<0>(max_abs_b).max(u32x4_extract_lane::<1>(max_abs_b));
+                    let m1 = u32x4_extract_lane::<2>(max_abs_b).max(u32x4_extract_lane::<3>(max_abs_b));
+                    *stats_ptr.add(S_ERROR_CODE) = ERR_HALF_RANGE_OVERFLOW as u32;
+                    *stats_ptr.add(S_OVERFLOW_BITS) = m0.max(m1);
+                    return ERR_HALF_RANGE_OVERFLOW;
+                }
+
+                let or_r = ordered4(dr);
+                let or_g = ordered4(dg);
+                let or_b = ordered4(db);
+                min_ord_v = u32x4_min(min_ord_v, u32x4_min(u32x4_min(or_r, or_g), or_b));
+                max_ord_v = u32x4_max(max_ord_v, u32x4_max(u32x4_max(or_r, or_g), or_b));
+                if count_extrema {
+                    let nr = v128_and(u32x4_lt(or_r, neg_zero_ord), u32x4_splat(1));
+                    let ng = v128_and(u32x4_lt(or_g, neg_zero_ord), u32x4_splat(1));
+                    let nb = v128_and(u32x4_lt(or_b, neg_zero_ord), u32x4_splat(1));
+                    neg_cnt_v = u32x4_add(neg_cnt_v, u32x4_add(u32x4_add(nr, ng), nb));
+
+                    let ar = v128_and(u32x4_gt(or_r, one_ord), u32x4_splat(1));
+                    let ag = v128_and(u32x4_gt(or_g, one_ord), u32x4_splat(1));
+                    let ab_v = v128_and(u32x4_gt(or_b, one_ord), u32x4_splat(1));
+                    over_cnt_v = u32x4_add(over_cnt_v, u32x4_add(u32x4_add(ar, ag), ab_v));
+                }
+
+                if dst_half {
+                    let hr = f32x4_to_half_rne(dr);
+                    let hg = f32x4_to_half_rne(dg);
+                    let hb = f32x4_to_half_rne(db);
+                    if !swap && !flip_x {
+                        let base_idx = (local_dy * width + x) * 3;
+                        for lane in 0..4 {
+                            let idx = base_idx + lane * 3;
+                            *out_u16.add(idx) = hr[lane];
+                            *out_u16.add(idx + 1) = hg[lane];
+                            *out_u16.add(idx + 2) = hb[lane];
+                        }
+                    } else {
+                        for lane in 0..4 {
+                            let cx = x + lane;
+                            let dx_local = if flip_x { width - 1 - cx } else { cx };
+                            let idx = if swap {
+                                (dx_local * slice_rows + local_dy) * 3
+                            } else {
+                                (local_dy * width + dx_local) * 3
+                            };
+                            *out_u16.add(idx) = hr[lane];
+                            *out_u16.add(idx + 1) = hg[lane];
+                            *out_u16.add(idx + 2) = hb[lane];
+                        }
+                    }
+                } else {
+                    let rr = [
+                        f32x4_extract_lane::<0>(dr),
+                        f32x4_extract_lane::<1>(dr),
+                        f32x4_extract_lane::<2>(dr),
+                        f32x4_extract_lane::<3>(dr),
+                    ];
+                    let gg = [
+                        f32x4_extract_lane::<0>(dg),
+                        f32x4_extract_lane::<1>(dg),
+                        f32x4_extract_lane::<2>(dg),
+                        f32x4_extract_lane::<3>(dg),
+                    ];
+                    let bb = [
+                        f32x4_extract_lane::<0>(db),
+                        f32x4_extract_lane::<1>(db),
+                        f32x4_extract_lane::<2>(db),
+                        f32x4_extract_lane::<3>(db),
+                    ];
+                    if !swap && !flip_x {
+                        let base_idx = (local_dy * width + x) * 3;
+                        for lane in 0..4 {
+                            let idx = base_idx + lane * 3;
+                            *out_f32.add(idx) = rr[lane];
+                            *out_f32.add(idx + 1) = gg[lane];
+                            *out_f32.add(idx + 2) = bb[lane];
+                        }
+                    } else {
+                        for lane in 0..4 {
+                            let cx = x + lane;
+                            let dx_local = if flip_x { width - 1 - cx } else { cx };
+                            let idx = if swap {
+                                (dx_local * slice_rows + local_dy) * 3
+                            } else {
+                                (local_dy * width + dx_local) * 3
+                            };
+                            *out_f32.add(idx) = rr[lane];
+                            *out_f32.add(idx + 1) = gg[lane];
+                            *out_f32.add(idx + 2) = bb[lane];
+                        }
+                    }
+                }
+                x += 4;
+            }
+
+            // Scalar tail for width % 4 != 0
+            let inv_w_s = (1.0_f64 / 65535.0_f64) as f32;
+            let c00_s = *pf.add(PF_CAM00);
+            let c01_s = *pf.add(PF_CAM00 + 1);
+            let c02_s = *pf.add(PF_CAM00 + 2);
+            let c10_s = *pf.add(PF_CAM00 + 3);
+            let c11_s = *pf.add(PF_CAM00 + 4);
+            let c12_s = *pf.add(PF_CAM00 + 5);
+            let c20_s = *pf.add(PF_CAM00 + 6);
+            let c21_s = *pf.add(PF_CAM00 + 7);
+            let c22_s = *pf.add(PF_CAM00 + 8);
+            while x < width {
+                let p = row_src.add(x * 3);
+                let qr = (*p as f32) * inv_w_s;
+                let qg = (*p.add(1) as f32) * inv_w_s;
+                let qb = (*p.add(2) as f32) * inv_w_s;
+                let (vr, vg, vb) = if wb_fast_safe
+                    && qr < 0.85_f32
+                    && qg < 0.85_f32
+                    && qb < 0.85_f32
+                {
+                    ((qr * wb0_s) + 0.0_f32, (qg * wb1_s) + 0.0_f32, (qb * wb2_s) + 0.0_f32)
+                } else {
+                    recover_linear_rgb_exact(qr, qg, qb, wb0_s, wb1_s, wb2_s, range_r_s, range_b_s)
+                };
+                let rv = ((c00_s * vr) + (c01_s * vg)) + (c02_s * vb);
+                let gv = ((c10_s * vr) + (c11_s * vg)) + (c12_s * vb);
+                let bv = ((c20_s * vr) + (c21_s * vg)) + (c22_s * vb);
+                let max_ab = (rv.to_bits() & 0x7fff_ffff)
+                    .max(gv.to_bits() & 0x7fff_ffff)
+                    .max(bv.to_bits() & 0x7fff_ffff);
+                if max_ab >= 0x7f80_0000 {
+                    *stats_ptr.add(S_ERROR_CODE) = ERR_NONFINITE_SCENE as u32;
+                    return ERR_NONFINITE_SCENE;
+                }
+                if dst_half && max_ab > 0x477f_e000 {
+                    *stats_ptr.add(S_ERROR_CODE) = ERR_HALF_RANGE_OVERFLOW as u32;
+                    *stats_ptr.add(S_OVERFLOW_BITS) = max_ab;
+                    return ERR_HALF_RANGE_OVERFLOW;
+                }
+                let ok_r = ordered_scalar(rv);
+                let ok_g = ordered_scalar(gv);
+                let ok_b = ordered_scalar(bv);
+                min_ord_s = min_ord_s.min(ok_r).min(ok_g).min(ok_b);
+                max_ord_s = max_ord_s.max(ok_r).max(ok_g).max(ok_b);
+                if count_extrema {
+                    neg_cnt_s += (ok_r < 0x7fff_ffff) as u32
+                        + (ok_g < 0x7fff_ffff) as u32
+                        + (ok_b < 0x7fff_ffff) as u32;
+                    over_cnt_s += (ok_r > 0xbf80_0000) as u32
+                        + (ok_g > 0xbf80_0000) as u32
+                        + (ok_b > 0xbf80_0000) as u32;
+                }
+                let dx_local = if flip_x { width - 1 - x } else { x };
+                let idx = if swap {
+                    (dx_local * slice_rows + local_dy) * 3
+                } else {
+                    (local_dy * width + dx_local) * 3
+                };
+                if dst_half {
+                    *out_u16.add(idx) = f32_to_half_rne_scalar(rv);
+                    *out_u16.add(idx + 1) = f32_to_half_rne_scalar(gv);
+                    *out_u16.add(idx + 2) = f32_to_half_rne_scalar(bv);
+                } else {
+                    *out_f32.add(idx) = rv;
+                    *out_f32.add(idx + 1) = gv;
+                    *out_f32.add(idx + 2) = bv;
+                }
+                x += 1;
+            }
+        }
+
+        let min_ord = min_ord_s
+            .min(u32x4_extract_lane::<0>(min_ord_v))
+            .min(u32x4_extract_lane::<1>(min_ord_v))
+            .min(u32x4_extract_lane::<2>(min_ord_v))
+            .min(u32x4_extract_lane::<3>(min_ord_v));
+        let max_ord = max_ord_s
+            .max(u32x4_extract_lane::<0>(max_ord_v))
+            .max(u32x4_extract_lane::<1>(max_ord_v))
+            .max(u32x4_extract_lane::<2>(max_ord_v))
+            .max(u32x4_extract_lane::<3>(max_ord_v));
+        let neg_cnt = neg_cnt_s
+            .wrapping_add(u32x4_extract_lane::<0>(neg_cnt_v))
+            .wrapping_add(u32x4_extract_lane::<1>(neg_cnt_v))
+            .wrapping_add(u32x4_extract_lane::<2>(neg_cnt_v))
+            .wrapping_add(u32x4_extract_lane::<3>(neg_cnt_v));
+        let over_cnt = over_cnt_s
+            .wrapping_add(u32x4_extract_lane::<0>(over_cnt_v))
+            .wrapping_add(u32x4_extract_lane::<1>(over_cnt_v))
+            .wrapping_add(u32x4_extract_lane::<2>(over_cnt_v))
+            .wrapping_add(u32x4_extract_lane::<3>(over_cnt_v));
+
+        *stats_ptr.add(S_MIN_ORD) = min_ord;
+        *stats_ptr.add(S_MAX_ORD) = max_ord;
+        *stats_ptr.add(S_NEGATIVE) = neg_cnt;
+        *stats_ptr.add(S_ABOVE_ONE) = over_cnt;
+        *stats_ptr.add(S_ERROR_CODE) = ERR_OK as u32;
+        *stats_ptr.add(S_OVERFLOW_BITS) = 0;
+
+        ERR_OK
+    }
+}
+
+#[inline(never)]
+unsafe fn fit_reduce_landscape(
+    out_ptr: usize,
+    dst_half: bool,
+    display_w: usize,
+    slice_rows: usize,
+    fit_w: usize,
+    fit_h: usize,
+    spans_x: *const FitSpan,
+    spans_y: *const FitSpan,
+    hrow: *mut f64,
+    wide_acc: *mut f64,
+    comp_acc: *mut f64,
+    state: *mut u32,
+    out_wide: *mut f32,
+    out_comp: *mut f32,
+    max_emit: usize,
+) -> i32 {
+    unsafe {
+        let mut next_oy = *state.add(0) as usize;
+        let disp_y0 = *state.add(3) as usize;
+        let sx = read_f64_from_u32_pair(*state.add(4), *state.add(5));
+        let sy = read_f64_from_u32_pair(*state.add(6), *state.add(7));
+        let first_oy = next_oy;
+        let mut emitted = 0usize;
+        let fit_w3 = fit_w * 3;
+
+        for r in 0..slice_rows {
+            let iy = disp_y0 + r;
+            if next_oy >= fit_h {
+                break;
+            }
+            if iy < ((*spans_y.add(next_oy)).first as usize) {
+                continue;
+            }
+            // Horizontal reduction for display row iy in exact f64 order
+            if dst_half {
+                let row = (out_ptr as *const u16).add(r * display_w * 3);
+                for ox in 0..fit_w {
+                    let sp = *spans_x.add(ox);
+                    let first = sp.first as usize;
+                    let last = sp.last as usize;
+                    let p0 = row.add(first * 3);
+                    let mut rr = 0.0_f64 + (half_to_f32(*p0) as f64) * sp.left;
+                    let mut gg = 0.0_f64 + (half_to_f32(*p0.add(1)) as f64) * sp.left;
+                    let mut bb = 0.0_f64 + (half_to_f32(*p0.add(2)) as f64) * sp.left;
+                    let mut i = first + 1;
+                    while i < last {
+                        let pi = row.add(i * 3);
+                        rr += half_to_f32(*pi) as f64;
+                        gg += half_to_f32(*pi.add(1)) as f64;
+                        bb += half_to_f32(*pi.add(2)) as f64;
+                        i += 1;
+                    }
+                    if last > first {
+                        let pl = row.add(last * 3);
+                        rr += (half_to_f32(*pl) as f64) * sp.right;
+                        gg += (half_to_f32(*pl.add(1)) as f64) * sp.right;
+                        bb += (half_to_f32(*pl.add(2)) as f64) * sp.right;
+                    }
+                    let k = ox * 3;
+                    *hrow.add(k) = rr / sx;
+                    *hrow.add(k + 1) = gg / sx;
+                    *hrow.add(k + 2) = bb / sx;
+                }
+            } else {
+                let row = (out_ptr as *const f32).add(r * display_w * 3);
+                for ox in 0..fit_w {
+                    let sp = *spans_x.add(ox);
+                    let first = sp.first as usize;
+                    let last = sp.last as usize;
+                    let p0 = row.add(first * 3);
+                    let mut rr = 0.0_f64 + (*p0 as f64) * sp.left;
+                    let mut gg = 0.0_f64 + (*p0.add(1) as f64) * sp.left;
+                    let mut bb = 0.0_f64 + (*p0.add(2) as f64) * sp.left;
+                    let mut i = first + 1;
+                    while i < last {
+                        let pi = row.add(i * 3);
+                        rr += *pi as f64;
+                        gg += *pi.add(1) as f64;
+                        bb += *pi.add(2) as f64;
+                        i += 1;
+                    }
+                    if last > first {
+                        let pl = row.add(last * 3);
+                        rr += (*pl as f64) * sp.right;
+                        gg += (*pl.add(1) as f64) * sp.right;
+                        bb += (*pl.add(2) as f64) * sp.right;
+                    }
+                    let k = ox * 3;
+                    *hrow.add(k) = rr / sx;
+                    *hrow.add(k + 1) = gg / sx;
+                    *hrow.add(k + 2) = bb / sx;
+                }
+            }
+
+            // Vertical accumulation into every output row oy whose span contains iy
+            while next_oy < fit_h {
+                let sy_span = *spans_y.add(next_oy);
+                let first_y = sy_span.first as usize;
+                let last_y = sy_span.last as usize;
+                if iy < first_y {
+                    break;
+                }
+                let wy = if iy == first_y {
+                    sy_span.left
+                } else if iy == last_y {
+                    sy_span.right
+                } else {
+                    1.0_f64
+                };
+                let wy_v = f64x2_splat(wy);
+                let z64_v = f64x2_splat(0.0_f64);
+                if iy == first_y {
+                    let mut k = 0usize;
+                    while k + 2 <= fit_w3 {
+                        let hv = v128_load(hrow.add(k) as *const v128);
+                        v128_store(wide_acc.add(k) as *mut v128, f64x2_add(z64_v, f64x2_mul(hv, wy_v)));
+                        let c0 = (*hrow.add(k) as f32) as f64;
+                        let c1 = (*hrow.add(k + 1) as f32) as f64;
+                        v128_store(comp_acc.add(k) as *mut v128, f64x2_add(z64_v, f64x2_mul(f64x2(c0, c1), wy_v)));
+                        k += 2;
+                    }
+                    if k < fit_w3 {
+                        let v = *hrow.add(k);
+                        *wide_acc.add(k) = 0.0_f64 + v * wy;
+                        *comp_acc.add(k) = 0.0_f64 + ((v as f32) as f64) * wy;
+                    }
+                } else {
+                    let mut k = 0usize;
+                    while k + 2 <= fit_w3 {
+                        let hv = v128_load(hrow.add(k) as *const v128);
+                        let wa = v128_load(wide_acc.add(k) as *const v128);
+                        v128_store(wide_acc.add(k) as *mut v128, f64x2_add(wa, f64x2_mul(hv, wy_v)));
+                        let c0 = (*hrow.add(k) as f32) as f64;
+                        let c1 = (*hrow.add(k + 1) as f32) as f64;
+                        let ca = v128_load(comp_acc.add(k) as *const v128);
+                        v128_store(comp_acc.add(k) as *mut v128, f64x2_add(ca, f64x2_mul(f64x2(c0, c1), wy_v)));
+                        k += 2;
+                    }
+                    if k < fit_w3 {
+                        let v = *hrow.add(k);
+                        *wide_acc.add(k) += v * wy;
+                        *comp_acc.add(k) += ((v as f32) as f64) * wy;
+                    }
+                }
+                if iy == last_y {
+                    if emitted >= max_emit {
+                        return ERR_INVALID_ARGS;
+                    }
+                    let dst_w = out_wide.add(emitted * fit_w * 4);
+                    let dst_c = out_comp.add(emitted * fit_w3);
+                    for ox in 0..fit_w {
+                        let k = ox * 3;
+                        let wr = (*wide_acc.add(k) / sy) as f32;
+                        let wg = (*wide_acc.add(k + 1) / sy) as f32;
+                        let wb = (*wide_acc.add(k + 2) / sy) as f32;
+                        if !wr.is_finite() || !wg.is_finite() || !wb.is_finite() {
+                            return ERR_NONFINITE_SCENE;
+                        }
+                        let d4 = ox * 4;
+                        *dst_w.add(d4) = wr;
+                        *dst_w.add(d4 + 1) = wg;
+                        *dst_w.add(d4 + 2) = wb;
+                        *dst_w.add(d4 + 3) = 1.0_f32;
+                        *dst_c.add(k) = (*comp_acc.add(k) / sy) as f32;
+                        *dst_c.add(k + 1) = (*comp_acc.add(k + 1) / sy) as f32;
+                        *dst_c.add(k + 2) = (*comp_acc.add(k + 2) / sy) as f32;
+                    }
+                    emitted += 1;
+                    next_oy += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        *state.add(0) = next_oy as u32;
+        *state.add(1) = emitted as u32;
+        *state.add(2) = first_oy as u32;
+        ERR_OK
+    }
+}
+
+#[inline(never)]
+unsafe fn fit_reduce_portrait(
+    out_ptr: usize,
+    dst_half: bool,
+    display_h: usize,
+    slice_cols: usize,
+    fit_w: usize,
+    fit_h: usize,
+    spans_x: *const FitSpan,
+    spans_y: *const FitSpan,
+    hcol_acc: *mut f64,
+    state: *mut u32,
+    out_wide: *mut f32,
+    out_comp: *mut f32,
+    max_emit: usize,
+) -> i32 {
+    unsafe {
+        let mut next_ox = *state.add(0) as usize;
+        let disp_x0 = *state.add(3) as usize;
+        let sx = read_f64_from_u32_pair(*state.add(4), *state.add(5));
+        let sy = read_f64_from_u32_pair(*state.add(6), *state.add(7));
+        let first_ox = next_ox;
+        let mut emitted = 0usize;
+        let disp_h3 = display_h * 3;
+
+        for r in 0..slice_cols {
+            let ix = disp_x0 + r;
+            if next_ox >= fit_w {
+                break;
+            }
+            if ix < ((*spans_x.add(next_ox)).first as usize) {
+                continue;
+            }
+            while next_ox < fit_w {
+                let sx_span = *spans_x.add(next_ox);
+                let first_x = sx_span.first as usize;
+                let last_x = sx_span.last as usize;
+                if ix < first_x {
+                    break;
+                }
+                let wx = if ix == first_x {
+                    sx_span.left
+                } else if ix == last_x {
+                    sx_span.right
+                } else {
+                    1.0_f64
+                };
+                if dst_half {
+                    let col = (out_ptr as *const u16).add(r * disp_h3);
+                    if ix == first_x {
+                        for k in 0..disp_h3 {
+                            *hcol_acc.add(k) = 0.0_f64 + (half_to_f32(*col.add(k)) as f64) * wx;
+                        }
+                    } else if wx == 1.0_f64 {
+                        for k in 0..disp_h3 {
+                            *hcol_acc.add(k) += half_to_f32(*col.add(k)) as f64;
+                        }
+                    } else {
+                        for k in 0..disp_h3 {
+                            *hcol_acc.add(k) += (half_to_f32(*col.add(k)) as f64) * wx;
+                        }
+                    }
+                } else {
+                    let col = (out_ptr as *const f32).add(r * disp_h3);
+                    if ix == first_x {
+                        for k in 0..disp_h3 {
+                            *hcol_acc.add(k) = 0.0_f64 + (*col.add(k) as f64) * wx;
+                        }
+                    } else if wx == 1.0_f64 {
+                        for k in 0..disp_h3 {
+                            *hcol_acc.add(k) += *col.add(k) as f64;
+                        }
+                    } else {
+                        for k in 0..disp_h3 {
+                            *hcol_acc.add(k) += (*col.add(k) as f64) * wx;
+                        }
+                    }
+                }
+
+                if ix == last_x {
+                    if emitted >= max_emit {
+                        return ERR_INVALID_ARGS;
+                    }
+                    // Finalize horizontal division by sx across all display_h rows for this ox
+                    let sx_v = f64x2_splat(sx);
+                    let mut k = 0usize;
+                    while k + 2 <= disp_h3 {
+                        let v = v128_load(hcol_acc.add(k) as *const v128);
+                        v128_store(hcol_acc.add(k) as *mut v128, f64x2_div(v, sx_v));
+                        k += 2;
+                    }
+                    if k < disp_h3 {
+                        *hcol_acc.add(k) /= sx;
+                    }
+                    // Exact vertical reduction over oy = 0..fit_h in increasing iy order
+                    let dst_w = out_wide.add(emitted * fit_h * 3);
+                    let dst_c = out_comp.add(emitted * fit_h * 3);
+                    for oy in 0..fit_h {
+                        let sp = *spans_y.add(oy);
+                        let fy = sp.first as usize;
+                        let ly = sp.last as usize;
+                        let mut wr = 0.0_f64;
+                        let mut wg = 0.0_f64;
+                        let mut wb = 0.0_f64;
+                        let mut cr = 0.0_f64;
+                        let mut cg = 0.0_f64;
+                        let mut cb = 0.0_f64;
+                        let mut iy = fy;
+                        while iy <= ly {
+                            let wy = if iy == fy {
+                                sp.left
+                            } else if iy == ly {
+                                sp.right
+                            } else {
+                                1.0_f64
+                            };
+                            let p = hcol_acc.add(iy * 3);
+                            let hr = *p;
+                            let hg = *p.add(1);
+                            let hb = *p.add(2);
+                            wr += hr * wy;
+                            wg += hg * wy;
+                            wb += hb * wy;
+                            cr += ((hr as f32) as f64) * wy;
+                            cg += ((hg as f32) as f64) * wy;
+                            cb += ((hb as f32) as f64) * wy;
+                            iy += 1;
+                        }
+                        let fr = (wr / sy) as f32;
+                        let fg = (wg / sy) as f32;
+                        let fb = (wb / sy) as f32;
+                        if !fr.is_finite() || !fg.is_finite() || !fb.is_finite() {
+                            return ERR_NONFINITE_SCENE;
+                        }
+                        let o3 = oy * 3;
+                        *dst_w.add(o3) = fr;
+                        *dst_w.add(o3 + 1) = fg;
+                        *dst_w.add(o3 + 2) = fb;
+                        *dst_c.add(o3) = (cr / sy) as f32;
+                        *dst_c.add(o3 + 1) = (cg / sy) as f32;
+                        *dst_c.add(o3 + 2) = (cb / sy) as f32;
+                    }
+                    emitted += 1;
+                    next_ox += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        *state.add(0) = next_ox as u32;
+        *state.add(1) = emitted as u32;
+        *state.add(2) = first_ox as u32;
+        ERR_OK
     }
 }
 
@@ -508,7 +1398,7 @@ pub extern "C" fn prepare_stripe(params_ptr: u32) -> i32 {
         let green_rows = *pu.add(P_GREEN_ROWS) as usize;
         let phase = *pu.add(P_BAYER_PHASE);
         let flags = *pu.add(P_FLAGS);
-        let is_normalized = (flags & 1) != 0;
+        let is_normalized = (flags & FLAG_NORMALIZED) != 0;
         let s_stride = *pu.add(P_SENSOR_STRIDE) as usize;
         let g_stride = *pu.add(P_GREEN_STRIDE) as usize;
         let raw_in_ptr_u32 = *pu.add(P_RAW_IN_PTR);
@@ -808,6 +1698,14 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
         let pu = params_ptr as *const u32;
         let pf = params_ptr as *const f32;
 
+        let flags = *pu.add(P_FLAGS);
+        if (flags & FLAG_LINEAR_RGB) != 0 {
+            if (flags & FLAG_FIT_REDUCE) != 0 {
+                return ERR_INVALID_ARGS;
+            }
+            return develop_linear_rgb_slice(params_ptr, y_start, y_end);
+        }
+
         let tile_w = *pu.add(P_TILE_W) as usize;
         let tile_h = *pu.add(P_TILE_H) as usize;
         let sensor_start_y = *pu.add(P_SENSOR_START_Y) as usize;
@@ -817,12 +1715,13 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
         let core_left = *pu.add(P_CORE_LEFT) as usize;
         let core_right = *pu.add(P_CORE_RIGHT) as usize;
         let phase = *pu.add(P_BAYER_PHASE);
-        let flags = *pu.add(P_FLAGS);
-        let dst_half = (flags & 2) != 0;
-        let count_extrema = (flags & 4) != 0;
-        let flip_x = (flags & 8) != 0;
-        let flip_y = (flags & 16) != 0;
-        let swap = (flags & 32) != 0;
+        let dst_half = (flags & FLAG_DST_HALF) != 0;
+        let count_extrema = (flags & FLAG_COUNT_EXTREMA) != 0;
+        let flip_x = (flags & FLAG_FLIP_X) != 0;
+        let flip_y = (flags & FLAG_FLIP_Y) != 0;
+        let swap = (flags & FLAG_SWAP) != 0;
+        let fit_reduce = (flags & FLAG_FIT_REDUCE) != 0;
+        let out_swap = swap && !fit_reduce;
 
         let s_stride = *pu.add(P_SENSOR_STRIDE) as usize;
         let g_stride = *pu.add(P_GREEN_STRIDE) as usize;
@@ -913,6 +1812,106 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
             return ERR_INVALID_ARGS;
         }
 
+        // Validate fused-Fit spans up front before any pixel computation or write.
+        let mut fit_w = 0usize;
+        let mut fit_h = 0usize;
+        let mut fit_max_emit = 0usize;
+        let mut fit_spans_x_ptr = 0u32;
+        let mut fit_spans_y_ptr = 0u32;
+        let mut fit_hrow_ptr = 0u32;
+        let mut fit_wide_acc_ptr = 0u32;
+        let mut fit_comp_acc_ptr = 0u32;
+        let mut fit_state_ptr = 0u32;
+        let mut fit_out_wide_ptr = 0u32;
+        let mut fit_out_comp_ptr = 0u32;
+        if fit_reduce {
+            fit_w = *pu.add(P_FIT_W) as usize;
+            fit_h = *pu.add(P_FIT_H) as usize;
+            fit_max_emit = *pu.add(P_FIT_MAX_EMIT) as usize;
+            fit_spans_x_ptr = *pu.add(P_FIT_SPANS_X_PTR);
+            fit_spans_y_ptr = *pu.add(P_FIT_SPANS_Y_PTR);
+            fit_hrow_ptr = *pu.add(P_FIT_HROW_PTR);
+            fit_wide_acc_ptr = *pu.add(P_FIT_WIDE_ACC_PTR);
+            fit_comp_acc_ptr = *pu.add(P_FIT_COMP_ACC_PTR);
+            fit_state_ptr = *pu.add(P_FIT_STATE_PTR);
+            fit_out_wide_ptr = *pu.add(P_FIT_OUT_WIDE_PTR);
+            fit_out_comp_ptr = *pu.add(P_FIT_OUT_COMP_PTR);
+
+            if fit_w == 0 || fit_h == 0 || fit_w > 65536 || fit_h > 65536 || fit_max_emit == 0 || fit_max_emit > 65536 {
+                return ERR_INVALID_ARGS;
+            }
+            let spans_x_bytes = fit_w.checked_mul(24);
+            let spans_y_bytes = fit_h.checked_mul(24);
+            let hrow_len = if swap { core_w } else { fit_w };
+            let hrow_bytes = hrow_len.checked_mul(3).and_then(|n| n.checked_mul(8));
+            let out_wide_bytes = if swap {
+                fit_max_emit.checked_mul(fit_h).and_then(|n| n.checked_mul(3)).and_then(|n| n.checked_mul(4))
+            } else {
+                fit_max_emit.checked_mul(fit_w).and_then(|n| n.checked_mul(4)).and_then(|n| n.checked_mul(4))
+            };
+            let out_comp_bytes = if swap {
+                fit_max_emit.checked_mul(fit_h).and_then(|n| n.checked_mul(3)).and_then(|n| n.checked_mul(4))
+            } else {
+                fit_max_emit.checked_mul(fit_w).and_then(|n| n.checked_mul(3)).and_then(|n| n.checked_mul(4))
+            };
+            let (
+                Some(sx_span),
+                Some(sy_span),
+                Some(hrow_span),
+                Some(state_span),
+                Some(ow_span),
+                Some(oc_span),
+            ) = (
+                span_range(fit_spans_x_ptr, spans_x_bytes, 8, base, mem_bytes),
+                span_range(fit_spans_y_ptr, spans_y_bytes, 8, base, mem_bytes),
+                span_range(fit_hrow_ptr, hrow_bytes, 8, base, mem_bytes),
+                span_range(fit_state_ptr, Some(8 * 4), 4, base, mem_bytes),
+                span_range(fit_out_wide_ptr, out_wide_bytes, 4, base, mem_bytes),
+                span_range(fit_out_comp_ptr, out_comp_bytes, 4, base, mem_bytes),
+            ) else {
+                return ERR_INVALID_ARGS;
+            };
+            if swap {
+                if has_mut_overlap(
+                    &[ring_span, out_span, stats_span, ring_state_span, hrow_span, state_span, ow_span, oc_span],
+                    &[params_span, sensor_span, green_span, sx_span, sy_span],
+                ) {
+                    return ERR_INVALID_ARGS;
+                }
+            } else {
+                let acc_bytes = fit_w.checked_mul(3).and_then(|n| n.checked_mul(8));
+                let (Some(wa_span), Some(ca_span)) = (
+                    span_range(fit_wide_acc_ptr, acc_bytes, 8, base, mem_bytes),
+                    span_range(fit_comp_acc_ptr, acc_bytes, 8, base, mem_bytes),
+                ) else {
+                    return ERR_INVALID_ARGS;
+                };
+                if has_mut_overlap(
+                    &[ring_span, out_span, stats_span, ring_state_span, hrow_span, wa_span, ca_span, state_span, ow_span, oc_span],
+                    &[params_span, sensor_span, green_span, sx_span, sy_span],
+                ) {
+                    return ERR_INVALID_ARGS;
+                }
+            }
+            // Validate span indices are within display dimensions to guarantee 0 OOB in fit_reduce.
+            let disp_w = if swap { tile_h } else { core_w };
+            let disp_h = if swap { core_w } else { tile_h };
+            let sx_ptr = fit_spans_x_ptr as *const FitSpan;
+            for ox in 0..fit_w {
+                let sp = *sx_ptr.add(ox);
+                if (sp.first as usize) > (sp.last as usize) || (sp.last as usize) >= disp_w {
+                    return ERR_INVALID_ARGS;
+                }
+            }
+            let sy_ptr = fit_spans_y_ptr as *const FitSpan;
+            for oy in 0..fit_h {
+                let sp = *sy_ptr.add(oy);
+                if (sp.first as usize) > (sp.last as usize) || (sp.last as usize) >= disp_h {
+                    return ERR_INVALID_ARGS;
+                }
+            }
+        }
+
         let sensor_ptr = sensor_ptr_u32 as *const f32;
         let green_ptr = green_ptr_u32 as *const f32;
         let ring_ptr = ring_ptr_u32 as *mut f32;
@@ -920,9 +1919,26 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
         let stats_ptr = stats_ptr_u32 as *mut u32;
         let ring_state = ring_state_ptr_u32 as *mut i32;
 
-        let wb0 = f32x4_splat(*pf.add(PF_WB0));
-        let wb1 = f32x4_splat(*pf.add(PF_WB0 + 1));
-        let wb2 = f32x4_splat(*pf.add(PF_WB0 + 2));
+        let wb0_s = *pf.add(PF_WB0);
+        let wb1_s = *pf.add(PF_WB0 + 1);
+        let wb2_s = *pf.add(PF_WB0 + 2);
+        let range_r_s = *pf.add(PF_RANGE_R);
+        let range_b_s = *pf.add(PF_RANGE_B);
+        let wb_fast_safe = wb0_s.is_finite()
+            && wb1_s.is_finite()
+            && wb2_s.is_finite()
+            && wb0_s > 0.0
+            && wb1_s > 0.0
+            && wb2_s > 0.0
+            && wb0_s <= 1024.0
+            && wb1_s <= 1024.0
+            && wb2_s <= 1024.0
+            && range_r_s.is_finite()
+            && range_b_s.is_finite();
+
+        let wb0 = f32x4_splat(wb0_s);
+        let wb1 = f32x4_splat(wb1_s);
+        let wb2 = f32x4_splat(wb2_s);
         let c00 = f32x4_splat(*pf.add(PF_CAM00));
         let c01 = f32x4_splat(*pf.add(PF_CAM00 + 1));
         let c02 = f32x4_splat(*pf.add(PF_CAM00 + 2));
@@ -932,13 +1948,15 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
         let c20 = f32x4_splat(*pf.add(PF_CAM00 + 6));
         let c21 = f32x4_splat(*pf.add(PF_CAM00 + 7));
         let c22 = f32x4_splat(*pf.add(PF_CAM00 + 8));
-        let range_r = f32x4_splat(*pf.add(PF_RANGE_R));
-        let range_b = f32x4_splat(*pf.add(PF_RANGE_B));
+        let range_r = f32x4_splat(range_r_s);
+        let range_b = f32x4_splat(range_b_s);
 
         let zero = f32x4_splat(0.0);
         let one = f32x4_splat(1.0);
         let half_c = f32x4_splat(0.5);
         let k_009 = f32x4_splat(0.09);
+        let k_085 = f32x4_splat(0.85);
+        let k_neg1024 = f32x4_splat(-1024.0);
         let k_999 = f32x4_splat(0.999);
         let k_047 = f32x4_splat(0.47);
         let k_0001 = f32x4_splat(0.001);
@@ -1164,123 +2182,138 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
                     qb = v128_bitselect(n_qb, b_val, peak_mask);
                 }
 
-                // Pointwise C1 highlight recovery with original untruncated q
+                // Pointwise C1 highlight recovery with guarded <0.85 0-ULP fast path.
+                // Adding +0.0 canonicalizes -0.0 -> +0.0 identically to mr - pos4((q-0.999)*wb)
+                // while leaving every finite nonzero float bit-identical.
                 let mr = f32x4_mul(qr, wb0);
                 let mg = f32x4_mul(qg, wb1);
                 let mb = f32x4_mul(qb, wb2);
-                let w_r = smoothstep4(0.85, 0.995, qr);
-                let w_g = smoothstep4(0.85, 0.995, qg);
-                let w_b = smoothstep4(0.85, 0.995, qb);
-                let cam_r = f32x4_sub(mr, pos4(f32x4_mul(f32x4_sub(qr, k_999), wb0)));
-                let cam_g = f32x4_sub(mg, pos4(f32x4_mul(f32x4_sub(qg, k_999), wb1)));
-                let cam_b = f32x4_sub(mb, pos4(f32x4_mul(f32x4_sub(qb, k_999), wb2)));
-                let upper_r = f32x4_add(cam_g, pos4(f32x4_sub(cam_b, cam_g)));
-                let upper_b = f32x4_add(cam_r, pos4(f32x4_sub(cam_g, cam_r)));
-                let str_r = smoothstep4(0.23, 0.99, qr);
-                let str_g = smoothstep4(0.23, 0.99, qg);
-                let str_b = smoothstep4(0.23, 0.99, qb);
-                let om_wr = f32x4_sub(one, w_r);
-                let om_wg = f32x4_sub(one, w_g);
-                let om_wb = f32x4_sub(one, w_b);
-                let pres_r = f32x4_sub(one, f32x4_mul(om_wg, om_wb));
-                let pres_b = f32x4_sub(one, f32x4_mul(om_wr, om_wg));
-                let sup_r = f32x4_mul(f32x4_mul(pres_r, str_g), str_b);
-                let sup_b = f32x4_mul(f32x4_mul(pres_b, str_r), str_g);
+                let below_085 = v128_and(
+                    f32x4_lt(qr, k_085),
+                    v128_and(f32x4_lt(qg, k_085), f32x4_lt(qb, k_085)),
+                );
+                let above_lo = v128_and(
+                    f32x4_gt(qr, k_neg1024),
+                    v128_and(f32x4_gt(qg, k_neg1024), f32x4_gt(qb, k_neg1024)),
+                );
+                let (vr, vg, vb) = if wb_fast_safe && i32x4_all_true(v128_and(below_085, above_lo)) {
+                    (f32x4_add(mr, zero), f32x4_add(mg, zero), f32x4_add(mb, zero))
+                } else {
+                    let w_r = smoothstep4(0.85, 0.995, qr);
+                    let w_g = smoothstep4(0.85, 0.995, qg);
+                    let w_b = smoothstep4(0.85, 0.995, qb);
+                    let cam_r = f32x4_sub(mr, pos4(f32x4_mul(f32x4_sub(qr, k_999), wb0)));
+                    let cam_g = f32x4_sub(mg, pos4(f32x4_mul(f32x4_sub(qg, k_999), wb1)));
+                    let cam_b = f32x4_sub(mb, pos4(f32x4_mul(f32x4_sub(qb, k_999), wb2)));
+                    let upper_r = f32x4_add(cam_g, pos4(f32x4_sub(cam_b, cam_g)));
+                    let upper_b = f32x4_add(cam_r, pos4(f32x4_sub(cam_g, cam_r)));
+                    let str_r = smoothstep4(0.23, 0.99, qr);
+                    let str_g = smoothstep4(0.23, 0.99, qg);
+                    let str_b = smoothstep4(0.23, 0.99, qb);
+                    let om_wr = f32x4_sub(one, w_r);
+                    let om_wg = f32x4_sub(one, w_g);
+                    let om_wb = f32x4_sub(one, w_b);
+                    let pres_r = f32x4_sub(one, f32x4_mul(om_wg, om_wb));
+                    let pres_b = f32x4_sub(one, f32x4_mul(om_wr, om_wg));
+                    let sup_r = f32x4_mul(f32x4_mul(pres_r, str_g), str_b);
+                    let sup_b = f32x4_mul(f32x4_mul(pres_b, str_r), str_g);
 
-                let u_r = smoothstep4(0.07, 0.94, qr);
-                let om_r = f32x4_sub(one, u_r);
-                let om_r2 = f32x4_mul(om_r, om_r);
-                let broaden_r = f32x4_sub(one, f32x4_mul(f32x4_mul(om_r2, om_r2), om_r));
+                    let u_r = smoothstep4(0.07, 0.94, qr);
+                    let om_r = f32x4_sub(one, u_r);
+                    let om_r2 = f32x4_mul(om_r, om_r);
+                    let broaden_r = f32x4_sub(one, f32x4_mul(f32x4_mul(om_r2, om_r2), om_r));
 
-                let u_b = smoothstep4(0.07, 0.94, qb);
-                let om_b = f32x4_sub(one, u_b);
-                let om_b2 = f32x4_mul(om_b, om_b);
-                let broaden_b = f32x4_sub(one, f32x4_mul(f32x4_mul(om_b2, om_b2), om_b));
+                    let u_b = smoothstep4(0.07, 0.94, qb);
+                    let om_b = f32x4_sub(one, u_b);
+                    let om_b2 = f32x4_mul(om_b, om_b);
+                    let broaden_b = f32x4_sub(one, f32x4_mul(f32x4_mul(om_b2, om_b2), om_b));
 
-                let soft_r = f32x4_add(
-                    cam_r,
-                    f32x4_mul(f32x4_mul(f32x4_mul(sup_r, range_r), broaden_r), pos4(f32x4_sub(upper_r, cam_r))),
-                );
-                let soft_g = cam_g;
-                let soft_b = f32x4_add(
-                    cam_b,
-                    f32x4_mul(f32x4_mul(f32x4_mul(sup_b, range_b), broaden_b), pos4(f32x4_sub(upper_b, cam_b))),
-                );
+                    let soft_r = f32x4_add(
+                        cam_r,
+                        f32x4_mul(f32x4_mul(f32x4_mul(sup_r, range_r), broaden_r), pos4(f32x4_sub(upper_r, cam_r))),
+                    );
+                    let soft_g = cam_g;
+                    let soft_b = f32x4_add(
+                        cam_b,
+                        f32x4_mul(f32x4_mul(f32x4_mul(sup_b, range_b), broaden_b), pos4(f32x4_sub(upper_b, cam_b))),
+                    );
 
-                // Channel R donor from (softG, softB)
-                let dif_r = f32x4_sub(soft_g, soft_b);
-                let jk_r = f32x4_add(soft_g, soft_b);
-                let bias_r = f32x4_div(
-                    f32x4_mul(k_047, f32x4_mul(dif_r, dif_r)),
-                    f32x4_add(f32x4_mul(jk_r, jk_r), k_0001),
-                );
-                let donor_r = f32x4_sub(
-                    f32x4_mul(
-                        half_c,
-                        f32x4_add(
-                            f32x4_add(jk_r, f32x4_mul(w_g, pos4(f32x4_sub(soft_b, soft_g)))),
-                            f32x4_mul(w_b, pos4(f32x4_sub(soft_g, soft_b))),
+                    // Channel R donor from (softG, softB)
+                    let dif_r = f32x4_sub(soft_g, soft_b);
+                    let jk_r = f32x4_add(soft_g, soft_b);
+                    let bias_r = f32x4_div(
+                        f32x4_mul(k_047, f32x4_mul(dif_r, dif_r)),
+                        f32x4_add(f32x4_mul(jk_r, jk_r), k_0001),
+                    );
+                    let donor_r = f32x4_sub(
+                        f32x4_mul(
+                            half_c,
+                            f32x4_add(
+                                f32x4_add(jk_r, f32x4_mul(w_g, pos4(f32x4_sub(soft_b, soft_g)))),
+                                f32x4_mul(w_b, pos4(f32x4_sub(soft_g, soft_b))),
+                            ),
                         ),
-                    ),
-                    f32x4_mul(
-                        bias_r,
-                        f32x4_add(
-                            f32x4_mul(pos4(dif_r), om_wb),
-                            f32x4_mul(pos4(f32x4_neg(dif_r)), om_wg),
+                        f32x4_mul(
+                            bias_r,
+                            f32x4_add(
+                                f32x4_mul(pos4(dif_r), om_wb),
+                                f32x4_mul(pos4(f32x4_neg(dif_r)), om_wg),
+                            ),
                         ),
-                    ),
-                );
-                let vr = f32x4_add(soft_r, f32x4_mul(w_r, pos4(f32x4_sub(donor_r, soft_r))));
+                    );
+                    let vr = f32x4_add(soft_r, f32x4_mul(w_r, pos4(f32x4_sub(donor_r, soft_r))));
 
-                // Channel G donor from (softB, softR)
-                let dif_g = f32x4_sub(soft_b, soft_r);
-                let jk_g = f32x4_add(soft_b, soft_r);
-                let bias_g = f32x4_div(
-                    f32x4_mul(k_047, f32x4_mul(dif_g, dif_g)),
-                    f32x4_add(f32x4_mul(jk_g, jk_g), k_0001),
-                );
-                let donor_g = f32x4_sub(
-                    f32x4_mul(
-                        half_c,
-                        f32x4_add(
-                            f32x4_add(jk_g, f32x4_mul(w_b, pos4(f32x4_sub(soft_r, soft_b)))),
-                            f32x4_mul(w_r, pos4(f32x4_sub(soft_b, soft_r))),
+                    // Channel G donor from (softB, softR)
+                    let dif_g = f32x4_sub(soft_b, soft_r);
+                    let jk_g = f32x4_add(soft_b, soft_r);
+                    let bias_g = f32x4_div(
+                        f32x4_mul(k_047, f32x4_mul(dif_g, dif_g)),
+                        f32x4_add(f32x4_mul(jk_g, jk_g), k_0001),
+                    );
+                    let donor_g = f32x4_sub(
+                        f32x4_mul(
+                            half_c,
+                            f32x4_add(
+                                f32x4_add(jk_g, f32x4_mul(w_b, pos4(f32x4_sub(soft_r, soft_b)))),
+                                f32x4_mul(w_r, pos4(f32x4_sub(soft_b, soft_r))),
+                            ),
                         ),
-                    ),
-                    f32x4_mul(
-                        bias_g,
-                        f32x4_add(
-                            f32x4_mul(pos4(dif_g), om_wr),
-                            f32x4_mul(pos4(f32x4_neg(dif_g)), om_wb),
+                        f32x4_mul(
+                            bias_g,
+                            f32x4_add(
+                                f32x4_mul(pos4(dif_g), om_wr),
+                                f32x4_mul(pos4(f32x4_neg(dif_g)), om_wb),
+                            ),
                         ),
-                    ),
-                );
-                let vg = f32x4_add(soft_g, f32x4_mul(w_g, pos4(f32x4_sub(donor_g, soft_g))));
+                    );
+                    let vg = f32x4_add(soft_g, f32x4_mul(w_g, pos4(f32x4_sub(donor_g, soft_g))));
 
-                // Channel B donor from (softR, softG)
-                let dif_b = f32x4_sub(soft_r, soft_g);
-                let jk_b = f32x4_add(soft_r, soft_g);
-                let bias_b = f32x4_div(
-                    f32x4_mul(k_047, f32x4_mul(dif_b, dif_b)),
-                    f32x4_add(f32x4_mul(jk_b, jk_b), k_0001),
-                );
-                let donor_b = f32x4_sub(
-                    f32x4_mul(
-                        half_c,
-                        f32x4_add(
-                            f32x4_add(jk_b, f32x4_mul(w_r, pos4(f32x4_sub(soft_g, soft_r)))),
-                            f32x4_mul(w_g, pos4(f32x4_sub(soft_r, soft_g))),
+                    // Channel B donor from (softR, softG)
+                    let dif_b = f32x4_sub(soft_r, soft_g);
+                    let jk_b = f32x4_add(soft_r, soft_g);
+                    let bias_b = f32x4_div(
+                        f32x4_mul(k_047, f32x4_mul(dif_b, dif_b)),
+                        f32x4_add(f32x4_mul(jk_b, jk_b), k_0001),
+                    );
+                    let donor_b = f32x4_sub(
+                        f32x4_mul(
+                            half_c,
+                            f32x4_add(
+                                f32x4_add(jk_b, f32x4_mul(w_r, pos4(f32x4_sub(soft_g, soft_r)))),
+                                f32x4_mul(w_g, pos4(f32x4_sub(soft_r, soft_g))),
+                            ),
                         ),
-                    ),
-                    f32x4_mul(
-                        bias_b,
-                        f32x4_add(
-                            f32x4_mul(pos4(dif_b), om_wg),
-                            f32x4_mul(pos4(f32x4_neg(dif_b)), om_wr),
+                        f32x4_mul(
+                            bias_b,
+                            f32x4_add(
+                                f32x4_mul(pos4(dif_b), om_wg),
+                                f32x4_mul(pos4(f32x4_neg(dif_b)), om_wr),
+                            ),
                         ),
-                    ),
-                );
-                let vb = f32x4_add(soft_b, f32x4_mul(w_b, pos4(f32x4_sub(donor_b, soft_b))));
+                    );
+                    let vb = f32x4_add(soft_b, f32x4_mul(w_b, pos4(f32x4_sub(donor_b, soft_b))));
+                    (vr, vg, vb)
+                };
 
                 // 3x3 cameraToDWG
                 let dr = f32x4_add(f32x4_add(f32x4_mul(c00, vr), f32x4_mul(c01, vg)), f32x4_mul(c02, vb));
@@ -1327,7 +2360,7 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
                         let hr = f32x4_to_half_rne(dr);
                         let hg = f32x4_to_half_rne(dg);
                         let hb = f32x4_to_half_rne(db);
-                        if !swap && !flip_x {
+                        if !out_swap && !flip_x {
                             let base_idx = (local_dy * core_w + cx0) * 3;
                             for lane in 0..4 {
                                 let idx = base_idx + lane * 3;
@@ -1339,7 +2372,7 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
                             for lane in 0..4 {
                                 let cx = cx0 + lane;
                                 let dx_local = if flip_x { core_w - 1 - cx } else { cx };
-                                let idx = if swap {
+                                let idx = if out_swap {
                                     (dx_local * slice_rows + local_dy) * 3
                                 } else {
                                     (local_dy * core_w + dx_local) * 3
@@ -1368,7 +2401,7 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
                             f32x4_extract_lane::<2>(db),
                             f32x4_extract_lane::<3>(db),
                         ];
-                        if !swap && !flip_x {
+                        if !out_swap && !flip_x {
                             let base_idx = (local_dy * core_w + cx0) * 3;
                             for lane in 0..4 {
                                 let idx = base_idx + lane * 3;
@@ -1380,7 +2413,7 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
                             for lane in 0..4 {
                                 let cx = cx0 + lane;
                                 let dx_local = if flip_x { core_w - 1 - cx } else { cx };
-                                let idx = if swap {
+                                let idx = if out_swap {
                                     (dx_local * slice_rows + local_dy) * 3
                                 } else {
                                     (local_dy * core_w + dx_local) * 3
@@ -1444,7 +2477,7 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
                         }
                         let cx = cx0 + lane;
                         let dx_local = if flip_x { core_w - 1 - cx } else { cx };
-                        let idx = if swap {
+                        let idx = if out_swap {
                             (dx_local * slice_rows + local_dy) * 3
                         } else {
                             (local_dy * core_w + dx_local) * 3
@@ -1493,6 +2526,48 @@ pub extern "C" fn develop_slice(params_ptr: u32, y_start: u32, y_end: u32) -> i3
         *stats_ptr.add(S_ABOVE_ONE) = over_cnt;
         *stats_ptr.add(S_ERROR_CODE) = ERR_OK as u32;
         *stats_ptr.add(S_OVERFLOW_BITS) = 0;
+
+        if fit_reduce {
+            let rc = if swap {
+                fit_reduce_portrait(
+                    out_ptr,
+                    dst_half,
+                    core_w,
+                    slice_rows,
+                    fit_w,
+                    fit_h,
+                    fit_spans_x_ptr as *const FitSpan,
+                    fit_spans_y_ptr as *const FitSpan,
+                    fit_hrow_ptr as *mut f64,
+                    fit_state_ptr as *mut u32,
+                    fit_out_wide_ptr as *mut f32,
+                    fit_out_comp_ptr as *mut f32,
+                    fit_max_emit,
+                )
+            } else {
+                fit_reduce_landscape(
+                    out_ptr,
+                    dst_half,
+                    core_w,
+                    slice_rows,
+                    fit_w,
+                    fit_h,
+                    fit_spans_x_ptr as *const FitSpan,
+                    fit_spans_y_ptr as *const FitSpan,
+                    fit_hrow_ptr as *mut f64,
+                    fit_wide_acc_ptr as *mut f64,
+                    fit_comp_acc_ptr as *mut f64,
+                    fit_state_ptr as *mut u32,
+                    fit_out_wide_ptr as *mut f32,
+                    fit_out_comp_ptr as *mut f32,
+                    fit_max_emit,
+                )
+            };
+            if rc != ERR_OK {
+                *stats_ptr.add(S_ERROR_CODE) = rc as u32;
+                return rc;
+            }
+        }
 
         ERR_OK
     }

@@ -111,27 +111,36 @@ function pngData(chunks,pixels,width,height,bits,effort){
     let filter=effort>0?(y?2:1):0;
     if(effort>=5){
       let sub=0,up=0;
-      for(let x=0;x<stride;x++){
-        // Absolute signed-byte residual equals min(d mod 256, -d mod 256).
-        sub+=Math.abs((row[x]-(x>=bpp?row[x-bpp]:0))<<24>>24);
-        up+=Math.abs((row[x]-prev[x])<<24>>24);
+      for(let x=0;x<bpp;x++){
+        const r=row[x],u=(r-prev[x])&255;
+        sub+=r<128?r:256-r;
+        up+=u<128?u:256-u;
+      }
+      for(let x=bpp;x<stride;x++){
+        const r=row[x],s=(r-row[x-bpp])&255,u=(r-prev[x])&255;
+        sub+=s<128?s:256-s;
+        up+=u<128?u:256-u;
       }
       filter=sub<up?1:2;
     }
     // The previous row can be overwritten once the predictor is chosen.
-    if(filter===1){
+    // Sub/Up operate bytewise, so swapping each pair while writing preserves
+    // both predictor scores and the PNG16 big-endian residuals in one pass.
+    if(bits===16&&littleEndian){
+      if(filter===1){
+        for(let x=0;x<bpp;x+=2){prev[x]=row[x+1];prev[x+1]=row[x];}
+        for(let x=bpp;x<stride;x+=2){prev[x]=(row[x+1]-row[x+1-bpp])&255;prev[x+1]=(row[x]-row[x-bpp])&255;}
+      }else if(filter===2){
+        for(let x=0;x<stride;x+=2){const lo=(row[x]-prev[x])&255;prev[x]=(row[x+1]-prev[x+1])&255;prev[x+1]=lo;}
+      }else{
+        for(let x=0;x<stride;x+=2){prev[x]=row[x+1];prev[x+1]=row[x];}
+      }
+    }else if(filter===1){
       for(let x=0;x<bpp;x++)prev[x]=row[x];
       for(let x=bpp;x<stride;x++)prev[x]=row[x]-row[x-bpp];
     }else if(filter===2){
       for(let x=0;x<stride;x++)prev[x]=row[x]-prev[x];
     }else prev.set(row);
-    // Sub/Up operate bytewise, so swapping each pair after filtering
-    // preserves both predictor scores and the PNG16 big-endian residuals.
-    if(bits===16&&littleEndian){
-      for(let x=0;x<stride;x+=2){
-        const low=prev[x];prev[x]=prev[x+1];prev[x+1]=low;
-      }
-    }
     const filtered=prev;
     if(used===batch){stream.push(slab,false);used=0;}
     slab[used++]=filter;
@@ -166,17 +175,100 @@ export function png(pixels,width,height,bits,effort,metadata,icc,limitOptions){
 }
 // TIFF permits frequent clear codes. Keeping 9bit dictionaries avoids ambiguous
 // TIFF/GIF early-change variants and bounds the encoder's dictionary memory.
+// Generation-stamped flat Int32Array replaces JS Map + clear() with O(1) resets.
+const lzwTable=new Int32Array(512*256);
+let lzwGen=0;
 export function tiffLzw(bytes,effort=6){
-  const out=[],dict=new Map();let next=258,buffer=0,bits=0,prefix=null;const cap=258+Math.min(250,32+Math.round(effort*21));
-  const emit=code=>{buffer=(buffer<<9)|code;bits+=9;while(bits>=8){bits-=8;out.push((buffer>>>bits)&255);}buffer&=(1<<bits)-1;};
-  emit(256);for(const byte of bytes){if(prefix===null){prefix=byte;continue;}const key=prefix*256+byte,known=dict.get(key);if(known!==undefined){prefix=known;continue;}emit(prefix);dict.set(key,next++);prefix=byte;if(next>=cap){emit(256);dict.clear();next=258;}}
-  if(prefix!==null)emit(prefix);emit(257);if(bits)out.push((buffer<<(8-bits))&255);return Uint8Array.from(out);
+  if(bytes&&typeof bytes.length!=='number')bytes=Uint8Array.from(bytes);
+  const len=bytes?.length??0;
+  const eff=Number.isFinite(effort)?Math.max(0,effort):0;
+  const cap=Math.min(508,258+Math.min(250,32+Math.round(eff*21)));
+  const maxBytes=Math.ceil((len+(len>>>5)+4)*9/8)+8;
+  let out=new Uint8Array(maxBytes),pos=0;
+  let next=258,buffer=0,bits=0,prefix=-1;
+  if(++lzwGen>=0x3fffff){lzwTable.fill(0);lzwGen=1;}
+  let gen=lzwGen;
+  const ensure=need=>{if(pos+need>out.length){const grown=new Uint8Array(Math.max(out.length*2,pos+need+64));grown.set(out.subarray(0,pos));out=grown;}};
+  const emit=code=>{
+    buffer=(buffer<<9)|code;bits+=9;
+    if(pos+2>out.length)ensure(2);
+    while(bits>=8){bits-=8;out[pos++]=(buffer>>>bits)&255;}
+    buffer&=(1<<bits)-1;
+  };
+  emit(256);
+  for(let i=0;i<len;i++){
+    const byte=bytes[i]&255;
+    if(prefix<0){prefix=byte;continue;}
+    const key=(prefix<<8)|byte,entry=lzwTable[key];
+    if((entry>>>9)===gen){prefix=entry&511;continue;}
+    emit(prefix);
+    lzwTable[key]=(gen<<9)|next++;
+    prefix=byte;
+    if(next>=cap){
+      emit(256);
+      if(++lzwGen>=0x3fffff){lzwTable.fill(0);lzwGen=1;}
+      gen=lzwGen;next=258;
+    }
+  }
+  if(prefix>=0)emit(prefix);
+  emit(257);
+  if(bits){if(pos>=out.length)ensure(1);out[pos++]=(buffer<<(8-bits))&255;}
+  return out.slice(0,pos);
+}
+function classicTiffHeaderBytes(main,exif=[],gps=[]){
+  const groups=[main.filter(t=>![34665,34853].includes(t.tag)),exif,gps];
+  const mainCount=groups[0].length+(exif.length?1:0)+(gps.length?1:0);
+  let cursor=8+(mainCount?2+12*mainCount+4:0);
+  for(let i=1;i<groups.length;i++)if(groups[i].length)cursor+=2+12*groups[i].length+4;
+  for(const group of groups)for(const entry of group)if(entry.data.length>4)cursor+=(entry.data.length+1)&~1;
+  return cursor;
+}
+function classicTiffLimitError(needBytes){
+  const maxBytes=CODEC_SPEC_LIMITS.tiff.maxPayloadBytes;
+  return Object.assign(Error(t('export.codecs.memoryLimit', {
+    format: 'TIFF',
+    needMiB: Math.ceil(needBytes/(1024*1024)),
+    budgetMiB: Math.floor(maxBytes/(1024*1024)),
+  }, 'TIFF 출력 크기({needMiB}MiB)가 Classic TIFF 32비트 오프셋 한도({budgetMiB}MiB)를 초과합니다. 크기를 조정하거나 잘라내어 내보내세요.')),{code:'EXPORT_OUTPUT_LIMIT'});
 }
 export function tiff(pixels,width,height,bits,compression,effort,metadata,icc){
-  const strips=[],offsets=[],counts=[],rows=64,stride=width*4*(bits/8);let offset=0;
-  for(let y=0;y<height;y+=rows){const values=pixels.subarray(y*width*4,Math.min(height,y+rows)*width*4);let bytes;if(bits===8)bytes=values;else{bytes=new Uint8Array(values.length*2);const v=new DataView(bytes.buffer);values.forEach((n,i)=>v.setUint16(i*2,n,true));}const data=compression==='deflate'?zlibSync(bytes,{level:level(effort)}):compression==='lzw'?tiffLzw(bytes,effort):bytes;offsets.push(offset);counts.push(data.length);strips.push(data);offset+=data.length;}
+  const rows=64,sampleBytes=bits===16?2:1,maxTiffBytes=CODEC_SPEC_LIMITS.tiff.maxPayloadBytes;
+  if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||width>CODEC_SPEC_LIMITS.tiff.maxAxis||height>CODEC_SPEC_LIMITS.tiff.maxAxis){
+    assertExportLimits({width,height,format:'tiff',bits});
+  }
+  const stripCount=Math.ceil(height/rows);
+  const rawPayloadBytes=width*height*4*sampleBytes;
+  const estHeaderBytes=8+2+12*(16+(metadata?.main?.length||0)+(metadata?.exif?.length||0)+(metadata?.gps?.length||0))+4+stripCount*8+(icc?.length||0)+(metadata?.xmp?.length||0);
+  if(compression==='none'&&estHeaderBytes+rawPayloadBytes>maxTiffBytes){
+    throw classicTiffLimitError(estHeaderBytes+rawPayloadBytes);
+  }
+  const strips=[],offsets=[],counts=[];let offset=0;
+  for(let y=0;y<height;y+=rows){
+    const values=pixels.subarray(y*width*4,Math.min(height,y+rows)*width*4);
+    let bytes;
+    if(bits===8){
+      bytes=values instanceof Uint8Array?values
+        :values instanceof Uint8ClampedArray?new Uint8Array(values.buffer,values.byteOffset,values.byteLength)
+        :Uint8Array.from(values);
+    }else if(littleEndian&&values instanceof Uint16Array){
+      bytes=new Uint8Array(values.buffer,values.byteOffset,values.byteLength);
+    }else{
+      bytes=new Uint8Array(values.length*2);
+      for(let i=0;i<values.length;i++){const n=values[i];bytes[i*2]=n&255;bytes[i*2+1]=(n>>>8)&255;}
+    }
+    const data=compression==='deflate'?zlibSync(bytes,{level:level(effort)}):compression==='lzw'?tiffLzw(bytes,effort):bytes;
+    if(estHeaderBytes+offset+data.length>maxTiffBytes){
+      throw classicTiffLimitError(estHeaderBytes+offset+data.length);
+    }
+    offsets.push(offset);counts.push(data.length);strips.push(data);offset+=data.length;
+  }
   const tags=[tag(256,4,width),tag(257,4,height),tag(258,3,[bits,bits,bits,bits]),tag(259,3,{none:1,lzw:5,deflate:8}[compression]),tag(262,3,2),tag(273,4,offsets),tag(274,3,1),tag(277,3,4),tag(278,4,rows),tag(279,4,counts),tag(284,3,1),tag(338,3,2),...metadata.main.filter(e=>e.tag!==274)];
-  if(icc)tags.push(tag(34675,7,icc));if(metadata.xmp)tags.push(tag(700,1,metadata.xmp));if(metadata.iptc)metadata.warnings.push(t('export.codecs.tiffWarning', null, 'TIFF 출력에서는 Photoshop IPTC 원문을 제외했습니다.'));return tiffDocument(tags,metadata.exif,metadata.gps,concat(strips));
+  if(icc)tags.push(tag(34675,7,icc));if(metadata.xmp)tags.push(tag(700,1,metadata.xmp));if(metadata.iptc)metadata.warnings.push(t('export.codecs.tiffWarning', null, 'TIFF 출력에서는 Photoshop IPTC 원문을 제외했습니다.'));
+  const payloadAt=classicTiffHeaderBytes(tags,metadata.exif,metadata.gps);
+  if(payloadAt+offset>maxTiffBytes){
+    throw classicTiffLimitError(payloadAt+offset);
+  }
+  return tiffDocument(tags,metadata.exif,metadata.gps,concat(strips));
 }
 export function jpegOptions(options,width=0,height=0){
   const e=options.effort;
@@ -189,8 +281,62 @@ export function jpegOptions(options,width=0,height=0){
 }
 export function webpOptions(options){return {quality:options.lossless?options.effort*10:options.quality,lossless:options.lossless?1:0,method:Math.round(options.effort*.6),exact:1};}
 export function isAllocationFailure(err){
-  return err instanceof RangeError || /memory|oom|out of memory|alloc|abort\(oom\)/i.test(String(err?.message||err||''));
+  return err instanceof RangeError || /\boom\b|out of memory|(?:cannot|could not) allocate|memory access|allocation failed/i.test(String(err?.message||err||''));
 }
+const WASM_RETAIN_INPUT_BYTES=64*1024*1024;
+const WASM_RETAIN_HEAP_BYTES=96*1024*1024;
+function wasmHeapBytes(mod){
+  return mod?.HEAPU8?.buffer?.byteLength ?? mod?.HEAPU8?.byteLength ?? 0;
+}
+export function createCodecPool(loaders,{maxRetainInputBytes=WASM_RETAIN_INPUT_BYTES,maxRetainHeapBytes=WASM_RETAIN_HEAP_BYTES}={}){
+  const states=Object.fromEntries(Object.keys(loaders).map(name=>[name,{factory:null,instance:null,queue:Promise.resolve()}]));
+  function evict(name){if(states[name])states[name].instance=null;}
+  function evictOtherLarge(activeName,force){
+    for(const name of Object.keys(states)){
+      if(name===activeName)continue;
+      const inst=states[name].instance;
+      if(inst&&(force||wasmHeapBytes(inst)>maxRetainHeapBytes/2))states[name].instance=null;
+    }
+  }
+  async function loadFactory(name){
+    const state=states[name];
+    if(!state.factory){
+      state.factory=Promise.resolve().then(()=>loaders[name]()).catch(err=>{state.factory=null;throw err;});
+    }
+    return state.factory;
+  }
+  function run(name,inputBytes,fn){
+    const state=states[name];
+    const exec=async()=>{
+      evictOtherLarge(name,inputBytes>maxRetainInputBytes);
+      const {factory,defaultOptions}=await loadFactory(name);
+      if(!state.instance){
+        state.instance=await factory();
+      }
+      const mod=state.instance;
+      try{
+        const result=await fn(mod,defaultOptions);
+        if(inputBytes>maxRetainInputBytes||wasmHeapBytes(mod)>maxRetainHeapBytes){
+          state.instance=null;
+        }
+        return result;
+      }catch(err){
+        state.instance=null;
+        throw err;
+      }
+    };
+    const next=state.queue.then(exec,exec);
+    state.queue=next.then(()=>{},()=>{});
+    return next;
+  }
+  return {run,evict,hasInstance:name=>Boolean(states[name]?.instance)};
+}
+const wasmPool=createCodecPool({
+  jpeg:()=>Promise.all([import('./vendor/export-codecs/jpeg/codec/enc/mozjpeg_enc.js'),import('./vendor/export-codecs/jpeg/meta.js')])
+    .then(([{default:factory},{defaultOptions}])=>({factory,defaultOptions})),
+  webp:()=>Promise.all([import('./vendor/export-codecs/webp/codec/enc/webp_enc.js'),import('./vendor/export-codecs/webp/meta.js')])
+    .then(([{default:factory},{defaultOptions}])=>({factory,defaultOptions})),
+});
 export async function encode(pixels,width,height,request,metadata,icc){
   const o=request.options;let encoded;
   const color=ExportColor.normalize(request.color),errors=ExportColor.validate(request.color,request.format,o.bitDepth);if(errors.length)throw Error(errors[0]);
@@ -201,21 +347,27 @@ export async function encode(pixels,width,height,request,metadata,icc){
   if(request.format==='tiff')return tiff(pixels,width,height,o.bitDepth,o.compression,o.effort??0,metadata,icc);
   if(request.format==='dng')return dng(pixels,width,height,o,color,metadata);
   if(request.format==='exr'){const result=exr(pixels,width,height,o,color);if(result.clippedHalf)metadata.warnings.push(t('export.codecs.halfWarning', { count: result.clippedHalf }, 'HALF 범위(±65504)를 넘는 채널 {count}개를 제한했습니다. FLOAT32를 사용하면 더 큰 값을 보존할 수 있습니다.'));return result.bytes;}
-  if(request.format==='jpeg'){
-    const [{default:factory},{defaultOptions}]=await Promise.all([import('./vendor/export-codecs/jpeg/codec/enc/mozjpeg_enc.js'),import('./vendor/export-codecs/jpeg/meta.js')]);
-    const module=await factory();
-    try{encoded=new Uint8Array(module.encode(pixels,width,height,{...defaultOptions,...jpegOptions(o,width,height)})).slice();}
-    catch(err){
+  if(request.format==='jpeg'||request.format==='webp'){
+    const fmt=request.format,inputBytes=width*height*4;
+    try{
+      encoded=await wasmPool.run(fmt,inputBytes,(module,defaultOptions)=>{
+        const opts=fmt==='jpeg'?{...defaultOptions,...jpegOptions(o,width,height)}:{...defaultOptions,...webpOptions(o)};
+        const out=new Uint8Array(module.encode(pixels,width,height,opts)).slice();
+        if(fmt==='webp'&&!out.length)throw Error(t('export.codecs.webpError', null, 'WebP 인코딩 실패'));
+        return out;
+      });
+    }catch(err){
       if(isAllocationFailure(err)){
-        throw Object.assign(Error(t('export.codecs.memoryLimit', { format: 'JPEG', needMiB: Math.ceil(width*height*4/(1024*1024)), budgetMiB: Math.floor(exportLimitsFor({width,height,format:'jpeg',bits:8,runtimeBudgetBytes:request.runtimeBudgetBytes,streaming:Boolean(request.streaming)}).budgetBytes/(1024*1024)) }, 'JPEG 단일 버퍼 출력 크기가 현재 WASM 메모리 한도를 초과했습니다. 크기를 조정하여 내보내세요.')),{code:'EXPORT_OUTPUT_LIMIT',cause:err});
+        const fmtLabel=fmt.toUpperCase();
+        throw Object.assign(Error(t('export.codecs.memoryLimit', {
+          format: fmtLabel,
+          needMiB: Math.ceil(inputBytes/(1024*1024)),
+          budgetMiB: Math.floor(exportLimitsFor({width,height,format:fmt,bits:8,runtimeBudgetBytes:request.runtimeBudgetBytes,streaming:Boolean(request.streaming)}).budgetBytes/(1024*1024)),
+        }, '{format} 단일 버퍼 출력 크기가 현재 WASM 메모리 한도를 초과했습니다. 크기를 조정하여 내보내세요.')),{code:'EXPORT_OUTPUT_LIMIT',cause:err});
       }
       throw err;
     }
-    return jpegMetadata(encoded,metadata,icc);
-  }
-  if(request.format==='webp'){
-    const [{default:factory},{defaultOptions}]=await Promise.all([import('./vendor/export-codecs/webp/codec/enc/webp_enc.js'),import('./vendor/export-codecs/webp/meta.js')]);
-    const module=await factory();encoded=new Uint8Array(module.encode(pixels,width,height,{...defaultOptions,...webpOptions(o)})).slice();if(!encoded.length)throw Error(t('export.codecs.webpError', null, 'WebP 인코딩 실패'));return webpMetadata(encoded,metadata,icc,width,height);
+    return fmt==='jpeg'?jpegMetadata(encoded,metadata,icc):webpMetadata(encoded,metadata,icc,width,height);
   }
   throw Error(t('export.codecs.encoderError', null, '이 형식의 인코더가 연결되지 않았습니다.'));
 }

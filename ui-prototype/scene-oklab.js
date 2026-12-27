@@ -33,6 +33,123 @@
   function coordinates(L,C,h){const radius=Math.max(Math.abs(L),f(.02));return {L,C,h:C?wrap(h):0,xS:fraction(C,f(.25*radius)),xL:fraction(Math.abs(L),grey),G:C?smooth(.01,.04,f(C/radius)):0};}
   function create({matrix,inverse,multiply,decode,curves:Q,wheels:Wheel}){
     const forward=multiply(A,matrix('dwg','srgb')).map(r=>r.map(f)),labMatrix=B.map(r=>r.map(f)),inverseLab=inverse(B).map(r=>r.map(f)),back=inverse(multiply(A,matrix('dwg','srgb'))).map(r=>r.map(f));
+    const F00=forward[0][0],F01=forward[0][1],F02=forward[0][2],F10=forward[1][0],F11=forward[1][1],F12=forward[1][2],F20=forward[2][0],F21=forward[2][1],F22=forward[2][2];
+    const L00=labMatrix[0][0],L01=labMatrix[0][1],L02=labMatrix[0][2],L10=labMatrix[1][0],L11=labMatrix[1][1],L12=labMatrix[1][2],L20=labMatrix[2][0],L21=labMatrix[2][1],L22=labMatrix[2][2];
+    const I00=inverseLab[0][0],I01=inverseLab[0][1],I02=inverseLab[0][2],I10=inverseLab[1][0],I11=inverseLab[1][1],I12=inverseLab[1][2],I20=inverseLab[2][0],I21=inverseLab[2][1],I22=inverseLab[2][2];
+    const K00=back[0][0],K01=back[0][1],K02=back[0][2],K10=back[1][0],K11=back[1][1],K12=back[1][2],K20=back[2][0],K21=back[2][1],K22=back[2][2];
+    const f02=f(.02);
+    // Zero-allocation compensated f32 transforms bit-identical to toLab/fromLab.
+    // Every intermediate uses only local variables so calls are re-entrant and job-safe.
+    function toLabInto(x,y,z,out,offset=0){
+      let p0,p1,p2,e0,e1,e2,abHi,abV,abLo,abcHi,abcV,abcLo,low,hi,v,lo;
+      let h0,l0,h1,l1,h2,l2;
+      // Row 0 of forward -> preciseRoot
+      p0=f(F00*x);p1=f(F01*y);p2=f(F02*z);
+      e0=f(F00*x-p0);e1=f(F01*y-p1);e2=f(F02*z-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      if(hi===0){h0=f(Math.cbrt(lo));l0=0;}
+      else{const r=f(Math.cbrt(hi)),sq=f(r*r),sqE=f(r*r-sq),cb=f(sq*r),cbE=f(f(sq*r-cb)+f(sqE*r)),res=f(f(hi-cb)+f(lo-cbE));h0=r;l0=f(res/f(3*sq));}
+      // Row 1 of forward -> preciseRoot
+      p0=f(F10*x);p1=f(F11*y);p2=f(F12*z);
+      e0=f(F10*x-p0);e1=f(F11*y-p1);e2=f(F12*z-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      if(hi===0){h1=f(Math.cbrt(lo));l1=0;}
+      else{const r=f(Math.cbrt(hi)),sq=f(r*r),sqE=f(r*r-sq),cb=f(sq*r),cbE=f(f(sq*r-cb)+f(sqE*r)),res=f(f(hi-cb)+f(lo-cbE));h1=r;l1=f(res/f(3*sq));}
+      // Row 2 of forward -> preciseRoot
+      p0=f(F20*x);p1=f(F21*y);p2=f(F22*z);
+      e0=f(F20*x-p0);e1=f(F21*y-p1);e2=f(F22*z-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      if(hi===0){h2=f(Math.cbrt(lo));l2=0;}
+      else{const r=f(Math.cbrt(hi)),sq=f(r*r),sqE=f(r*r-sq),cb=f(sq*r),cbE=f(f(sq*r-cb)+f(sqE*r)),res=f(f(hi-cb)+f(lo-cbE));h2=r;l2=f(res/f(3*sq));}
+      // Row 0 of labMatrix
+      p0=f(L00*h0);p1=f(L01*h1);p2=f(L02*h2);
+      e0=f(L00*h0-p0);e1=f(L01*h1-p1);e2=f(L02*h2-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      out[offset]=f(hi+f(lo+f(L00*l0+f(L01*l1+f(L02*l2)))));
+      // Row 1 of labMatrix
+      p0=f(L10*h0);p1=f(L11*h1);p2=f(L12*h2);
+      e0=f(L10*h0-p0);e1=f(L11*h1-p1);e2=f(L12*h2-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      out[offset+1]=f(hi+f(lo+f(L10*l0+f(L11*l1+f(L12*l2)))));
+      // Row 2 of labMatrix
+      p0=f(L20*h0);p1=f(L21*h1);p2=f(L22*h2);
+      e0=f(L20*h0-p0);e1=f(L21*h1-p1);e2=f(L22*h2-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      out[offset+2]=f(hi+f(lo+f(L20*l0+f(L21*l1+f(L22*l2)))));
+      return out;
+    }
+    function fromLabInto(x,y,z,out,offset=0){
+      let p0,p1,p2,e0,e1,e2,abHi,abV,abLo,abcHi,abcV,abcLo,low,hi,v,lo;
+      let h0,l0,h1,l1,h2,l2;
+      // Row 0 of inverseLab -> preciseCube
+      p0=f(I00*x);p1=f(I01*y);p2=f(I02*z);
+      e0=f(I00*x-p0);e1=f(I01*y-p1);e2=f(I02*z-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      {const sq=f(hi*hi),sqE=f(hi*hi-sq),cb=f(sq*hi),cbE=f(f(sq*hi-cb)+f(sqE*hi)),corr=f(f(f(3*sq)*lo)+f(f(f(3*hi)*f(lo*lo))+f(f(lo*lo)*lo))),cl=f(cbE+corr),ch=f(cb+cl),cv=f(ch-cb);h0=ch;l0=f(f(cb-f(ch-cv))+f(cl-cv));}
+      // Row 1 of inverseLab -> preciseCube
+      p0=f(I10*x);p1=f(I11*y);p2=f(I12*z);
+      e0=f(I10*x-p0);e1=f(I11*y-p1);e2=f(I12*z-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      {const sq=f(hi*hi),sqE=f(hi*hi-sq),cb=f(sq*hi),cbE=f(f(sq*hi-cb)+f(sqE*hi)),corr=f(f(f(3*sq)*lo)+f(f(f(3*hi)*f(lo*lo))+f(f(lo*lo)*lo))),cl=f(cbE+corr),ch=f(cb+cl),cv=f(ch-cb);h1=ch;l1=f(f(cb-f(ch-cv))+f(cl-cv));}
+      // Row 2 of inverseLab -> preciseCube
+      p0=f(I20*x);p1=f(I21*y);p2=f(I22*z);
+      e0=f(I20*x-p0);e1=f(I21*y-p1);e2=f(I22*z-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      {const sq=f(hi*hi),sqE=f(hi*hi-sq),cb=f(sq*hi),cbE=f(f(sq*hi-cb)+f(sqE*hi)),corr=f(f(f(3*sq)*lo)+f(f(f(3*hi)*f(lo*lo))+f(f(lo*lo)*lo))),cl=f(cbE+corr),ch=f(cb+cl),cv=f(ch-cb);h2=ch;l2=f(f(cb-f(ch-cv))+f(cl-cv));}
+      // Row 0 of back
+      p0=f(K00*h0);p1=f(K01*h1);p2=f(K02*h2);
+      e0=f(K00*h0-p0);e1=f(K01*h1-p1);e2=f(K02*h2-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      out[offset]=f(hi+f(lo+f(K00*l0+f(K01*l1+f(K02*l2)))));
+      // Row 1 of back
+      p0=f(K10*h0);p1=f(K11*h1);p2=f(K12*h2);
+      e0=f(K10*h0-p0);e1=f(K11*h1-p1);e2=f(K12*h2-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      out[offset+1]=f(hi+f(lo+f(K10*l0+f(K11*l1+f(K12*l2)))));
+      // Row 2 of back
+      p0=f(K20*h0);p1=f(K21*h1);p2=f(K22*h2);
+      e0=f(K20*h0-p0);e1=f(K21*h1-p1);e2=f(K22*h2-p2);
+      abHi=f(p0+p1);abV=f(abHi-p0);abLo=f(f(p0-f(abHi-abV))+f(p1-abV));
+      abcHi=f(abHi+p2);abcV=f(abcHi-abHi);abcLo=f(f(abHi-f(abcHi-abcV))+f(p2-abcV));
+      low=f(f(f(f(e0+e1)+e2)+abLo)+abcLo);
+      hi=f(abcHi+low);v=f(hi-abcHi);lo=f(f(abcHi-f(hi-v))+f(low-v));
+      out[offset+2]=f(hi+f(lo+f(K20*l0+f(K21*l1+f(K22*l2)))));
+      return out;
+    }
+    const createLabTransforms=()=>({toLabInto,fromLabInto});
     const swatches=[[1,0,0],[1,.5,0],[1,1,0],[0,1,0],[0,1,1],[0,0,1],[.5,0,1],[1,0,1]];
     const anchors=Object.freeze(swatches.map(rgb=>{const lms=A.map(row=>row.reduce((n,v,i)=>n+v*decode(rgb[i]),0)).map(Math.cbrt),lab=B.map(row=>row.reduce((n,v,i)=>n+v*lms[i],0));return f(((Math.atan2(lab[2],lab[1])*180/Math.PI)%360+360)%360);}));
     const cache=new Map(),boundsCache=new WeakMap();
@@ -139,27 +256,48 @@
     // Identical compensated f32 transform to inputCoordinates, with reusable
     // scratch and only the selected coordinate computed per pixel.
     function createInputAxis(axis){
-      const {transform}=createTransform(),lab=new Float32Array(3);
+      const lab=new Float32Array(3);
       return (r,g,b)=>{
-        transform(forward,labMatrix,r,g,b,false,lab,0);
+        toLabInto(r,g,b,lab,0);
         if(axis==='l')return fraction(Math.abs(lab[0]),grey);
         const C=hypot(lab[1],lab[2]);
-        if(axis==='s')return fraction(C,f(.25*Math.max(Math.abs(lab[0]),f(.02))));
+        if(axis==='s')return fraction(C,f(.25*Math.max(Math.abs(lab[0]),f02)));
         return C?wrap(f(Math.atan2(lab[2],lab[1])/tau)):0;
       };
     }
     function createCpuKernel(p,{selectionBand=-1}={}){
-      const {transform,scratchBytes}=createTransform(),lab=new Float32Array(3),raw=new Float32Array(8);
+      const lab=new Float32Array(3);
+      // Fast specialization when only global saturation/vibrance are active
+      // (no curves, color mixer, wheels, or selectionBand). Preserves exact
+      // f32 rounding checkpoints and signed-zero / monochrome equalization.
+      if(p.active&&p.flags===128&&!p.wheel&&selectionBand<0){
+        const sat=p.saturation,vib=p.vibrance,mono=sat===-1,onePlusSat=f(1+sat),hasVib=vib!==0;
+        function applyGlobalChroma(r,g,b,out,offset=0){
+          toLabInto(r,g,b,lab,0);
+          const L=lab[0],a=lab[1],bLab=lab[2];
+          let global=onePlusSat;
+          if(hasVib){
+            const C=hypot(a,bLab),radius=Math.max(Math.abs(L),f02),xS=fraction(C,f(.25*radius));
+            global=f(onePlusSat*f(1+f(vib*f(1-xS))));
+          }
+          fromLabInto(L,f(a*global),f(bLab*global),out,offset);
+          if(mono)out[offset]=out[offset+2]=out[offset+1];
+          if(!Number.isFinite(out[offset])||!Number.isFinite(out[offset+1])||!Number.isFinite(out[offset+2]))throw Object.assign(Error('Oklab output exceeds f32'),{code:'SCENE_RANGE'});
+        }
+        return Object.freeze({apply:applyGlobalChroma,wheelOnly:false,scratchBytes:lab.byteLength});
+      }
+      const raw=new Float32Array(8);
       const wheelOnly=!p.active&&selectionBand<0, mixer=selectionBand>=0||!!(p.flags&64);
-      const curve=(k,x)=>p.flags&(1<<k)?sample(p.curves[k],x):.5;
+      const hasC0=!!(p.flags&1),hasC1=!!(p.flags&2),hasC2=!!(p.flags&4),hasC3=!!(p.flags&8),hasC4=!!(p.flags&16),hasC5=!!(p.flags&32);
+      const c0=p.curves[0],c1=p.curves[1],c2=p.curves[2],c3=p.curves[3],c4=p.curves[4],c5=p.curves[5];
       function apply(r,g,b,out,offset=0){
-        transform(forward,labMatrix,r,g,b,false,lab,0);
+        toLabInto(r,g,b,lab,0);
         let L=lab[0],a=lab[1],bLab=lab[2];const wheelX=fraction(Math.abs(L),grey);
         if(!wheelOnly){
           let C=hypot(a,bLab),h=C?wrap(f(Math.atan2(bLab,a)/tau)):0;
-          const radius=Math.max(Math.abs(L),f(.02)),xS=fraction(C,f(.25*radius)),G=C?smooth(.01,.04,f(C/radius)):0;
-          const q0=curve(0,h),q1=curve(1,h),q2=curve(2,h);
-          const q3=curve(3,wheelX),q4=curve(4,xS),q5=curve(5,xS);
+          const radius=Math.max(Math.abs(L),f02),xS=fraction(C,f(.25*radius)),G=C?smooth(.01,.04,f(C/radius)):0;
+          const q0=hasC0?sample(c0,h):.5,q1=hasC1?sample(c1,h):.5,q2=hasC2?sample(c2,h):.5;
+          const q3=hasC3?sample(c3,wheelX):.5,q4=hasC4?sample(c4,xS):.5,q5=hasC5?sample(c5,xS):.5;
           const dh=f(f(G*f(q0-.5))/p.hhDivisor),global=f(f(1+p.saturation)*f(1+f(p.vibrance*f(1-xS))));
           const gain=f(f(f(1+f(f(2*G)*f(q1-.5)))*f(2*q3))*f(2*q4));
           const de=f(f(f(2*G)*f(q2-.5))+f(2*f(q5-.5)));
@@ -168,7 +306,7 @@
           h=C||p.saturation===-1?wrap(wrap(f(h+dh))):0;
           let hueDelta=0,satDelta=0,lightDelta=0;
           if(mixer){
-            const nextRadius=Math.max(Math.abs(L),f(.02)),nextG=p.saturation===-1?G:C?smooth(.01,.04,f(C/nextRadius)):0;
+            const nextRadius=Math.max(Math.abs(L),f02),nextG=p.saturation===-1?G:C?smooth(.01,.04,f(C/nextRadius)):0;
             let total=0;
             for(let k=0;k<8;k++){
               const v=p.bands[k];let distance=Math.abs(f(f(h*360)-v[0]));distance=Math.min(distance,f(360-distance));
@@ -188,11 +326,11 @@
           Wheel.applyTo(p.wheel,wheelX,L,a,bLab,lab);
           L=lab[0];a=lab[1];bLab=lab[2];
         }
-        if(wheelOnly&&p.wheel?.hasRGB&&!p.wheel.hasLegacy){out[offset]=r;out[offset+1]=g;out[offset+2]=b;}else transform(inverseLab,back,L,a,bLab,true,out,offset);if(p.wheel?.hasRGB)Wheel.addRGB(p.wheel,wheelX,out,out,offset,offset);
+        if(wheelOnly&&p.wheel?.hasRGB&&!p.wheel.hasLegacy){out[offset]=r;out[offset+1]=g;out[offset+2]=b;}else fromLabInto(L,a,bLab,out,offset);if(p.wheel?.hasRGB)Wheel.addRGB(p.wheel,wheelX,out,out,offset,offset);
         if(p.saturation===-1&&!p.wheel)out[offset]=out[offset+2]=out[offset+1];
         if(!Number.isFinite(out[offset])||!Number.isFinite(out[offset+1])||!Number.isFinite(out[offset+2]))throw Object.assign(Error('Oklab output exceeds f32'),{code:'SCENE_RANGE'});
       }
-      return Object.freeze({apply,wheelOnly,scratchBytes:scratchBytes+lab.byteLength+raw.byteLength});
+      return Object.freeze({apply,wheelOnly,scratchBytes:lab.byteLength+raw.byteLength});
     }
     const finite=v=>{if(!Number.isFinite(v)||v>limit)throw Object.assign(Error('Oklab bound exceeds f32'),{code:'SCENE_RANGE'});return v;};
     function bound(p,maximum){
@@ -234,7 +372,7 @@
       }
     });
     function curve(points,key){if(!keys.includes(key))fail('Unknown Oklab curve');return Q.prepareCurve(points??flat(),key,{periodic:key[0]==='h'});}
-    return {hueAxis,model,keys,bands,anchors,flat,neutral,validate,prepare,apply,createCpuKernel,bound,toLab,fromLab,coordinates,inputCoordinates,createInputAxis,stage,weights,selection,curve,sample,matrices:{forward,lab:labMatrix,inverseLab,back}};
+    return {hueAxis,model,keys,bands,anchors,flat,neutral,validate,prepare,apply,createCpuKernel,bound,toLab,fromLab,toLabInto,fromLabInto,createLabTransforms,coordinates,inputCoordinates,createInputAxis,stage,weights,selection,curve,sample,matrices:{forward,lab:labMatrix,inverseLab,back}};
   }
   return {create};
 });

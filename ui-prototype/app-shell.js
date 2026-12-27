@@ -1034,7 +1034,11 @@
       }
       const cards=[];
       for (const entry of entries) {
-        const state=JSON.stringify([entry.mark,entry.info,this.localeRevision]);
+        const mark=entry.mark,info=entry.info;
+        let tagsKey='';
+        if(mark?.tags?.length)for(let ti=0;ti<mark.tags.length;ti++){const tn=String(mark.tags[ti]?.name??'');tagsKey+=`${tn.length}:${tn},`;}
+        const state=(mark?`${mark.review||''}|${mark.rating||0}|${mark.colorLabel||''}|${tagsKey}`:'')+'\x1f'+
+          (info?`${info.thumbnail||''}|${info.edited?1:0}|${info.ainr?1:0}|${info.missing?1:0}`:'')+'\x1f'+this.localeRevision;
         if (!entry.card || entry.cardState!==state) {
           entry.card=this.libraryCard(entry);
           entry.cardState=state;
@@ -1174,7 +1178,7 @@
       document.body.append(menu); this.bar.append(trigger); this.menus.set(key,{trigger,menu,refreshI18n});
     }
     closeMenus() { for (const { menu } of this.menus.values()) if (menu.matches(':popover-open')) menu.hidePopover(); }
-    refreshUndoState() { const button=this.menus.get('edit')?.menu.querySelector('[data-command="undoSettings"]');if(button)button.disabled=!this.controller.canUndoSettings?.(); }
+    refreshUndoState() { const button=this.menus.get('edit')?.menu.querySelector('[data-command="undoSettings"]');if(button){const next=!this.controller.canUndoSettings?.();if(button.disabled!==next)button.disabled=next;} }
     createSettings() {
       this.dialog = document.createElement('dialog'); this.dialog.className = 'app-settings'; this.dialog.setAttribute('aria-labelledby','app-settings-title');
       this.dialog.innerHTML = `<header class="settings-heading"><h1 id="app-settings-title" data-i18n="settings.dialog.heading">${escapeUI(t('settings.dialog.heading', null, '설정'))}</h1><button type="button" class="settings-close" data-i18n-aria="settings.close.aria" aria-label="${escapeUI(t('settings.close.aria', null, '설정 닫기'))}"><svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="m3 3 8 8m0-8-8 8"/></svg></button></header>

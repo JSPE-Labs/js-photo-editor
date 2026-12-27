@@ -2,9 +2,9 @@
   "crate": "scene-raw-wasm",
   "target": "wasm32-unknown-unknown",
   "output": "ui-prototype/scene-raw-cpu.wasm",
-  "abiVersion": 1,
-  "bytes": 19869,
-  "sha256": "5b20b8455b94e25c32367d490287101e7285e796a16065e4084fc33d78aa1414",
+  "abiVersion": 2,
+  "bytes": 39595,
+  "sha256": "7d5b93ce2011bc24fec3b7e95405fc4023c73358f6f88b19a9c84fd53ae80b31",
   "exports": [
     "abi_version",
     "develop_slice",

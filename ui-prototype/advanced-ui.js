@@ -94,7 +94,8 @@
       element.focus({preventScroll:true});
       element.setPointerCapture(event.pointerId);
       const move = begin(event);
-      const finish = () => { editingGestures.delete(finish); element.removeEventListener('pointermove', move); element.removeEventListener('pointerup', finish); element.removeEventListener('pointercancel', finish); element.removeEventListener('lostpointercapture', finish); if(element.hasPointerCapture(event.pointerId))element.releasePointerCapture(event.pointerId); end?.(); };
+      let finished = false;
+      const finish = endEvent => { if (finished) return; finished = true; editingGestures.delete(finish); element.removeEventListener('pointermove', move); element.removeEventListener('pointerup', finish); element.removeEventListener('pointercancel', finish); element.removeEventListener('lostpointercapture', finish); if(element.hasPointerCapture(event.pointerId))element.releasePointerCapture(event.pointerId); end?.(endEvent); };
       editingGestures.add(finish);
       element.addEventListener('pointermove', move); element.addEventListener('pointerup', finish); element.addEventListener('pointercancel', finish);
       element.addEventListener('lostpointercapture',finish);
@@ -170,24 +171,52 @@
     const y = 2 * target - 1;
     return .5 + y / (.45 + Math.sqrt(.45 ** 2 + 4 * .55 * Math.abs(y)));
   }
+  const sliderLayoutCache = new WeakMap();
   function sliderThumbSize(input) {
     return parseFloat(input.ownerDocument.defaultView.getComputedStyle(input).getPropertyValue('--range-thumb-size')) || 8;
   }
-  function refreshSlider(input) {
+  function refreshSlider(input, boundsHint = null) {
     const dpr=input.ownerDocument.defaultView.devicePixelRatio||1,scale=root.UIScale?.factor||1;
-    input.style.setProperty('--range-track-height',Math.max(1,Math.round(2*scale*dpr))/dpr+'px');
+    let cache = sliderLayoutCache.get(input);
+    if (!cache) { cache = { width: 0, thumb: 0, dpr: 0, scale: 0, trackHeight: '', offset: '', valueText: '' }; sliderLayoutCache.set(input, cache); }
+    const trackHeight = Math.max(1,Math.round(2*scale*dpr))/dpr+'px';
+    if (cache.trackHeight !== trackHeight) {
+      cache.trackHeight = trackHeight;
+      input.style.setProperty('--range-track-height', trackHeight);
+    }
     if (input.dataset.setting !== 'exposure') return;
+    let width = boundsHint?.width > 0 ? boundsHint.width : cache.width;
+    let thumb = boundsHint?.thumb > 0 ? boundsHint.thumb : cache.thumb;
+    if (!(width > 0 && thumb > 0 && cache.dpr === dpr && cache.scale === scale)) {
+      width = boundsHint?.width > 0 ? boundsHint.width : input.getBoundingClientRect().width;
+      thumb = boundsHint?.thumb > 0 ? boundsHint.thumb : sliderThumbSize(input);
+      if (width > 0) { cache.width = width; cache.thumb = thumb; cache.dpr = dpr; cache.scale = scale; }
+    }
     const min = Number(input.min), max = Number(input.max), value = Number(input.value);
-    const offset = (sliderPosition(value,min,max,true) - (value-min)/(max-min)) * Math.max(0,input.getBoundingClientRect().width-sliderThumbSize(input));
-    input.style.setProperty('--range-thumb-offset', `${offset}px`);
-    input.setAttribute('aria-valuetext', `${Number(value.toFixed(6))} EV`);
+    const offset = (sliderPosition(value,min,max,true) - (value-min)/(max-min)) * Math.max(0, width - thumb);
+    const offsetStr = `${offset}px`;
+    if (cache.offset !== offsetStr) {
+      cache.offset = offsetStr;
+      input.style.setProperty('--range-thumb-offset', offsetStr);
+    }
+    const valueText = `${Number(value.toFixed(6))} EV`;
+    if (cache.valueText !== valueText) {
+      cache.valueText = valueText;
+      input.setAttribute('aria-valuetext', valueText);
+    }
   }
   function configureSlider(input) {
     if (!input.dataset.normalStep) input.dataset.normalStep = String(Number(input.step) || 1);
     input.dataset.fineStep = String(Number(input.dataset.normalStep) / 4); input.step = 'any';
     if (!input.dataset.sliderObserved && root.ResizeObserver) {
       if (!sliderResizeObserver) sliderResizeObserver = new root.ResizeObserver(entries => {
-        for (const entry of entries) if (entry.target.isConnected) refreshSlider(entry.target); else sliderResizeObserver.unobserve(entry.target);
+        for (const entry of entries) {
+          if (entry.target.isConnected) {
+            const cache = sliderLayoutCache.get(entry.target);
+            if (cache) { cache.width = entry.contentRect?.width || 0; cache.thumb = 0; }
+            refreshSlider(entry.target);
+          } else sliderResizeObserver.unobserve(entry.target);
+        }
       });
       sliderResizeObserver.observe(input); input.dataset.sliderObserved = 'true';
     }
@@ -239,13 +268,14 @@
     const events = new doc.defaultView.AbortController(), signal = events.signal, finishers = new Set();
     const rangeGestures=new WeakMap();
     const range = event => event.target?.matches?.('input[type="range"]:not([name="uiScale"],[name="hdrPeakStops"])') && !event.target.disabled ? event.target : null;
+    const formatVal = (input, value) => String(Number(Math.max(Number(input.min || 0),Math.min(Number(input.max || 100),value)).toFixed(8)));
     const set = (input,value) => {
-      input.value = String(Number(Math.max(Number(input.min || 0),Math.min(Number(input.max || 100),value)).toFixed(8)));
-      refreshSlider(input); input.dispatchEvent(new Event('input',{bubbles:true}));
+      input.value = formatVal(input, value);
+      input.dispatchEvent(new Event('input',{bubbles:true}));
     };
     doc.addEventListener('input', event => {
       const input=range(event);
-      if(input){controller.analysisInput?.(input,undefined,rangeGestures.get(input));refreshSlider(input);}
+      if(input){const g=rangeGestures.get(input);controller.analysisInput?.(input,undefined,g);refreshSlider(input,g);}
     },{capture:true,signal});
     doc.addEventListener('change', event => controller.analysisCommit?.(event.target),{capture:true,signal});
     // Curves and wheel disks use pointer capture directly instead of a range.
@@ -266,25 +296,82 @@
     doc.addEventListener('touchstart', event => { if(range(event)) event.preventDefault(); },{capture:true,passive:false,signal});
     doc.addEventListener('pointerdown', event => {
       const input=range(event); if(!input || event.button!==0)return;
+      rangeGestures.get(input)?.finish?.({type:'cancel-external'});
       event.preventDefault(); configureSlider(input); input.focus({preventScroll:true});
-      rangeGestures.set(input,{});
-      const bounds=input.getBoundingClientRect(),thumb=sliderThumbSize(input),width=Math.max(1,bounds.width-thumb),min=Number(input.min || 0),max=Number(input.max || 100),exposure=input.dataset.setting==='exposure';
+      const min=Number(input.min || 0),max=Number(input.max || 100),exposure=input.dataset.setting==='exposure';
+      const view=doc.defaultView;
+      const gestureState={width:0,thumb:0,pendingValue:null,pointerId:event.pointerId,ownerToken:controller.getEditingKey?.() ?? null,finish:null};
+      let layoutDirty=false;
+      const markLayoutDirty=()=>{layoutDirty=true;};
+      const resizeObs=view?.ResizeObserver ? new view.ResizeObserver(markLayoutDirty) : (root.ResizeObserver ? new root.ResizeObserver(markLayoutDirty) : null);
+      resizeObs?.observe(input);
+      view?.addEventListener('resize',markLayoutDirty,{passive:true});
+      const measureTrack=()=>{
+        const b=input.getBoundingClientRect(),th=sliderThumbSize(input);
+        gestureState.width=b.width;gestureState.thumb=th;layoutDirty=false;
+        return {bounds:b,thumb:th,width:Math.max(1,b.width-th)};
+      };
+      let {bounds,thumb,width}=measureTrack();
+      rangeGestures.set(input,gestureState);
       let position=sliderPosition(Number(input.value),min,max,exposure),lastX=event.clientX;
       const clicked=Math.max(0,Math.min(1,(event.clientX-bounds.left-thumb/2)/width));
       if(!event.shiftKey && Math.abs(clicked-position)*width>thumb){position=clicked;set(input,sliderValue(position,min,max,exposure));}
       input.setPointerCapture(event.pointerId);
-      const move=at=>{
-        position=Math.max(0,Math.min(1,position+(at.clientX-lastX)/width*(at.shiftKey ? v5Prefs.shiftSensitivity : 1)));lastX=at.clientX;
-        set(input,sliderValue(position,min,max,exposure));
+      let moveRaf=0,moveDirty=false,finished=false;
+      const ownerMatches=()=>gestureState.ownerToken===null || (controller.getEditingKey?.() ?? null)===gestureState.ownerToken;
+      const cancelMove=()=>{
+        if(moveRaf){view.cancelAnimationFrame(moveRaf);moveRaf=0;}
+        moveDirty=false;
+        gestureState.pendingValue=null;
       };
-      const finish=()=>{
+      const flushMove=()=>{
+        if(moveRaf){view.cancelAnimationFrame(moveRaf);moveRaf=0;}
+        if(!moveDirty)return;
+        moveDirty=false;
+        const pending=gestureState.pendingValue;
+        gestureState.pendingValue=null;
+        if(pending===null || !ownerMatches())return;
+        input.value=pending;
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      };
+      const applyPointerDelta=at=>{
+        if(layoutDirty){({bounds,thumb,width}=measureTrack());}
+        position=Math.max(0,Math.min(1,position+(at.clientX-lastX)/width*(at.shiftKey ? v5Prefs.shiftSensitivity : 1)));
+        lastX=at.clientX;
+        const nextVal=formatVal(input,sliderValue(position,min,max,exposure));
+        gestureState.pendingValue=nextVal;
+        input.value=nextVal;
+        moveDirty=true;
+      };
+      const move=at=>{
+        if(finished)return;
+        if(at.pointerId!==undefined && at.pointerId!==gestureState.pointerId)return;
+        if(!ownerMatches()){finish({type:'cancel-external'});return;}
+        applyPointerDelta(at);
+        if(!moveRaf)moveRaf=view.requestAnimationFrame(flushMove);
+      };
+      const finish=endEvent=>{
+        if(finished)return;
+        if(endEvent && endEvent.pointerId!==undefined && endEvent.pointerId!==gestureState.pointerId && endEvent.type!=='cancel-external' && endEvent.type!=='keyboard-flush')return;
+        finished=true;
+        const validOwner=ownerMatches();
+        if(endEvent && endEvent.type==='pointerup' && validOwner && typeof endEvent.clientX==='number' && endEvent.clientX!==lastX){
+          applyPointerDelta(endEvent);
+        }
+        const shouldFlush=validOwner && !!endEvent && (endEvent.type==='pointerup' || endEvent.type==='lostpointercapture' || endEvent.type==='keyboard-flush');
+        if(shouldFlush)flushMove();
+        else cancelMove();
+        resizeObs?.disconnect();
+        view?.removeEventListener('resize',markLayoutDirty);
         editingGestures.delete(finish);
-        finishers.delete(finish);rangeGestures.delete(input);
+        finishers.delete(finish);
+        if(rangeGestures.get(input)===gestureState)rangeGestures.delete(input);
         input.removeEventListener('pointermove',move);input.removeEventListener('pointerup',finish);input.removeEventListener('pointercancel',finish);
         input.removeEventListener('lostpointercapture',finish);
-        if(input.hasPointerCapture?.(event.pointerId))input.releasePointerCapture(event.pointerId);
-        input.dispatchEvent(new Event('change',{bubbles:true}));
+        if(input.hasPointerCapture?.(gestureState.pointerId))input.releasePointerCapture(gestureState.pointerId);
+        if(validOwner)input.dispatchEvent(new Event('change',{bubbles:true}));
       };
+      gestureState.finish=finish;
       finishers.add(finish);
       editingGestures.add(finish);
       input.addEventListener('pointermove',move);input.addEventListener('pointerup',finish);input.addEventListener('pointercancel',finish);
@@ -294,12 +381,15 @@
       const input=range(event),direction={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1,PageDown:-10,PageUp:10}[event.key];
       if(!input || !direction)return;
       if(event.altKey){event.preventDefault();return;}
+      rangeGestures.get(input)?.finish?.({type:'keyboard-flush'});
       event.preventDefault();configureSlider(input);
       set(input,Number(input.value)+direction*Number(input.dataset.normalStep)*(event.shiftKey ? v5Prefs.shiftSensitivity : 1));
     },{capture:true,signal});
     doc.addEventListener('wheel', event => {
       const input=range(event),delta=event.deltaY||event.deltaX;
-      if(!input || !event.shiftKey || !delta)return;event.preventDefault();event.stopPropagation();configureSlider(input);
+      if(!input || !event.shiftKey || !delta)return;
+      rangeGestures.get(input)?.finish?.({type:'keyboard-flush'});
+      event.preventDefault();event.stopPropagation();configureSlider(input);
       set(input,Number(input.value)-Math.sign(delta)*Number(input.dataset.fineStep));
     },{capture:true,passive:false,signal});
     const cleanup = () => { for (const finish of [...finishers]) finish(); numericCleanup();events.abort(); sliderDocuments.delete(doc); };
@@ -422,9 +512,23 @@
       this.analysisRequests.delete(key); this.analysisRequests.set(key, {...request, key});
       while(this.analysisRequests.size > 16) this.analysisRequests.delete(this.analysisRequests.keys().next().value);
     }
+    isElementVisible(el) {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return false;
+      const cs = el.ownerDocument?.defaultView?.getComputedStyle?.(el);
+      return !cs || (cs.visibility !== 'hidden' && cs.display !== 'none');
+    }
     analysisPlan(width) {
       // The previous pixels have been cleared on a photo switch, but the
       // visible scope geometry still belongs to the next analysis request.
+      const svg = queryUI('.persistent-histogram');
+      if (this.isElementVisible(svg) && svg.clientWidth > 0 && svg.clientHeight > 0) {
+        const res = Math.max(2, Math.min(2048, Math.ceil(svg.clientWidth * (svg.ownerDocument.defaultView.devicePixelRatio || 1))));
+        this.rememberAnalysis(`hist:${res}`, {kind:'hist', resolution:res, channels:'rgb-white'});
+      } else if (this.analysisRequests) {
+        for (const [k, req] of this.analysisRequests) if (req.kind === 'hist') this.analysisRequests.delete(k);
+      }
       if(width>0)this.drawScopes(width,true);
       return [...(this.analysisRequests?.values() || [])];
     }
@@ -439,6 +543,7 @@
       this.observeChart(svg);
       const width = svg.clientWidth, height = svg.clientHeight;
       if (!width || !height) return;
+      if (this.frame?.skipped) { this.controller.refreshAnalysis?.(); return; }
       const bins = this.histogramFor(width * (svg.ownerDocument.defaultView.devicePixelRatio || 1));
       if(!bins)return;
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
@@ -824,15 +929,32 @@
         const brush=this.currentMask();
         if(event.button===0&&brush?.kind==='brush'&&this.maskHost?.isConnected&&this.canEditMasks()){
           event.preventDefault();event.stopPropagation();layer.setAttribute('tabindex','-1');layer.focus({preventScroll:true});layer.setPointerCapture(event.pointerId);
-          const coordinates=this.maskCoordinates(),position=at=>{const r=layer.getBoundingClientRect(),p=coordinates.fromOutput({x:(at.clientX-r.left)/r.width,y:(at.clientY-r.top)/r.height});return {x:Math.max(0,Math.min(1,p.x)),y:Math.max(0,Math.min(1,p.y))};};
-          const points=[position(event)],stroke={id:this.newMaskId(),points,size:brush.size,feather:brush.feather,opacity:brush.flow};
+          const view=layer.ownerDocument.defaultView;
+          let cachedRect=null,rectFrameValid=false,rectRaf=0;
+          const resetRect=()=>{rectFrameValid=false;cachedRect=null;this._activeMaskRect=null;};
+          const readRect=(force=false)=>{
+            if(force||!rectFrameValid||!cachedRect||!(cachedRect.width>0&&cachedRect.height>0)){
+              cachedRect=layer.getBoundingClientRect();
+              this._activeMaskRect=cachedRect;
+              rectFrameValid=true;
+              if(!rectRaf&&view?.requestAnimationFrame){
+                rectRaf=view.requestAnimationFrame(()=>{rectRaf=0;rectFrameValid=false;this._activeMaskRect=null;});
+              }
+            }
+            return cachedRect;
+          };
+          readRect(true);
+          view?.addEventListener('resize',resetRect,{passive:true});
+          view?.addEventListener('scroll',resetRect,{capture:true,passive:true});
+          const coordinates=this.maskCoordinates(),position=(at,force=false)=>{const r=readRect(force),p=coordinates.fromOutput({x:(at.clientX-r.left)/Math.max(1,r.width),y:(at.clientY-r.top)/Math.max(1,r.height)});return {x:Math.max(0,Math.min(1,p.x)),y:Math.max(0,Math.min(1,p.y))};};
+          const points=[position(event,true)],stroke={id:this.newMaskId(),points,size:brush.size,feather:brush.feather,opacity:brush.flow};
           const total=(brush.strokes || []).reduce((n,item)=>n+item.points.length,0);
-          if(total>=4096||(brush.strokes || []).length>=128){layer.releasePointerCapture(event.pointerId);this.maskHost.querySelector('.mask-message').textContent=t('controls.brush.limit', null, '마스크당 128획·4096점을 넘을 수 없습니다.');return;}
+          if(total>=4096||(brush.strokes || []).length>=128){if(rectRaf)view?.cancelAnimationFrame(rectRaf);view?.removeEventListener('resize',resetRect);view?.removeEventListener('scroll',resetRect,{capture:true});this._activeMaskRect=null;layer.releasePointerCapture(event.pointerId);this.maskHost.querySelector('.mask-message').textContent=t('controls.brush.limit', null, '마스크당 128획·4096점을 넘을 수 없습니다.');return;}
           let finished=false;
-          const draw=at=>{const point=position(at),last=points.at(-1);if(points.length>=512||total+points.length>=4096||Math.hypot(point.x-last.x,point.y-last.y)<.001)return;points.push(point);this.drawBrushDraft=stroke;this.maskDraftPaint ||= requestAnimationFrame(()=>{this.maskDraftPaint=0;if(this.drawBrushDraft)this.drawMainMask();});};
+          const draw=(at,force=false)=>{const point=position(at,force),last=points.at(-1);if(points.length>=512||total+points.length>=4096||Math.hypot(point.x-last.x,point.y-last.y)<.001)return;points.push(point);this.drawBrushDraft=stroke;this.maskDraftPaint ||= requestAnimationFrame(()=>{this.maskDraftPaint=0;if(this.drawBrushDraft)this.drawMainMask();});};
           // Commit one vector stroke per gesture, never clone a source frame per move.
           this.drawBrushDraft=stroke;this.drawMainMask();
-          const finish=()=>{if(finished)return;finished=true;layer.removeEventListener('pointermove',draw);for(const type of ['pointerup','pointercancel','lostpointercapture'])layer.removeEventListener(type,finish);editingGestures.delete(finish);this.drawBrushDraft=null;if(layer.hasPointerCapture(event.pointerId))layer.releasePointerCapture(event.pointerId);this.editMask(mask=>{(mask.strokes ||= []).push(stroke);mask.revision=(mask.revision||0)+1;});this.drawMainMask();};
+          const finish=endEvent=>{if(finished)return;finished=true;if(endEvent?.type==='pointerup'&&typeof endEvent.clientX==='number')draw(endEvent,true);if(rectRaf){view?.cancelAnimationFrame(rectRaf);rectRaf=0;}view?.removeEventListener('resize',resetRect);view?.removeEventListener('scroll',resetRect,{capture:true});this._activeMaskRect=null;layer.removeEventListener('pointermove',draw);for(const type of ['pointerup','pointercancel','lostpointercapture'])layer.removeEventListener(type,finish);editingGestures.delete(finish);this.drawBrushDraft=null;if(layer.hasPointerCapture(event.pointerId))layer.releasePointerCapture(event.pointerId);this.editMask(mask=>{(mask.strokes ||= []).push(stroke);mask.revision=(mask.revision||0)+1;});this.drawMainMask();};
           editingGestures.add(finish);layer.addEventListener('pointermove',draw);for(const type of ['pointerup','pointercancel','lostpointercapture'])layer.addEventListener(type,finish);return;
         }
         const target = event.target.hasAttribute('data-pin-hit')?layer.querySelector('[data-handle=pin]'):event.target.closest('[data-handle]');
@@ -840,11 +962,28 @@
         const current = this.currentMask();
         if (!current || current.kind === 'union') return;
         event.preventDefault(); event.stopPropagation(); target.focus({preventScroll:true}); layer.setPointerCapture(event.pointerId);
+        const maskView=layer.ownerDocument.defaultView;
+        let cachedRect=null,rectFrameValid=false,rectRaf=0;
+        const resetRect=()=>{rectFrameValid=false;cachedRect=null;this._activeMaskRect=null;};
+        const readRect=(force=false)=>{
+          if(force||!rectFrameValid||!cachedRect||!(cachedRect.width>0&&cachedRect.height>0)){
+            cachedRect=layer.getBoundingClientRect();
+            this._activeMaskRect=cachedRect;
+            rectFrameValid=true;
+            if(!rectRaf&&maskView?.requestAnimationFrame){
+              rectRaf=maskView.requestAnimationFrame(()=>{rectRaf=0;rectFrameValid=false;this._activeMaskRect=null;});
+            }
+          }
+          return cachedRect;
+        };
+        readRect(true);
+        maskView?.addEventListener('resize',resetRect,{passive:true});
+        maskView?.addEventListener('scroll',resetRect,{capture:true,passive:true});
         const start=structuredClone(current),handle=target.dataset.handle,coordinates=this.maskCoordinates(),width=coordinates.width,height=coordinates.height;
-        const position=move=>{const bounds=layer.getBoundingClientRect();return coordinates.fromOutput({x:(move.clientX-bounds.left)/bounds.width,y:(move.clientY-bounds.top)/bounds.height});};
-        const origin = position(event), startDx = (origin.x - start.cx) * width, startDy = (origin.y - start.cy) * height, startDistance = Math.max(1, Math.hypot(startDx, startDy));
-        const move = at => {
-          const point = position(at), dx = (point.x - start.cx) * width, dy = (point.y - start.cy) * height, angle = (start.angle || 0) * Math.PI / 180;
+        const position=(move,force=false)=>{const bounds=readRect(force);return coordinates.fromOutput({x:(move.clientX-bounds.left)/Math.max(1,bounds.width),y:(move.clientY-bounds.top)/Math.max(1,bounds.height)});};
+        const origin = position(event,true), startDx = (origin.x - start.cx) * width, startDy = (origin.y - start.cy) * height, startDistance = Math.max(1, Math.hypot(startDx, startDy));
+        const applyHandleMove = (at, force = false) => {
+          const point = position(at, force), dx = (point.x - start.cx) * width, dy = (point.y - start.cy) * height, angle = (start.angle || 0) * Math.PI / 180;
           const localX = Math.cos(angle) * dx + Math.sin(angle) * dy, localY = -Math.sin(angle) * dx + Math.cos(angle) * dy;
           this.editMask(mask => {
             if (!mask || mask.id!==start.id) return;
@@ -865,7 +1004,9 @@
           });
           this.drawMaskFrame(); this.syncMaskParameters();
         };
-        const finish = () => { editingGestures.delete(finish); layer.removeEventListener('pointermove', move); layer.removeEventListener('pointerup', finish); layer.removeEventListener('pointercancel', finish); layer.removeEventListener('lostpointercapture',finish); if(layer.hasPointerCapture(event.pointerId))layer.releasePointerCapture(event.pointerId); };
+        const move = at => applyHandleMove(at, false);
+        let handleFinished = false;
+        const finish = endEvent => { if (handleFinished) return; handleFinished = true; if (endEvent?.type === 'pointerup' && typeof endEvent.clientX === 'number') applyHandleMove(endEvent, true); if(rectRaf){maskView?.cancelAnimationFrame(rectRaf);rectRaf=0;} maskView?.removeEventListener('resize',resetRect); maskView?.removeEventListener('scroll',resetRect,{capture:true}); this._activeMaskRect=null; editingGestures.delete(finish); layer.removeEventListener('pointermove', move); layer.removeEventListener('pointerup', finish); layer.removeEventListener('pointercancel', finish); layer.removeEventListener('lostpointercapture',finish); if(layer.hasPointerCapture(event.pointerId))layer.releasePointerCapture(event.pointerId); };
         editingGestures.add(finish);
         layer.addEventListener('pointermove', move); layer.addEventListener('pointerup', finish); layer.addEventListener('pointercancel', finish);
         layer.addEventListener('lostpointercapture',finish);
@@ -890,7 +1031,7 @@
       if (!visible) { layer.replaceChildren(); return; }
       const coordinates=this.maskCoordinates(),w=this.frame.width,h=this.frame.height,sw=coordinates.width,sh=coordinates.height;
       layer.setAttribute('viewBox', `0 0 ${w} ${h}`); layer.setAttribute('preserveAspectRatio', 'none');
-      const scale = Math.max(.1, image.getBoundingClientRect().width / w), r = 6 / scale;
+      const scale = Math.max(.1, (this._activeMaskRect?.width || image.getBoundingClientRect().width) / w), r = 6 / scale;
       const project=point=>{const output=coordinates.toOutput(point);return {x:output.x*w,y:output.y*h};};
       const parts = [];
       if (this.showMaskOverlay && !this.colorRangeOverlayActive) {
@@ -1299,8 +1440,13 @@
     }
     tagFrame(el,stamp,busy=false){
       if(!el||!stamp)return;
-      Object.assign(el.dataset,stamp);
-      el.setAttribute('aria-busy',String(busy));
+      const ds=el.dataset;
+      for(const k in stamp){
+        const v=String(stamp[k]);
+        if(ds[k]!==v)ds[k]=v;
+      }
+      const nextBusy=String(busy);
+      if(el.getAttribute('aria-busy')!==nextBusy)el.setAttribute('aria-busy',nextBusy);
     }
     setFrame(frame,stamp=frame?.stamp) {
       if(this.frameGate&&(!this.frameGate.accepts(stamp)||frame?.stamp&&!this.frameGate.accepts(frame.stamp)))return false;
@@ -1418,6 +1564,10 @@
     drawScopes(frameWidth=this.frame?.width||512,planOnly=!this.frame,target=null) {
       if(this.gpuPreview&&!planOnly)this.gpuPreview.onRefresh();
       if (!this.bottomHost) return;
+      if (!planOnly && this.frame?.skipped) {
+        const hasVisible = [...(this.scopePane || this.bottomHost).querySelectorAll('.scope-card canvas')].some(c => this.isElementVisible(c));
+        if (hasVisible) { this.controller.refreshAnalysis?.(); return; }
+      }
       if(!target)for(const [key,request] of this.analysisRequests||[])if(request.kind!=='hist')this.analysisRequests.delete(key);
       // The upper mobile display has its own model and 2D canvas, including during GPU preview.
       const cards = this.gpuPreview ? [] : [...(this.scopePane || this.bottomHost).querySelectorAll('.scope-card')];
@@ -1624,25 +1774,45 @@
         const supported=()=>this.controller.canEditCurve?.(key),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
         svg.dataset.sceneCurveKey=key;svg.setAttribute('aria-label',wide?t('curves.bottomScene.aria', { key }, '하단 scene 커브 {key}'):t('curves.scene.aria', { key }, 'scene 커브 {key}'));svg.setAttribute('aria-description',advancedCurve?t('curves.advanced.description', null, 'Oklab 선택 좌표 · 점 간격 0.002 이상 · 최대32점 · Hue 양끝은 연결됩니다.'):t('curves.scene.description', null, '선형 DWG 입력·출력 · 표시 영역을 바꿔도 DI 편집값은 유지됩니다. · 최대32점 · 밝기 커브는 비감소'));
         const reset=document.createElement('button');reset.type='button';reset.textContent=t('curves.reset.label', null, '기본값');reset.dataset.sceneCurveControl='true';reset.setAttribute('aria-label',t('curves.reset.aria', { key }, '{key} 커브 기본값'));reset.disabled=!supported();reset.addEventListener('click',()=>{if(!supported())return;this.controller.edit(s=>{s.curves ||= {};s.curves[key]=defaultPoints();if(key==='hh')s.curves.hhRange=180;});this.refreshCharts();});reset.className='curve-reset ui-reset';const resetHost=wide?(document.body.dataset.mobileWorkspace==='true'?host.parentElement.querySelector('.advanced-curve-heading'):this.workspacePane?.querySelector('.secondary-tabs')):host.closest('.standard-curves')?.querySelector('h3');(resetHost||host).querySelector('.curve-reset')?.remove();(resetHost||host).append(reset);
+        let curveCleanup=null,applyFinalCurve=null;
         bindPointer(svg,supported,event=>{
           const axis=key==='hh'&&root.SceneColor.oklab.hueAxis;
           let previousY=event.clientY;
           let selected=-1;const owner=this.controller.getEditingKey?.(),domain=this.curveDomain(key),span=domain.max-domain.min;
           const curvePosition=(e,bounds)=>{const at=position(e,bounds);return {x:clamp(root.SceneCurveAxis.fromView(at.x,domain),0,1),y:axis?clamp(.5+axis.degrees(at.y)/360,0,1):clamp(root.SceneCurveAxis.fromView(at.y,domain),0,1)};};
-          this.controller.edit(settings=>{settings.curves ||= {};if(axis)axis.upgrade(settings.curves);const points=settings.curves[key] ||= defaultPoints(),at=curvePosition(event),bounds=svg.getBoundingClientRect();
-            selected=points.findIndex(p=>root.SceneCurveAxis.inside(p,domain)&&Math.hypot((p.x-at.x)/span*bounds.width,(axis?axis.project((p.y-.5)*360)-position(event).y:(p.y-at.y)/span)*bounds.height)<12);
+          const curveView=svg.ownerDocument.defaultView;
+          let dragBounds=null,boundsValid=false,boundsRaf=0;
+          const resetBounds=()=>{boundsValid=false;dragBounds=null;};
+          const readBounds=(force=false)=>{
+            if(force||!boundsValid||!dragBounds||!(dragBounds.width>0&&dragBounds.height>0)){
+              dragBounds=svg.getBoundingClientRect();
+              boundsValid=true;
+              if(!boundsRaf&&curveView?.requestAnimationFrame){
+                boundsRaf=curveView.requestAnimationFrame(()=>{boundsRaf=0;boundsValid=false;});
+              }
+            }
+            return dragBounds;
+          };
+          curveView?.addEventListener('resize',resetBounds,{passive:true});
+          curveView?.addEventListener('scroll',resetBounds,{capture:true,passive:true});
+          curveCleanup=()=>{if(boundsRaf){curveView?.cancelAnimationFrame(boundsRaf);boundsRaf=0;}curveView?.removeEventListener('resize',resetBounds);curveView?.removeEventListener('scroll',resetBounds,{capture:true});};
+          const initialBounds=readBounds(true);
+          this.controller.edit(settings=>{settings.curves ||= {};if(axis)axis.upgrade(settings.curves);const points=settings.curves[key] ||= defaultPoints(),bounds=initialBounds,at=curvePosition(event,bounds);
+            selected=points.findIndex(p=>root.SceneCurveAxis.inside(p,domain)&&Math.hypot((p.x-at.x)/span*bounds.width,(axis?axis.project((p.y-.5)*360)-position(event,bounds).y:(p.y-at.y)/span)*bounds.height)<12);
             if(selected<0&&points.length<32){const right=points.findIndex(p=>p.x>at.x);if(right<1||points[right].x-points[right-1].x<.004)return;
               // A hidden monotone neighbour may leave no editable y in this view.
               const low=key==='luma'?Math.max(domain.min,points[right-1].y):domain.min,high=key==='luma'?Math.min(domain.max,points[right].y):domain.max;if(low>high)return;
               const x=clamp(at.x,points[right-1].x+.002,points[right].x-.002),y=key==='luma'?clamp(at.y,low,high):at.y;points.splice(right,0,{x,y});selected=right;}
           },{curveOnly:true});plot.activePoint=selected;plot.dragging=true;this.drawPlot(plot);
-          return move=>{if(!supported()||this.controller.getEditingKey?.()!==owner||this.curveDomain(key).key!==domain.key||selected<0)return;const bounds=svg.getBoundingClientRect(),at=curvePosition(move,bounds);this.controller.edit(settings=>{const points=settings.curves[key],point=points?.[selected];if(!point)return;point.x=selected===0?0:selected===points.length-1?1:clamp(at.x,points[selected-1].x+.002,points[selected+1].x-.002);if(axis){
+          const applyMove=(move,force=false)=>{if(!supported()||this.controller.getEditingKey?.()!==owner||this.curveDomain(key).key!==domain.key||selected<0)return;const bounds=readBounds(force),at=curvePosition(move,bounds);this.controller.edit(settings=>{const points=settings.curves[key],point=points?.[selected];if(!point)return;point.x=selected===0?0:selected===points.length-1?1:clamp(at.x,points[selected-1].x+.002,points[selected+1].x-.002);if(axis){
               const dy=(previousY-move.clientY)/Math.max(1,bounds.height-2*plot.pad);
               previousY=move.clientY;
               at.y=clamp(.5+axis.drag((point.y-.5)*360,dy)/360,0,1);
             }
             point.y=key==='luma'?clamp(at.y,points[selected-1]?.y??0,points[selected+1]?.y??1):at.y;if(advancedCurve&&key[0]==='h'&&(selected===0||selected===points.length-1))points[selected===0?points.length-1:0].y=point.y;},{curveOnly:true});this.drawPlot(plot,true);};
-        },()=>{plot.dragging=false;if(svg.isConnected)this.drawPlot(plot);});
+          applyFinalCurve=endEvent=>{if(endEvent?.type==='pointerup'&&typeof endEvent.clientX==='number')applyMove(endEvent,true);};
+          return move=>applyMove(move,false);
+        },endEvent=>{applyFinalCurve?.(endEvent);applyFinalCurve=null;curveCleanup?.();curveCleanup=null;plot.dragging=false;if(svg.isConnected)this.drawPlot(plot);});
         svg.addEventListener('contextmenu',event=>{event.preventDefault();if(!supported())return;const circle=event.target.closest('circle[data-point]'),index=Number(circle?.dataset.point),points=this.controller.getSettings().curves?.[key];if(!circle||!points||index===0||index===points.length-1)return;this.controller.edit(s=>{if(key==="hh")root.SceneColor.oklab.hueAxis.upgrade(s.curves);s.curves[key].splice(index,1);});this.refreshCharts();});return;
       }
       bindPointer(svg, () => this.controller.hasSelection(), event => {

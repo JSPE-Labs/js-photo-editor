@@ -8,7 +8,7 @@ import './export-color.js';
 import {assertSceneExport,connectSourcePort,verifyLegacyNRSource,finishRaster} from './export-engine.mjs';
 import {renderPixels} from './export-render.mjs';
 import {renderScenePixels} from './scene-export.mjs';
-import {encode,exportLimitsFor,assertExportLimits} from './export-codecs.mjs';
+import {encode,exportLimitsFor,assertExportLimits,defaultRuntimeExportBudgetBytes} from './export-codecs.mjs';
 import {extractMetadata,outputMetadata} from './export-metadata.mjs';
 const t = (key, params, fallback) => {
   if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
@@ -21,19 +21,33 @@ function linearMetadataWarning(request,metadata){
   metadata.warnings.push(request.format==='dng'?t('export.worker.dngWarning', null, 'DNG는 색역과 선택한 카메라 제조사·모델만 기록합니다.'):t('export.worker.exrWarning', null, 'OpenEXR은 색역·기준 백색을 기록하며 EXIF/GPS/XMP/IPTC 원문은 제외합니다.'));
 }
 
-// An explicit bounding box scales the entire raster before the existing
-// normalized edit chain. Unresized exports still use native dimensions.
-function fitRaster(source,resize){
-  if(resize===undefined)return source;
+const hasGeometricTransform=settings=>Array.isArray(settings)&&settings.some(s=>Boolean(s?.crop||s?.optics));
+
+function computeFitDims(srcW,srcH,resize){
   const {width,height}=resize;
   if(![width,height].every(n=>Number.isSafeInteger(n)&&n>0))throw Error(t('export.worker.dimensionsError', null, '출력 크기가 올바르지 않습니다.'));
-  const scale=Math.min(1,width/source.width,height/source.height);
+  const scale=Math.min(1,width/srcW,height/srcH);
+  if(scale===1)return {scale:1,width:srcW,height:srcH};
+  return {scale,width:Math.max(1,Math.round(srcW*scale)),height:Math.max(1,Math.round(srcH*scale))};
+}
+
+// An explicit bounding box scales the entire raster before the existing
+// normalized edit chain. Unresized exports still use native dimensions.
+export function fitRaster(source,resize,options={}){
+  if(resize===undefined)return source;
+  const {scale,width:w,height:h}=computeFitDims(source.width,source.height,resize);
   if(scale===1)return source;
-  const w=Math.max(1,Math.round(source.width*scale)),h=Math.max(1,Math.round(source.height*scale));
+  if(options.allowMaterialize!==false&&typeof source.materializeScale==='function'){
+    const materialized=source.materializeScale(w,h,{
+      runtimeBudgetBytes:options.runtimeBudgetBytes,
+      exclusive:Boolean(options.exclusive),
+    });
+    if(materialized)return materialized;
+  }
   const sx=source.width/w,sy=source.height/h;
   const scaled=region=>({x:region.x*sx,y:region.y*sy,width:region.width*sx,height:region.height*sy});
-  return {...source,width:w,height:h,dispose:()=>source.dispose?.(),readRegion(region,columns,rows,options){
-    return source.readRegion(scaled(region),columns,rows,options?.contentRegion?{...options,contentRegion:scaled(options.contentRegion)}:options);
+  return {...source,width:w,height:h,dispose:()=>source.dispose?.(),readRegion(region,columns,rows,readOptions){
+    return source.readRegion(scaled(region),columns,rows,readOptions?.contentRegion?{...readOptions,contentRegion:scaled(readOptions.contentRegion)}:readOptions);
   }};
 }
 
@@ -63,73 +77,160 @@ export function planOutput(source,settings,request){
     if(scale<1){
       const minSrcW=Math.min(source.width,Math.max(1,Math.ceil(source.width*(target[0]/width))));
       const minSrcH=Math.min(source.height,Math.max(1,Math.ceil(source.height*(target[1]/height))));
-      let rw=Math.min(source.width,Math.max(minSrcW,Math.round(source.width*scale)));
-      let rh=Math.min(source.height,Math.max(minSrcH,Math.round(source.height*scale)));
-      let reduced=fitRaster(source,{width:rw,height:rh});
-      let dims=ViewportPreview.dimensions(reduced.width,reduced.height,settings).at(-1);
+      const rw=Math.min(source.width,Math.max(minSrcW,Math.round(source.width*scale)));
+      const rh=Math.min(source.height,Math.max(minSrcH,Math.round(source.height*scale)));
+      let cand=computeFitDims(source.width,source.height,{width:rw,height:rh});
+      let dims=ViewportPreview.dimensions(cand.width,cand.height,settings).at(-1);
       // Verify the reduced post-crop dimensions actually satisfy exportLimitsFor.
       if(!exportLimitsFor({...spec,width:dims.width,height:dims.height}).ok){
         const exactW=Math.min(source.width,Math.max(1,Math.round(source.width*(target[0]/width))));
         const exactH=Math.min(source.height,Math.max(1,Math.round(source.height*(target[1]/height))));
-        const exact=fitRaster(source,{width:exactW,height:exactH});
+        const exact=computeFitDims(source.width,source.height,{width:exactW,height:exactH});
         const exactDims=ViewportPreview.dimensions(exact.width,exact.height,settings).at(-1);
         if(exportLimitsFor({...spec,width:exactDims.width,height:exactDims.height}).ok){
-          reduced=exact;dims=exactDims;
+          cand=exact;dims=exactDims;
         }else{
           for(let step=0;step<8;step++){
             const shrink=Math.min(
               Math.sqrt(intermediate.maxPixels/(dims.width*dims.height)),
               intermediate.maxAxis/Math.max(dims.width,dims.height)
             );
-            const nextW=Math.max(1,Math.min(reduced.width-1,Math.floor(reduced.width*shrink)));
-            const nextH=Math.max(1,Math.min(reduced.height-1,Math.floor(reduced.height*shrink)));
-            reduced=fitRaster(source,{width:nextW,height:nextH});
-            dims=ViewportPreview.dimensions(reduced.width,reduced.height,settings).at(-1);
+            const nextW=Math.max(1,Math.min(cand.width-1,Math.floor(cand.width*shrink)));
+            const nextH=Math.max(1,Math.min(cand.height-1,Math.floor(cand.height*shrink)));
+            cand=computeFitDims(cand.width,cand.height,{width:nextW,height:nextH});
+            dims=ViewportPreview.dimensions(cand.width,cand.height,settings).at(-1);
             if(exportLimitsFor({...spec,width:dims.width,height:dims.height}).ok)break;
           }
         }
       }
-      source=reduced;
+      const allowMat=!hasGeometricTransform(settings);
+      source=fitRaster(source,{width:cand.width,height:cand.height},{
+        runtimeBudgetBytes:request.runtimeBudgetBytes,
+        allowMaterialize:allowMat,
+        exclusive:allowMat,
+      });
     }
   }
   return {source,target};
 }
 
-async function jpegSource(descriptor,requireFloat,resize){
-  const response=await fetch(descriptor.url);if(!response.ok)throw Error(t('export.worker.fileError', null, '원본 파일을 읽지 못했습니다.'));const blob=await response.blob();if(blob.size>256*1024*1024)throw Error(t('export.worker.fileLimit', null, '원본 파일 제한은 256MiB입니다.'));
-  const metadata=extractMetadata(new Uint8Array(await blob.slice(0,4*1024*1024).arrayBuffer())),bitmap=await createImageBitmap(blob);
+function expandRasterToFloat32(src,factor){
+  const len=src.length,out=new Float32Array(len);
+  if(factor===1)out.set(src);
+  else for(let i=0;i<len;i++)out[i]=src[i]*factor;
+  return out;
+}
+
+export function createBitmapRasterSource(bitmap,{id='bitmap',metadata={},requireFloat=false,resize=undefined,isJpeg=false,CanvasClass=globalThis.OffscreenCanvas}={}){
   const {width,height}=bitmap;
-  if(width*height>250000000){bitmap.close();throw Error(t('export.worker.pixelLimit', null, '원본 제한은 250MP입니다.'));}
+  if(width*height>250000000){bitmap.close?.();throw Error(t('export.worker.pixelLimit', null, '원본 제한은 250MP입니다.'));}
   // Both export renderers request tiles of at most 256 x 256.
-  let canvas,context;
-  const dispose=()=>{bitmap.close();if(canvas)canvas.width=canvas.height=1;};
+  let canvas,context,chosenColorSpace='srgb',chosenFloat16=false,useExtended=Boolean(requireFloat||resize);
+  let bitmapClosed=false;
+  const closeBitmap=()=>{if(!bitmapClosed){bitmapClosed=true;bitmap.close?.();}};
+  const dispose=()=>{closeBitmap();if(canvas)canvas.width=canvas.height=1;};
+  const makeContext=(targetCanvas,colorSpace,float16,extended)=>{
+    const ctx=targetCanvas.getContext('2d',{colorSpace,...(float16?{colorType:'float16'}:{}),...(float16&&extended?{toneMapping:{mode:'extended'}}:{}),willReadFrequently:true});
+    if(!ctx)return null;
+    ctx.globalCompositeOperation='copy';
+    ctx.imageSmoothingQuality='high';
+    return ctx;
+  };
+  const readImageData=(ctx,x,y,rw,rh,float16)=>{
+    let image,factor=1;
+    if(float16)try{
+      image=ctx.getImageData(x,y,rw,rh,{colorSpace:'srgb',pixelFormat:'rgba-float16'});
+      if(image.data.BYTES_PER_ELEMENT!==2)throw Error(t('export.worker.floatError', null, 'Float16 읽기 실패'));
+      factor=255;
+    }catch(error){if(requireFloat)throw Error(t('export.worker.hdrError', null, '광색역/HDR 출력에 필요한 Float16 원본 읽기가 실패했습니다.'));}
+    image||=ctx.getImageData(x,y,rw,rh,{colorSpace:'srgb'});
+    return {width:rw,height:rh,data:expandRasterToFloat32(image.data,factor)};
+  };
   try{
     // Context attributes are fixed on first use, so retry on a fresh tile.
-    const tile=()=>new OffscreenCanvas(Math.min(width,256),Math.min(height,256));
-    for(const colorSpace of (requireFloat||resize?['srgb']:['rec2020','display-p3','srgb'])){
+    const tile=()=>new CanvasClass(Math.min(width,256),Math.min(height,256));
+    for(const colorSpace of (useExtended?['srgb']:['rec2020','display-p3','srgb'])){
       canvas=tile();
-      try{context=canvas.getContext('2d',{colorSpace,colorType:'float16',...(requireFloat||resize?{toneMapping:{mode:'extended'}}:{}),willReadFrequently:true});}catch{context=null;}
-      const attrs=context?.getContextAttributes();
-      if(attrs?.colorType==='float16'&&attrs.colorSpace===colorSpace)break;
+      try{context=makeContext(canvas,colorSpace,true,useExtended);}catch{context=null;}
+      const attrs=context?.getContextAttributes?.();
+      if(attrs?.colorType==='float16'&&attrs.colorSpace===colorSpace){chosenColorSpace=colorSpace;chosenFloat16=true;break;}
       context=null;
     }
     if(requireFloat&&!context)throw Error(t('export.worker.floatUnsupported', null, '이 브라우저에서는 광색역/HDR 원본의 확장 Float16 읽기를 지원하지 않습니다.'));
-    if(!context){canvas=tile();context=canvas.getContext('2d',{colorSpace:'srgb',willReadFrequently:true});}
-    context.globalCompositeOperation='copy';
-    context.imageSmoothingQuality='high';
-    return {id:descriptor.id,generation:1,width,height,metadata,dispose,async readRegion(region,width,height){
-      if(width>canvas.width||height>canvas.height)throw Error(t('export.worker.tileLimit', null, '내보내기 타일 크기 제한을 초과했습니다.'));
-      context.drawImage(bitmap,region.x,region.y,region.width,region.height,0,0,width,height);
-      let image,factor=1;
-      if(context.getContextAttributes().colorType==='float16')try{
-        image=context.getImageData(0,0,width,height,{colorSpace:'srgb',pixelFormat:'rgba-float16'});
-        if(image.data.BYTES_PER_ELEMENT!==2)throw Error(t('export.worker.floatError', null, 'Float16 읽기 실패'));
-        factor=255;
-      }catch(error){if(requireFloat)throw Error(t('export.worker.hdrError', null, '광색역/HDR 출력에 필요한 Float16 원본 읽기가 실패했습니다.'));}
-      image||=context.getImageData(0,0,width,height,{colorSpace:'srgb'});
-      return {width,height,data:Float32Array.from(image.data,n=>n*factor)};
+    if(!context){canvas=tile();context=makeContext(canvas,'srgb',false,false);chosenColorSpace='srgb';chosenFloat16=false;}
+    if(!context)throw Error(t('export.worker.canvasError', null, '2D 캔버스 컨텍스트를 생성하지 못했습니다.'));
+    // Materialize a single bounded downscale canvas once so huge panoramas (e.g. 176MP -> 4096x1092)
+    // do not re-trigger full-image Skia software mipmap downscaling on every 256x256 tile readback.
+    function materializeScale(w,h,options={}){
+      const bpp=chosenFloat16?8:4;
+      const maxPixels=chosenFloat16?16_777_216:33_554_432;
+      const budgetBytes=Number.isFinite(options?.runtimeBudgetBytes)&&options.runtimeBudgetBytes>0
+        ?options.runtimeBudgetBytes:defaultRuntimeExportBudgetBytes();
+      const maxCanvasBytes=Math.min(maxPixels*bpp,Math.floor(budgetBytes*0.25));
+      if(bitmapClosed||!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<1||h<1||w>16384||h>16384||w*h*bpp>maxCanvasBytes)return null;
+      let midCanvas,midCtx;
+      try{
+        midCanvas=new CanvasClass(w,h);
+        midCtx=makeContext(midCanvas,chosenColorSpace,chosenFloat16,useExtended);
+        const attrs=midCtx?.getContextAttributes?.();
+        if(!midCtx||(chosenFloat16&&(attrs?.colorType!=='float16'||attrs?.colorSpace!==chosenColorSpace))){
+          midCanvas.width=midCanvas.height=1;return null;
+        }
+        midCtx.drawImage(bitmap,0,0,width,height,0,0,w,h);
+        if(typeof midCtx.isContextLost==='function'&&midCtx.isContextLost()){
+          midCanvas.width=midCanvas.height=1;return null;
+        }
+        const probe=readImageData(midCtx,0,0,1,1,chosenFloat16);
+        const lostAfter=typeof midCtx.isContextLost==='function'&&midCtx.isContextLost();
+        if(lostAfter||!probe?.data||probe.data.length<4||!Number.isFinite(probe.data[0])||!Number.isFinite(probe.data[3])||(isJpeg&&probe.data[3]<=0)){
+          midCanvas.width=midCanvas.height=1;return null;
+        }
+      }catch{
+        if(midCanvas)midCanvas.width=midCanvas.height=1;
+        return null;
+      }
+      // Only release the original full-resolution bitmap when caller guarantees exclusive 1:1 integer reads.
+      if(options?.exclusive===true)closeBitmap();
+      const sx=width/w,sy=height/h;
+      const midDispose=()=>{midCanvas.width=midCanvas.height=1;dispose();};
+      return {id,generation:1,width:w,height:h,metadata,dispose:midDispose,async readRegion(region,rw,rh){
+        if(rw>canvas.width||rh>canvas.height)throw Error(t('export.worker.tileLimit', null, '내보내기 타일 크기 제한을 초과했습니다.'));
+        const exact1to1=Number.isInteger(region.x)&&Number.isInteger(region.y)&&region.width===rw&&region.height===rh&&
+          region.x>=0&&region.y>=0&&region.x+rw<=w&&region.y+rh<=h;
+        if(exact1to1){
+          const lost=typeof midCtx.isContextLost==='function'&&midCtx.isContextLost();
+          if(!lost){
+            try{
+              const result=readImageData(midCtx,region.x,region.y,rw,rh,chosenFloat16);
+              const lostAfter=typeof midCtx.isContextLost==='function'&&midCtx.isContextLost();
+              if(!lostAfter&&(!isJpeg||result.data[3]>0))return result;
+            }catch(err){
+              if(bitmapClosed)throw err;
+            }
+          }
+          if(bitmapClosed)throw Error(t('export.worker.canvasLost', null, '캔버스 컨텍스트가 손실되어 내보내기를 계속할 수 없습니다.'));
+        }
+        if(bitmapClosed){
+          throw Error(t('export.worker.nonIntegerMaterializedRead', null, '리샘플링된 캔버스에서는 비정수 영역 읽기를 지원하지 않습니다.'));
+        }
+        context.drawImage(bitmap,region.x*sx,region.y*sy,region.width*sx,region.height*sy,0,0,rw,rh);
+        return readImageData(context,0,0,rw,rh,chosenFloat16);
+      }};
+    }
+    return {id,generation:1,width,height,metadata,dispose,materializeScale,async readRegion(region,rw,rh){
+      if(rw>canvas.width||rh>canvas.height)throw Error(t('export.worker.tileLimit', null, '내보내기 타일 크기 제한을 초과했습니다.'));
+      context.drawImage(bitmap,region.x,region.y,region.width,region.height,0,0,rw,rh);
+      return readImageData(context,0,0,rw,rh,chosenFloat16);
     }};
   }catch(error){dispose();throw error;}
+}
+
+async function jpegSource(descriptor,requireFloat,resize){
+  const response=await fetch(descriptor.url);if(!response.ok)throw Error(t('export.worker.fileError', null, '원본 파일을 읽지 못했습니다.'));const blob=await response.blob();if(blob.size>256*1024*1024)throw Error(t('export.worker.fileLimit', null, '원본 파일 제한은 256MiB입니다.'));
+  const head=new Uint8Array(await blob.slice(0,4*1024*1024).arrayBuffer());
+  const metadata=extractMetadata(head),bitmap=await createImageBitmap(blob);
+  const isJpeg=blob.type==='image/jpeg'||(head.length>=2&&head[0]===0xff&&head[1]===0xd8);
+  return createBitmapRasterSource(bitmap,{id:descriptor.id,metadata,requireFloat,resize,isJpeg});
 }
 async function hasWebGpuAdapter(){
   if(!globalThis.navigator?.gpu?.requestAdapter)return false;
@@ -154,7 +255,7 @@ if(typeof self!=='undefined')self.onmessage=async({data})=>{
       if(descriptor.kind==='jpeg'){
         await import('./scene-raster-source.js');
         source=await SceneRasterSource.open({...descriptor,generation:1});
-        source=fitRaster(source,request.resize);
+        source=fitRaster(source,request.resize,{runtimeBudgetBytes:request.runtimeBudgetBytes,allowMaterialize:!hasGeometricTransform(settings)});
       }
       else if(sourcePort)source=connectSourcePort(hostedSource,sourcePort);
       else{if(descriptor.sourceDevelop?.rawDelta)await RawDeltaWork.verify(descriptor.sourceDevelop.rawDelta.payload,descriptor.rawDeltaPayload);provider=new RawRegionProvider({allowIdleReuse:false});
@@ -180,7 +281,8 @@ if(typeof self!=='undefined')self.onmessage=async({data})=>{
     if(descriptor.kind==='raw'){if(sourcePort)source=connectSourcePort(hostedSource,sourcePort);else{provider=new RawRegionProvider({allowIdleReuse:false});source=await provider.open({sourceId:descriptor.id,generation:1,file:descriptor.file,processingModel:AdvancedColorEngine.processing.legacyModel,sourceDevelop:descriptor.sourceDevelop,rawDeltaPayload:descriptor.rawDeltaPayload,rawDeltaIdentity:descriptor.rawDeltaIdentity});}source={...source,metadata:extractMetadata(new Uint8Array(await descriptor.file.slice(0,4*1024*1024).arrayBuffer()))};}
     else {
       source=await jpegSource(descriptor,color.mode!=='sdr'||color.gamut!=='srgb',request.resize);
-      source=fitRaster(source,request.resize);
+      const allowMat=!hasGeometricTransform(settings);
+      source=fitRaster(source,request.resize,{runtimeBudgetBytes:request.runtimeBudgetBytes,allowMaterialize:allowMat,exclusive:allowMat&&!request.resizeEnabled});
     }
     await SceneOptics.resolve(settings,descriptor.file,source.metadata);
     verifyLegacyNRSource(descriptor,source,processingModel);

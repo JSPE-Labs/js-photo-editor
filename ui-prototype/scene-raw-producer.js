@@ -2,7 +2,7 @@ import * as colorModule from './color-engine.js';import './scene-tone.js';import
 import './ainr-execution.js';import './raw-delta-work.js';import './scene-source-wb.js';import './scene-raw-profile.js';
 import './raw-nr-contract.js';import './raw-nr-profiles.js';import './raw-nr-sensor.js';
 import {SceneRawDeveloper} from './scene-raw-gpu.js';
-import {f32ToHalfRne} from './scene-raw-cpu.js';
+import {f32ToHalfRne,developLinearRgbWasm} from './scene-raw-cpu.js';
 import {inspectLinearDng,decodeLinearDngScene} from './linear-dng-reader.mjs';
 const t = (key, params, fallback) => {
   if (globalThis.JSPEi18n?.t) return globalThis.JSPEi18n.t(key, params, fallback);
@@ -41,7 +41,7 @@ function pos32(x){
   if(u<0)u=0;else if(u>1)u=1;
   return f32(f32(x*u)*f32(2-u));
 }
-async function developLinearRgbPacket(packet,metadata,{storage='f16',sourceDevelop,cancelled=()=>false}){
+async function developLinearRgbPacket(packet,metadata,{storage='f16',sourceDevelop,cancelled=()=>false,cpuEngine='auto'}){
   const check=()=>{if(cancelled())throw Object.assign(Error('Scene RAW cancelled'),{name:'AbortError',code:'ABORTED'});};
   check();
   const start=performance.now();
@@ -58,13 +58,31 @@ async function developLinearRgbPacket(packet,metadata,{storage='f16',sourceDevel
   const gapR=f32(f32(f32(wb1+wb2)-1)-wb0),gapB=f32(f32(f32(wb0+wb1)-1)-wb2);
   const rangeR=f32(f32(0.55*smoothstep32(-0.015,0.295,gapR))+f32(0.45*smoothstep32(0.74,1.2,gapR)));
   const rangeB=f32(f32(0.55*smoothstep32(-0.015,0.295,gapB))+f32(0.45*smoothstep32(0.74,1.2,gapB)));
+  const wbFastSafe=Number.isFinite(wb0)&&Number.isFinite(wb1)&&Number.isFinite(wb2)&&
+    wb0>0&&wb1>0&&wb2>0&&wb0<=1024&&wb1<=1024&&wb2<=1024&&
+    Number.isFinite(rangeR)&&Number.isFinite(rangeB);
   const src=packet.data,rawWidth=packet.raw_width,left=packet.left_margin,top=packet.top_margin;
   const isXtrans=metadata.bridge==='xtrans-linear-rgb-v2'||metadata.filters===9;
 
   async function runPass(targetStorage){
+    if(cpuEngine!=='js'){
+      try{
+        const wasmRes=await developLinearRgbWasm(packet,profile,{storage:targetStorage,cancelled});
+        if(wasmRes)return wasmRes;
+      }catch(err){
+        if(err?.name==='AbortError'||err?.code==='ABORTED'||
+           err?.code==='NONFINITE_SCENE'||err?.code==='SCENE_HALF_RANGE_OVERFLOW'||
+           err?.code==='SOURCE_BUDGET'||err?.code==='INVALID_SOURCE'){
+          throw err;
+        }
+      }
+    }
     const isHalf=targetStorage==='f16';
     if(totalSamples*(isHalf?2:4)>SceneRawProfile.LIMITS.maxRetainedLinearRgbBytes)
       throw Object.assign(Error('Linear RGB scene exceeds 512 MiB retained memory budget'),{code:'SOURCE_BUDGET'});
+    if(!(src instanceof Uint16Array)||!Number.isSafeInteger(rawWidth)||!Number.isSafeInteger(left)||!Number.isSafeInteger(top)||
+       left<0||top<0||rawWidth<left+w||((top+h-1)*rawWidth+left+w)*3>src.length)
+      throw Object.assign(Error('Linear RGB input buffer is truncated or has invalid geometry'),{code:'INVALID_SOURCE'});
     const out=isHalf?new Uint16Array(totalSamples):new Float32Array(totalSamples);
     let min=Infinity,max=-Infinity,negative=0,aboveOne=0;
     let nextYieldAt=performance.now()+24;
@@ -82,8 +100,8 @@ async function developLinearRgbPacket(packet,metadata,{storage='f16',sourceDevel
       for(let x=0;x<w;x++,si+=3){
         const qr=f32(src[si]*invWhite),qg=f32(src[si+1]*invWhite),qb=f32(src[si+2]*invWhite);
         let vr,vg,vb;
-        if(qr<0.85&&qg<0.85&&qb<0.85){
-          vr=f32(qr*wb0);vg=f32(qg*wb1);vb=f32(qb*wb2);
+        if(wbFastSafe&&qr<0.85&&qg<0.85&&qb<0.85){
+          vr=f32(f32(qr*wb0)+0);vg=f32(f32(qg*wb1)+0);vb=f32(f32(qb*wb2)+0);
         }else{
           // Pointwise C1 camera highlight recovery prevents clipped-green magenta while preserving HDR >1.0 headroom.
           const mr=f32(qr*wb0),mg=f32(qg*wb1),mb=f32(qb*wb2);
@@ -130,7 +148,7 @@ async function developLinearRgbPacket(packet,metadata,{storage='f16',sourceDevel
         }
       }
     }
-    return {data:out,storage:targetStorage,range:{samples:totalSamples,min,max,negative,aboveOne}};
+    return {data:out,storage:targetStorage,range:{samples:totalSamples,min,max,negative,aboveOne},cpuKernel:'js-f32'};
   }
   let stored,storageReason;
   try{
@@ -148,7 +166,7 @@ async function developLinearRgbPacket(packet,metadata,{storage='f16',sourceDevel
     profile,
     metrics:{
       highlightRecovery:{version:'pointwise-c1-camera-v1',mode:'linear-rgb-pointwise',pixels:w*h},
-      highlightRecoveryBytes:0,recoveryMs:0,producer,computePrecision:'f32',
+      highlightRecoveryBytes:0,recoveryMs:0,producer,cpuKernel:stored.cpuKernel||'js-f32',computePrecision:'f32',
       sourceRange:stored.range,storeMs:0,gpuInitMs:0,developMs,totalMs:developMs,
       gpuBytes:0,readbackBytes:0,adapter:null
     }
@@ -239,7 +257,7 @@ function retainMosaic(packet,metadata,sourceDevelop,storage,{onCpu=false}={}){
 export async function produceNormalizedScene(frame,packet,metadata,options){
   return developScenePacket(packet,metadata,options,frame);
 }
-export async function developScenePacket(packet,metadata,{sourceId,generation,storage='f16',storagePolicy=storage,sourceDevelop,unpackMs=0,picked,whiteBalancePick,developer:provided,cancelled=()=>false,byteBudget,identity,stream=false,fitGrid,forceCpu=false}={},normalizedFrame){
+export async function developScenePacket(packet,metadata,{sourceId,generation,storage='f16',storagePolicy=storage,sourceDevelop,unpackMs=0,picked,whiteBalancePick,developer:provided,cancelled=()=>false,byteBudget,identity,stream=false,fitGrid,forceCpu=false,cpuEngine='auto'}={},normalizedFrame){
   if(typeof sourceId!=='string'||!sourceId||!Number.isSafeInteger(generation)||generation<1)throw Error(t('scene.raw.packetIdentity.error', null, 'Scene source identity required'));
   sourceDevelop=SceneSourceWB.normalize(sourceDevelop);
   if(normalizedFrame!==undefined&&(identity?.sourceId!==sourceId||identity?.generation!==generation))throw Object.assign(Error(t('scene.raw.normalizedIdentity.error', null, 'Normalized producer source identity mismatch')),{code:'SCENE_NORMALIZED_INVALID'});
@@ -253,7 +271,7 @@ export async function developScenePacket(packet,metadata,{sourceId,generation,st
   const developer=provided||(directLinear||(retain&&!cold)?null:new SceneRawDeveloper({forceCpu}));
   const onCpu=Boolean(forceCpu||developer?.forceCpu||developer?.preferCpu||(!developer?.device&&!developer?.pipelineCache?.size&&!globalThis.navigator?.gpu));
   try{
-    const result=directLinear ? await developLinearRgbPacket(packet,metadata,{storage,sourceDevelop,cancelled}) :
+    const result=directLinear ? await developLinearRgbPacket(packet,metadata,{storage,sourceDevelop,cancelled,cpuEngine}) :
       retain ? retainMosaic(packet,metadata,sourceDevelop,storage,{onCpu}) :
       await (normalizedFrame===undefined?developer.develop(packet,metadata,{storage,sourceDevelop,cancelled,forceCpu}):developer.developNormalized(normalizedFrame,packet,metadata,{storage,sourceDevelop,cancelled,byteBudget,identity,forceCpu}));
     if(normalizedFrame!==undefined&&!result.sourceStage)throw Object.assign(Error(t('scene.raw.missingStage.error', null, 'Normalized developer omitted source stage identity')),{code:'SCENE_SOURCE_STAGE_INVALID'});

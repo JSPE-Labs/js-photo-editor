@@ -6,7 +6,7 @@ function metrics(){
     buffers.add(b);return b.byteLength;
   };
   const draft=sources.get('draft');
-  return {workerSourceBytes:count(sources.get('fit')?.frame)+count(sources.get('detail')?.frame)+count(sources.get('fit')?.prior?.frame),
+  return {workerSourceBytes:count(sources.get('fit')?.frame)+count(sources.get('detail')?.frame)+count(sources.get('fit')?.prior?.frame)+count(sources.get('detail')?.prior?.frame),
     workerDraftBytes:count(draft?.frame)+count(draft?.draft?.frame)+count(draft?.prefix?.frame),
     workerPrefixBytes:count(sources.get('fit')?.prefix?.frame),
     workerAnalysisBytes:count(analysisCache?.frame),analysisPixels:analysisCache?.frame.data.length/4||0};
@@ -44,7 +44,7 @@ async function evaluate(source,job,options){
   if(job.allowPrefix&&SceneColor.needsFrame(settings.at(-2))&&!SceneColor.needsFrame(last)&&
     settings.some(SceneColor.needsFloat)&&!settings.some(s=>s.lut||s.optics||s.crop)){
     SceneWork.assertChain(settings);
-    const prefix=settings.slice(0,-1),key=JSON.stringify(prefix);
+    const prefix=settings.slice(0,-1),key=SceneWork.structuralKey(prefix);
     if(source.prefix?.key!==key){
       const frame=await SceneWork.referenceAsync(source.frame,prefix,{...options,storage:'f32'});
       source.prefix={key,frame};
@@ -83,7 +83,7 @@ self.onmessage=async({data:job})=>{
     // Cached tokens and evaluated CPU frames may still own these pixels.
     if(analysis&&preferences?.previewRange==='extended')return ScenePresentation.workerAnalysis(frame,preferences,checkpoint,frame===job.sceneFrame);
     const data=analysis?new Uint8ClampedArray(frame.data.length):new Float32Array(frame.data.length);let part;
-    for(let start=0;start<data.length;start+=8192){const end=Math.min(data.length,start+8192),slice={...frame,width:(end-start)/4,height:1,data:frame.data.subarray(start,end)};
+    for(let start=0;start<data.length;start+=65536){const end=Math.min(data.length,start+65536),slice={...frame,width:(end-start)/4,height:1,data:frame.data.subarray(start,end)};
       part=analysis?ScenePresentation.analysis(slice,preferences):ScenePresentation.display(slice,preferences);data.set(part.data,start);await checkpoint();
     }
     return {...part,width:frame.width,height:frame.height,data};
@@ -128,7 +128,7 @@ self.onmessage=async({data:job})=>{
         }
       }else{analysis=await display(evaluated,job.preferences,true);trace('analysis-end');}
     }
-    if(job.requests?.length){const prepared=await PreviewAnalysis.prepare(AdvancedColorEngine,analysis,job.requests,()=>state.cancelled,checkpoint);if(!prepared)throw new DOMException('Scene analysis superseded','AbortError');analysis={...prepared,analysisOf:analysis.analysisOf};}
+    if(job.requests?.length){const prepared=await PreviewAnalysis.prepare(AdvancedColorEngine,{...analysis,owned:true},job.requests,()=>state.cancelled,checkpoint);if(!prepared)throw new DOMException('Scene analysis superseded','AbortError');analysis={...prepared,analysisOf:analysis.analysisOf};}
     await checkpoint();timings.posted=performance.now();
     if(job.stamp){
       if(analysis)analysis.stamp=job.stamp;

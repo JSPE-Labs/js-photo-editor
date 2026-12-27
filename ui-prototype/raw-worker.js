@@ -93,12 +93,16 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,r
     const needsGPU=!useCpu&&scene&&!sourceDevelop?.rawDelta&&(fitGrid!==undefined||retentionPolicy!=='exact-bayer-on-demand');
     const warm=needsGPU?warmDeveloper():null;
     const factory=mode==='scene'||legacyDevelop?(await import('./vendor/libraw-scene/libraw.js')).default:LibRawModule;
+    // Overlap file.arrayBuffer() I/O with LibRaw WASM decoder instantiation for non-DNG RAWs.
+    const bytesPromise=!bytes?file.arrayBuffer().then(buf=>({bytes:new Uint8Array(buf),doneAt:performance.now()})):null;
+    bytesPromise?.catch(()=>{});
     module=await createDecoder(factory,wasmMemory,scene&&regionSource&&!sourceDevelop?.rawDelta);
     const ready=performance.now();
     raw=new module.LibRaw();
-    if(!bytes){
-      bytes=new Uint8Array(await file.arrayBuffer());
-      read=performance.now();
+    if(bytesPromise){
+      const loaded=await bytesPromise;
+      bytes=loaded.bytes;
+      read=loaded.doneAt;
     }
     if(mode==='scene'||legacyDevelop){
       const produce=legacyDevelop?(await import('./legacy-raw-nr-producer.mjs')).produceLegacyNR:(await scene).produceScene;
@@ -106,7 +110,7 @@ self.onmessage=async({data:{file,maxEdge=1600,halfSize=false,mode,regionSource,r
         ()=>self.postMessage({type:'warm-mosaic',sourceId,generation});
       const result=await produce(raw,bytes,{regionSource,retentionPolicy,fitGrid,onMosaic,sourceId,generation,
         storage,storagePolicy,sourceDevelop,whiteBalancePick,rawDeltaPayload,rawDeltaIdentity,warming:warm,linearDngInfo:null,forceCpu:useCpu});
-      if(result?.metrics?.producer?.startsWith('scene-cpu-'))gpuUnavailable=true;
+      if(!useCpu&&result?.metrics?.producer?.startsWith('scene-cpu-')&&result?.metrics?.fallbackReason?.includes('SCENE_GPU_UNAVAILABLE'))gpuUnavailable=true;
       const wasmHeapBytes=wasmMemory.buffer.byteLength;
       raw.delete();raw=null;module=null;wasmMemory=null;bytes=null;
       const transfer=[result.image.data.buffer];

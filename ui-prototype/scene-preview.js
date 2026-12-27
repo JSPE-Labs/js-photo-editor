@@ -1,9 +1,17 @@
 (function(root){
   const canCancelAtomically=()=>typeof SharedArrayBuffer==='function'&&typeof Atomics==='object'&&
     typeof Atomics?.store==='function'&&typeof Atomics.load==='function';
+  function setDataset(el,entries){
+    const ds=el.dataset;
+    for(const key in entries){
+      const next=entries[key];
+      if(ds[key]!==next)ds[key]=next;
+    }
+  }
   class ScenePreview {
     constructor(options={}){this.options=options;this.gpu=new SceneGpu(options);this.sequence=0;this.tokens=new Map();this.frames=new Map();this.views=new Map();this.retiredCanvases=new Map();this.pending=new Map();this.lanes=new Map();this.epoch=0;
       this.cpuSurfaces=new Map();this.tiledFallbacks=0;
+      this.prefixes=new Map();
       this.frameIdentities=new Map();this.resultOwners=new WeakMap();
       if(root.RawFitProfiles)this.rawFits=new root.RawFitProfiles(this.gpu);
       this.draftOrigins=new WeakMap();
@@ -20,12 +28,16 @@
         for(const job of [...this.pending.values(),this.active]){
           add(job?.frame?.data);add(job?.sceneFrame?.data);add(job?.frame?.sceneAnalysis?.data);
         }
-        const p=this.prefix?.inputs||this.prefix?.reuse;
-        for(const a of [p?.frame?.data,p?.residual,p?.original,p?.alpha,p?.indices])add(a);
+        for(const entry of this.prefixes.values()){
+          const p=entry?.inputs||entry?.reuse;
+          for(const a of [p?.frame?.data,p?.residual,p?.original,p?.alpha,p?.indices])add(a);
+        }
         return (w?.workerSourceBytes||0)+(w?.workerPrefixBytes||0)+(w?.workerAnalysisBytes||0)+(w?.workerDraftBytes||0)+(this.active?.transferBytes||0)+
           [...this.cpuSurfaces.values()].reduce((n,b)=>n+b,0)+(options.retainedHostBytes?.()||0);
       };
     }
+    get prefix(){return this.prefixes.get('fit')||null;}
+    set prefix(v){if(v)this.prefixes.set('fit',v);else this.prefixes.delete('fit');}
     // Upper bounds for simultaneously live worker arrays. A transfer moves
     // ownership, while postMessage of a new source also clones its backing store.
     workerBytes(job){
@@ -98,7 +110,7 @@
     // Surface and scratch leases last through queue completion. Replacing the
     // pending operation must not submit another full image behind a busy slot.
     lane(slot,operation,isLatest=()=>true,version=0,stillRelevant=null,input=null){
-      let lane=this.lanes.get(slot);if(!lane){lane={serial:0,active:false,pending:null};this.lanes.set(slot,lane);}
+      let lane=this.lanes.get(slot);if(!lane){lane={serial:0,active:false,pending:null,inFlight:[]};this.lanes.set(slot,lane);}
       const serial=++lane.serial,epoch=this.epoch;
       this.discard(lane.pending);lane.pending=null;
       // A queued replacement owns its backing store too. Use the same unique
@@ -233,11 +245,14 @@
       // A failed worker also drops its sources. Keep the original render error.
       return this.cpu({type:'discard',slot,token:token.id}).catch(()=>{});
     }
-    invalidatePrefix(){
-      if(this.active?.hybrid)this.cancelCpu();
-      const pending=this.pending.get('fit');
-      if(pending?.hybrid){this.discard(pending);this.pending.delete('fit');}
-      this.prefix=null;
+    invalidatePrefix(slot=null){
+      const slots=slot?[slot]:['fit','detail'];
+      for(const s of slots){
+        if(this.active?.hybrid&&this.active.key===s)this.cancelCpu();
+        const pending=this.pending.get(s);
+        if(pending?.hybrid){this.discard(pending);this.pending.delete(s);}
+        this.prefixes.delete(s);
+      }
     }
     detachReplacedData(frame){
       if(!frame)return;
@@ -250,8 +265,9 @@
         const token=this.tokens.get(slot),state=this.gpu.slots.get(slot);
         if(token?.frame===frame&&token.identity.frameDataRef!==frame.data)void this.discardSource(slot,token);
         if(state?.frame===frame&&state.identity.frameDataRef!==frame.data)this.gpu.releaseSlot(slot);
+        const prefix=this.prefixes.get(slot);
+        if(prefix?.source===frame&&prefix.identity.frameDataRef!==frame.data)this.invalidatePrefix(slot);
       }
-      if(this.prefix?.source===frame&&this.prefix.identity.frameDataRef!==frame.data)this.invalidatePrefix();
     }
     async render(frame,settings,options={}){
       if(options.slot&&!['fit','detail'].includes(options.slot))return Promise.reject(Error('Unknown scene preview slot'));
@@ -262,11 +278,12 @@
       const slot=options.slot||'fit',identity=SceneWork.frameSnapshot(frame);
       const unchanged=()=>SceneWork.matchesFrame(identity,frame);
       const isLatest=options.isLatest||options.current||(()=>true);
-      const split=slot==='fit'&&this.canUseGpu()
+      const split=(slot==='fit'||slot==='detail')&&this.canUseGpu()
         ?SceneWork.hybridPlan(frame,settings,this.gpu.deviceGeneration||0):null;
-      if(slot==='fit'&&this.prefix&&(this.prefix.source!==frame||this.prefix.key!==split?.key||!SceneWork.matchesFrame(this.prefix.identity,frame))){
-        const old=this.prefix;
-        this.invalidatePrefix();
+      const existingPrefix=this.prefixes.get(slot);
+      if(existingPrefix&&(existingPrefix.source!==frame||existingPrefix.key!==split?.key||!SceneWork.matchesFrame(existingPrefix.identity,frame))){
+        const old=existingPrefix;
+        this.invalidatePrefix(slot);
         if(split&&!split.borrow&&old.inputs&&old.source===frame&&SceneWork.matchesFrame(old.identity,frame)){
           const reuse={},p=old.inputs,samePrior=old.keys.prior===split.keys.prior;
           if(samePrior&&old.keys.profile===split.keys.profile&&p.description)
@@ -282,7 +299,7 @@
         // The lane accounts for the input during admission and fallback.
         // Publish only a completed, current render, never a rejected source.
         this.frames.delete(slot);this.frameIdentities.delete(slot);
-        const previous=this.tokens.get(slot)?.id,hadPrefix=!!this.prefix;
+        const previous=this.tokens.get(slot)?.id,hadPrefix=this.prefixes.has(slot);
         try{
           const result=await this.renderFrame(frame,settings,{...options,interactive,current,stillRelevant,split});
           if(!result||!(result.job||result.draft?stillRelevant():current()))return null;
@@ -299,7 +316,7 @@
         }catch(error){
           // Admission can still fail after a successful worker transfer.
           // Retire only this request's new source, preserving the other slot.
-          if(slot==='fit'&&!hadPrefix&&this.prefix?.source===frame)this.prefix=null;
+          if(!hadPrefix&&this.prefixes.get(slot)?.source===frame)this.prefixes.delete(slot);
           const cached=this.tokens.get(slot);
           if(cached&&cached.id!==previous&&cached.frame===frame)await this.discardSource(slot,cached);
           throw error;
@@ -324,15 +341,32 @@
         // the lane leased through job.done, including lost-device failures.
         let input=frame,tail=settings,hybrid=null;
         if(split){
-          if(!this.prefix){
-            this.prefix={source:frame,key:split.key,cards:split.fixed.prefix,crop:split.fixed.crop,keys:split.keys,reuse:split.reuse,identity:SceneWork.frameSnapshot(frame)};
-            const entry=this.prefix;
-            if(split.borrow)entry.inputs={frame};
-            else try{
+          let entry=this.prefixes.get(slot);
+          if(!entry){
+            entry={source:frame,key:split.key,cards:split.fixed.prefix,crop:split.fixed.crop,keys:split.keys,reuse:split.reuse,identity:SceneWork.frameSnapshot(frame)};
+            this.prefixes.set(slot,entry);
+            if(split.borrow){
+              if(split.simpleTrim&&split.fixed.crop){
+                const c=split.fixed.crop,w=frame.width,h=frame.height;
+                const width=Math.max(1,Math.round(w*c.w)),height=Math.max(1,Math.round(h*c.h));
+                if(width*height<=4194304&&this.gpu.fits(0,width*height*4)){
+                  const geometry=AdvancedColorEngine.maskGeometry(frame);
+                  const size={width,height,maskGeometry:{...geometry,crops:[...geometry.crops,{crop:c,width:w,height:h}]}};
+                  const indices=new Uint32Array(width*height);
+                  const map=SceneColor.cropMapper(c,w,h,width,height);
+                  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+                    const p=map(x,y);
+                    indices[y*width+x]=p.x>=0&&p.x<w&&p.y>=0&&p.y<h?p.y*w+p.x:0xffffffff;
+                  }
+                  entry.inputs={frame,size,indices};
+                }
+              }else entry.inputs={frame};
+            }
+            if(!entry.inputs)try{
               const fixed=split.fixed;
-              if(this.rawFits&&fixed.prefix.length===1&&!fixed.develop&&!fixed.crop&&!fixed.mask){
+              if(slot==='fit'&&this.rawFits&&fixed.prefix.length===1&&!fixed.develop&&!fixed.crop&&!fixed.mask){
                 const shared=await this.rawFits.profile(frame,fixed.prefix[0],name=>this.mark(version,name,slot));
-                if(entry!==this.prefix||!stillRelevant()||!SceneWork.matchesFrame(entry.identity,frame))return null;
+                if(entry!==this.prefixes.get(slot)||!stillRelevant()||!SceneWork.matchesFrame(entry.identity,frame))return null;
                 if(shared){
                   const {frame,identity,description}=shared;
                   entry.inputs={frame,identity,description};
@@ -343,15 +377,16 @@
                 const reuse={profile:!!p?.frame,mask:!!p?.alpha,crop:!!p?.indices,original:!!p?.original};
                 this.mark(version,'prefix-reuse',slot,reuse);
                 const result=await this.cpu({type:'cpu',slot,frame,hybrid:{...fixed,reuse,deviceGeneration:this.gpu.deviceGeneration||0},version});
-                if(!result||entry!==this.prefix||!SceneWork.matchesFrame(entry.identity,frame))return null;
+                if(!result||entry!==this.prefixes.get(slot)||!SceneWork.matchesFrame(entry.identity,frame))return null;
                 entry.inputs={...entry.reuse,...result.hybrid};
               }
               delete entry.reuse;
-            }finally{if(!entry.inputs&&entry===this.prefix)this.prefix=null;}
+            }finally{if(!entry.inputs&&entry===this.prefixes.get(slot))this.prefixes.delete(slot);}
           }
-          if(!stillRelevant()||this.prefix?.key!==split.key||this.prefix.source!==frame||
-            !SceneWork.matchesFrame(this.prefix.identity,frame))return null;
-          hybrid={...this.prefix.inputs,spatial:split.spatial};
+          const activePrefix=this.prefixes.get(slot);
+          if(!stillRelevant()||activePrefix?.key!==split.key||activePrefix.source!==frame||
+            !SceneWork.matchesFrame(activePrefix.identity,frame))return null;
+          hybrid={...activePrefix.inputs,spatial:split.spatial};
           input=hybrid.frame;tail=split.tail;storage='f32';
         }
         const front=view.canvases[0],size=hybrid?.size||input;
@@ -359,12 +394,46 @@
         // retained detail over its own fit until the new fit can be swapped in.
         const direct=interactive&&front.isConnected&&!front.parentElement?.querySelector('.detail-preview[data-stale]')&&front.dataset.processingBackend==='scene-webgpu'&&
           front.width===size.width&&front.height===size.height&&this.gpu.surfaces.get(front)?.owner===front.ownerDocument;
+        const laneState=this.lanes.get(slot);
+        // Bound interactive GPU pipelining to 2 in-flight submissions; drain
+        // before any settled render, surface swap, or non-direct submission.
+        if(laneState?.inFlight?.length){
+          if(interactive&&direct){
+            if(laneState.inFlight.length>=2)await laneState.inFlight[0];
+          }else{
+            await Promise.allSettled(laneState.inFlight.slice());
+          }
+          if(!stillRelevant())return null;
+        }
         const outputs=interactive?[direct?front:targets[0]]:targets;
         const job=await this.gpu.render(input,tail,{slot,hybrid,canvases:outputs,preferences,storage,current:stillRelevant,forceSurfaceFallback:this.options.forceSurfaceFallback,trace:(stage,detail)=>this.mark(version,stage,slot,detail)});
         if(!job)return null;
-        await job.done;
+        if(interactive&&direct&&laneState){
+          const submitEpoch=this.epoch;
+          const tracked=job.done.then(()=>{},error=>{
+            const failedVersion=String(version);
+            for(const canvas of outputs){
+              if(canvas.dataset.sceneVersion===failedVersion){
+                delete canvas.dataset.sceneVersion;
+                delete canvas.dataset.processingBackend;
+                delete canvas.dataset.presentationBackend;
+              }
+            }
+            if(submitEpoch===this.epoch){
+              this.mark(version,'gpu-interactive-error',slot,{error:String(error?.message||error)});
+              this.options.onInteractiveError?.({slot,version,error,canvases:outputs});
+            }
+          }).finally(()=>{
+            const idx=laneState.inFlight.indexOf(tracked);
+            if(idx>=0)laneState.inFlight.splice(idx,1);
+          });
+          laneState.inFlight.push(tracked);
+        }else{
+          await job.done;
+        }
         if(!stillRelevant())return null;
-        for(const canvas of outputs)Object.assign(canvas.dataset,{sceneVersion:String(version),processingBackend:'scene-webgpu',presentationBackend:'webgpu'});
+        const versionStr=String(version);
+        for(const canvas of outputs)setDataset(canvas,{sceneVersion:versionStr,processingBackend:'scene-webgpu',presentationBackend:'webgpu'});
         // A center-only swap must leave both navigator surfaces in place.
         if(!interactive){
           view.back=view.canvases;
@@ -380,7 +449,7 @@
         if(!stillRelevant())return null;
         if(error.code==='SCENE_PREVIEW_BUDGET'){
           tiled=true;fallbackReason=error.message;
-          if(slot==='fit')this.prefix=null;
+          this.prefixes.delete(slot);
           this.gpu.releaseSlot(slot);
           await this.gpu.drain();
         }else if(['SCENE_OKLAB_GPU_UNSUPPORTED','SCENE_CPU_REQUIRED'].includes(error.code))fallbackReason=error.message;
@@ -422,7 +491,8 @@
         this.cpuSurfaces.set(slot,bytes);
       }else this.cpuSurfaces.delete(slot);
       if(!current())return null;
-      canvases.forEach(c=>{Object.assign(c.dataset,{sceneVersion:String(version),sceneFallback:fallbackReason||this.gpu.reason||(this.options.forceCpuProcessing?'forced CPU processing':'forced CPU'),processingBackend:'scene-cpu',presentationBackend,presentationFallback:displayFallback,requestedColorSpace:requested.colorSpace,requestedToneMapping:requested.mode});});
+      const cpuMeta={sceneVersion:String(version),sceneFallback:fallbackReason||this.gpu.reason||(this.options.forceCpuProcessing?'forced CPU processing':'forced CPU'),processingBackend:'scene-cpu',presentationBackend,presentationFallback:displayFallback,requestedColorSpace:requested.colorSpace,requestedToneMapping:requested.mode};
+      canvases.forEach(c=>setDataset(c,cpuMeta));
       this.retireCanvases(slot);return {canvases,tileStats:result.timings?.tiles,analysis:result.analysis,analysisToken:result.analysisToken,backend:'scene-cpu',presentationBackend,...(displayCapture?{displayCapture}:{}),version,fallback:fallbackReason||this.gpu.reason};
     }
     warmFitSpare(){
@@ -481,7 +551,7 @@
       };
     }
     draftFrame(base,optics=false,edge=optics?192:288){
-      const grid=JSON.stringify([edge,this.gpu.deviceGeneration]);
+      const grid=edge+':'+this.gpu.deviceGeneration;
       // Only a resident draft can be reused. Key its provenance weakly in
       // both directions so a small cached draft cannot retain an old RAW.
       const token=this.tokens.get('draft');
@@ -498,9 +568,9 @@
       const p=this.prefix;
       if(p?.source!==base||!p.inputs?.frame||p.inputs.residual||!p.cards.length||
         !SceneWork.matchesFrame(p.identity,base)||p.cards.length>chain.length||
-        JSON.stringify(p.cards)!==JSON.stringify(chain.slice(0,p.cards.length)))return;
+        SceneWork.structuralKey(p.cards)!==SceneWork.structuralKey(chain.slice(0,p.cards.length)))return;
       const suffix=chain.slice(p.cards.length);
-      const indices=suffix.length===1&&p.inputs.indices&&JSON.stringify(suffix[0].crop)===JSON.stringify(p.crop)
+      const indices=suffix.length===1&&p.inputs.indices&&SceneWork.structuralKey(suffix[0].crop)===SceneWork.structuralKey(p.crop)
         ?p.inputs.indices:undefined;
       return {base:p.inputs.frame,chain:suffix,indices};
     }
@@ -520,14 +590,14 @@
         this.frameIdentities.get(owner.slot)===owner.identity&&SceneWork.matchesFrame(owner.identity,owner.frame));
     }
     // Only this phase needs the caller's GPU lease.
-    async readAnalysis(result,current=()=>true){
+    async readAnalysis(result,current=()=>true,requests=null){
       if(!this.analysisCurrent(result,current))return null;
       if(result.analysisToken!==undefined)return {analysisToken:result.analysisToken};
       if(result.analysis)return {frame:result.analysis};
       const preferences=result.job.effective;
       try{
         const hdr=preferences.previewRange==='extended';
-        const frame=hdr?await this.gpu.analyze(result.job,true):await this.gpu.analyze(result.job);
+        const frame=hdr?await this.gpu.analyze(result.job,true,requests):await this.gpu.analyze(result.job,false,requests);
         if(!frame||!this.analysisCurrent(result,current))return null;
         return hdr?{sceneFrame:frame,preferences}:{frame};
       }catch(error){
@@ -559,15 +629,29 @@
       this.tiledFallbacks++;return output.analysis;
     }
     async analyze(result,requests,current=()=>true){
-      const input=await this.readAnalysis(result,current);
+      const input=await this.readAnalysis(result,current,requests);
       return this.finishAnalysis(input,result,requests,current);
     }
     metrics(){
-      const cached=this.prefix?.inputs;
-      const hybridBytes=cached?[cached.frame===this.prefix.source?null:cached.frame.data,cached.residual,cached.alpha,cached.indices,cached.original]
-        .reduce((n,a)=>n+(a?.byteLength||0),0):0;
+      let hybridBytes=0;
+      for(const entry of this.prefixes.values()){
+        const cached=entry?.inputs;
+        if(!cached)continue;
+        hybridBytes+=[cached.frame===entry.source?null:cached.frame.data,cached.residual,cached.alpha,cached.indices,cached.original]
+          .reduce((n,a)=>n+(a?.byteLength||0),0);
+      }
       return {...this.gpu.metrics(),hybridBytes,tiledFallbacks:this.tiledFallbacks,workerDraftBytes:this.workerMetrics?.workerDraftBytes||0,workerSourceBytes:this.workerMetrics?.workerSourceBytes||0,workerAnalysisBytes:this.workerMetrics?.workerAnalysisBytes||0,cpuActive:this.active?1:0,cpuPending:this.pending.size,previewActive:[...this.lanes.values()].filter(l=>l.active).length,previewPending:[...this.lanes.values()].filter(l=>l.pending).length};}
-    release(){this.idleDetail?.();this.idleDetail=null;this.prefix=null;this.epoch++;for(const lane of this.lanes.values()){this.discard(lane.pending);lane.pending=null;}this.fail(new DOMException('Scene preview cancelled','AbortError'));this.gpu.release();this.retireCanvases();this.frames.clear();this.frameIdentities.clear();this.cpuSurfaces.clear();}
+    releaseDetail(){
+      this.invalidatePrefix('detail');
+      this.frames.delete('detail');
+      this.frameIdentities.delete('detail');
+      this.cpuSurfaces.delete('detail');
+      const token=this.tokens.get('detail');
+      if(token)void this.discardSource('detail',token);
+      if(![...this.gpu.uses].some(u=>u.slot==='detail'))this.gpu.releaseSlot('detail');
+      this.retireCanvases('detail');
+    }
+    release(){this.idleDetail?.();this.idleDetail=null;this.prefixes.clear();this.epoch++;for(const lane of this.lanes.values()){this.discard(lane.pending);lane.pending=null;}this.fail(new DOMException('Scene preview cancelled','AbortError'));this.gpu.release();this.retireCanvases();this.frames.clear();this.frameIdentities.clear();this.cpuSurfaces.clear();}
     dispose(){this.rawFits?.release(true);this.release();this.gpu.dispose();this.views.clear();this.selectionCanvas=this.selectionBack=null;}
   }
   root.ScenePreview=ScenePreview;

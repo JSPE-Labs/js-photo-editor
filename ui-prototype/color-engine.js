@@ -270,7 +270,12 @@
     convert(result);result.space='photo-v1';return result;
   }
   function maskGeometry(frame) {return frame.maskGeometry || {width:frame.width,height:frame.height,crops:[]};}
-  function photoPoint(point,geometry) {for(const item of [...(geometry?.crops || [])].reverse())point=outputToMask(point,item.crop,item.width,item.height);return point;}
+  function photoPoint(point,geometry) {
+    const crops=geometry?.crops;
+    if(!crops||!crops.length)return point;
+    for(let i=crops.length-1;i>=0;i--){const item=crops[i];point=outputToMask(point,item.crop,item.width,item.height);}
+    return point;
+  }
   function photoOutput(point,geometry) {for(const item of geometry?.crops || [])point=maskToOutput(point,item.crop,item.width,item.height);return point;}
   function maskGeometryChain(width,height,settings) {
     const result=[{width,height,crops:[]}];
@@ -392,6 +397,7 @@
     // Missing pivot belongs to saved legacy work; retain its encoded 0.5 midpoint.
     // Only contrast moves this offset, leaving the existing dehaze contribution intact.
     const pivotShift = (.5 - clamp(settings.contrastPivot ?? .5)) * get('contrast') / 100;
+    const previewMaskGeom = previewBand ? maskGeometry(frame) : null;
     const hslScratch = [0, 0, 0], rgbScratch = [0, 0, 0];
     for (let i = 0; i < out.length; i += 4) {
       let r = frame.data[i] / 255, g = frame.data[i + 1] / 255, b = frame.data[i + 2] / 255;
@@ -412,7 +418,7 @@
       const originalH = h, originalS = s, originalL = l;
       if(inputTap){inputTap.add(originalH,originalS,originalL,frame.data[i+3]);continue;}
       if (previewBand) {
-        const spatial = settings.masks?.length ? maskAlpha(settings.masks,(i/4%frame.width+.5)/frame.width,(Math.floor(i/4/frame.width)+.5)/frame.height,frame.width/frame.height,maskGeometry(frame)) : settings.maskScope ? 0 : 1;
+        const spatial = settings.masks?.length ? maskAlpha(settings.masks,(i/4%frame.width+.5)/frame.width,(Math.floor(i/4/frame.width)+.5)/frame.height,frame.width/frame.height,previewMaskGeom) : settings.maskScope ? 0 : 1;
         const alpha = colorMixWeight(previewBand.id,previewOptions,originalH,originalS,originalL) * spatial;
         const strength = alpha ** .65, gray = .2126*r+.7152*g+.0722*b;
         for(let c=0;c<3;c++)out[i+c]=(gray*(1-strength)+previewTint[c]*strength)*255;
@@ -550,10 +556,26 @@
     const p=m.space==='photo-v1'?photoOutput(m,geometry):m;
     return {x:clamp(Math.floor(p.x*size.width),0,size.width-1),y:clamp(Math.floor(p.y*size.height),0,size.height-1)};
   }
+  const maskTrigCache=new WeakMap();
+  function maskTrig(mask,rawAngle){
+    let entry=maskTrigCache.get(mask);
+    if(entry&&Object.is(entry.raw,rawAngle))return entry;
+    const rad=rawAngle*Math.PI/180;
+    entry={raw:rawAngle,cos:Math.cos(rad),sin:Math.sin(rad)};
+    maskTrigCache.set(mask,entry);
+    return entry;
+  }
   function maskValue(mask, x, y, aspect = 1, geometry = null, samples=null) {
-    if(mask.space==='photo-v1'&&geometry){const p=photoPoint({x,y},geometry);x=p.x;y=p.y;aspect=geometry.width/geometry.height;}
+    if(mask.space==='photo-v1'&&geometry){
+      if(geometry.crops&&geometry.crops.length){const p=photoPoint({x,y},geometry);x=p.x;y=p.y;}
+      aspect=geometry.width/geometry.height;
+    }
     let value;
-    if (mask.kind === 'union') value = Math.max(0, ...mask.items.map(item => maskValue(item, x, y, aspect,null,samples)));
+    if (mask.kind === 'union') {
+      value = 0;
+      const items = mask.items;
+      for (let i = 0; i < items.length; i++) value = Math.max(value, maskValue(items[i], x, y, aspect, null, samples));
+    }
     else if(mask.kind==='u-point'){
       const target=samples?.refs.get(mask),lab=samples?.lab;
       const d=Math.hypot((x-mask.x)*aspect,y-mask.y)/mask.radius;
@@ -565,14 +587,14 @@
         similarity(Math.hypot(lab[1]-target[1],lab[2]-target[2]),mask.chromaTolerance??.08);
     }
     else if (mask.kind === 'ellipse') {
-      const angle = (mask.angle || 0) * Math.PI / 180, dx = (x - mask.cx) * aspect, dy = y - mask.cy;
+      const trig = maskTrig(mask, mask.angle || 0), dx = (x - mask.cx) * aspect, dy = y - mask.cy;
       const minimum=mask.version===2?1e-6:.01;
-      const distance = Math.hypot((Math.cos(angle) * dx + Math.sin(angle) * dy) / (Math.max(minimum, mask.rx) * aspect), (-Math.sin(angle) * dx + Math.cos(angle) * dy) / Math.max(minimum, mask.ry));
+      const distance = Math.hypot((trig.cos * dx + trig.sin * dy) / (Math.max(minimum, mask.rx) * aspect), (-trig.sin * dx + trig.cos * dy) / Math.max(minimum, mask.ry));
       const innerScale = ellipseInnerScale(mask);
       value = innerScale === 1 ? (distance <= 1 ? 1 : 0) : 1 - smooth(innerScale, 1, distance);
     } else if (mask.kind === 'linear') {
-      const angle = mask.angle * Math.PI / 180;
-      const d=(x-mask.cx)*aspect*Math.cos(angle)+(y-mask.cy)*Math.sin(angle),half=mask.width*aspect*Number(mask.version===2?mask.feather ?? 1:1)/2;
+      const trig = maskTrig(mask, mask.angle);
+      const d=(x-mask.cx)*aspect*trig.cos+(y-mask.cy)*trig.sin,half=mask.width*aspect*Number(mask.version===2?mask.feather ?? 1:1)/2;
       value=half>0?smooth(-half,half,d):Number(d>=0);
     } else if(mask.kind==='ai-mask'){
       const payload=samples?.aiMattes?.get(mask.payloadRef)||globalThis.JspeAIMaskCache?.get?.(mask.payloadRef);
@@ -591,10 +613,22 @@
         value=Math.max(value,(inner===radius?Number(distance<=radius):1-smooth(inner,radius,distance))*opacity);
       }
     } else value = 0;
-    for(const child of mask.children || []){const a=maskValue(child,x,y,aspect,null,samples);value=child.mode==='subtract'?value*(1-a):Math.max(value,a);}
+    const children = mask.children;
+    if (children && children.length) {
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i], a = maskValue(child, x, y, aspect, null, samples);
+        value = child.mode === 'subtract' ? value * (1 - a) : Math.max(value, a);
+      }
+    }
     return clamp((mask.inverted||mask.invert?1-value:value)*Number(mask.opacity ?? 1));
   }
-  function maskAlpha(masks,x,y,aspect=1,geometry=null,samples=null) {return masks.length?Math.max(...masks.map(mask=>maskValue(mask,x,y,aspect,geometry,samples))):1;}
+  function maskAlpha(masks,x,y,aspect=1,geometry=null,samples=null) {
+    const len=masks.length;
+    if(!len)return 1;
+    let best=maskValue(masks[0],x,y,aspect,geometry,samples);
+    for(let i=1;i<len;i++)best=Math.max(best,maskValue(masks[i],x,y,aspect,geometry,samples));
+    return best;
+  }
   // Legacy recipes omit fit and retain their original mapping. Cover scales the
   // image, not the output rectangle. An affine map's extrema are its corners.
   function cropScale(crop, width, height) {
@@ -686,20 +720,148 @@
     for (let i = 0; i < frame.data.length; i += 4) lines.push([0,1,2].map(c => (frame.data[i + c] / 255).toFixed(7)).join(' '));
     return lines.join('\n') + '\n';
   }
+  // M6 Exact 2.25 MiB Integer HSL Classifier + Rational-Tie Correction Bitmap.
+  // Matches Math.round(rgbToHsl(R/255, G/255, B/255) * last) across all
+  // 16,777,216 RGB8 triples with 0 mismatches for any integer resolution in [2..2048].
+  const hslClassifierCache = new Map();
+  function hslClassifier(resolution) {
+    if (!Number.isInteger(resolution) || resolution < 2 || resolution > 2048) return null;
+    let entry = hslClassifierCache.get(resolution);
+    if (entry) {
+      hslClassifierCache.delete(resolution);
+      hslClassifierCache.set(resolution, entry);
+      return entry;
+    }
+    const last = resolution - 1;
+    const sl = new Uint32Array(65536);
+    for (let M = 0; M < 256; M++) {
+      const fM = M / 255;
+      const row = M << 8;
+      for (let m = 0; m <= M; m++) {
+        const fm = m / 255, d = fM - fm, l = (fM + fm) / 2;
+        const s = d < 1e-9 ? 0 : d / (1 - Math.abs(2 * l - 1));
+        sl[row | m] = (Math.round(s * last) << 16) | Math.round(l * last);
+      }
+    }
+    // Only exact half-integer rational hues (2*last*p + q) % (2*q) === 0 can
+    // differ by -1 under IEEE-754 float64 evaluation of rgbToHsl(R/255,...).
+    const tie = new Uint8Array(1 << 21);
+    for (let D = 1; D < 256; D++) {
+      const q = 6 * D, twoQ = 12 * D, maxM = 255 - D;
+      for (let p = 0; p < q; p++) {
+        const num = 2 * last * p + q;
+        if (num % twoQ !== 0) continue;
+        const intBin = num / twoQ;
+        const sec = Math.floor(p / D), rem = p - sec * D;
+        for (let m = 0; m <= maxM; m++) {
+          const M = m + D;
+          let R, G, B;
+          if (sec === 0) { R = M; G = m + rem; B = m; }
+          else if (sec === 1) { R = M - rem; G = M; B = m; }
+          else if (sec === 2) { R = m; G = M; B = m + rem; }
+          else if (sec === 3) { R = m; G = M - rem; B = M; }
+          else if (sec === 4) { R = m + rem; G = m; B = M; }
+          else { R = M; G = m; B = M - rem; }
+          const r = R / 255, g = G / 255, b = B / 255;
+          const d = M / 255 - m / 255;
+          const h = M === R ? ((g - b) / d + (g < b ? 6 : 0)) / 6
+            : M === G ? ((b - r) / d + 2) / 6
+            : ((r - g) / d + 4) / 6;
+          if (Math.round(h * last) !== intBin) {
+            const rgb24 = (R << 16) | (G << 8) | B;
+            tie[rgb24 >>> 3] |= 1 << (rgb24 & 7);
+          }
+        }
+      }
+    }
+    const rgb = Uint32Array.from({ length: 256 }, (_, v) => Math.round(v / 255 * last));
+    entry = { resolution, last, sl, tie, rgb };
+    if (hslClassifierCache.size >= 2) hslClassifierCache.delete(hslClassifierCache.keys().next().value);
+    hslClassifierCache.set(resolution, entry);
+    return entry;
+  }
+  Object.defineProperty(hslClassifier, 'cacheSize', { get: () => hslClassifierCache.size });
   function histogram(frame, resolution = 256) {
     return histograms(frame, [resolution])[0];
   }
   function histograms(frame, resolutions) {
     if(frame.sceneAnalysis)return globalThis.SceneAnalysis.histograms(frame,resolutions);
-    const sets = resolutions.map(resolution => ({last: resolution - 1, bins: Object.fromEntries(['white', 'r', 'g', 'b', 'h', 's', 'l'].map(key => [key, new Uint32Array(resolution)]))}));
-    for (let i = 0; i < frame.data.length; i += 4) {
-      const r = frame.data[i] / 255, g = frame.data[i + 1] / 255, b = frame.data[i + 2] / 255;
-      const white = (.2126 * frame.data[i] + .7152 * frame.data[i + 1] + .0722 * frame.data[i + 2]) / 255;
-      const [h, s, l] = rgbToHsl(r, g, b);
-      for (const {last, bins} of sets) {
-        bins.r[Math.round(r * last)]++; bins.g[Math.round(g * last)]++; bins.b[Math.round(b * last)]++;
-        bins.white[Math.round(white * last)]++;
-        bins.h[Math.round(h * last)]++; bins.s[Math.round(s * last)]++; bins.l[Math.round(l * last)]++;
+    const data = frame.data, len = data.length;
+    const isByte = data instanceof Uint8ClampedArray || data instanceof Uint8Array;
+    if (isByte && resolutions.length === 1) {
+      const resolution = resolutions[0], last = resolution - 1;
+      const lut = hslClassifier(resolution);
+      if (lut) {
+        const { sl, tie, rgb } = lut;
+        const bins = Object.fromEntries(['white', 'r', 'g', 'b', 'h', 's', 'l'].map(key => [key, new Uint32Array(resolution)]));
+        const bR = bins.r, bG = bins.g, bB = bins.b, bW = bins.white, bH = bins.h, bS = bins.s, bL = bins.l;
+        for (let i = 0; i < len; i += 4) {
+          const R = data[i], G = data[i + 1], B = data[i + 2];
+          bR[rgb[R]]++; bG[rgb[G]]++; bB[rgb[B]]++;
+          bW[Math.round(((.2126 * R + .7152 * G + .0722 * B) / 255) * last)]++;
+          const M = R >= G ? (R >= B ? R : B) : (G >= B ? G : B);
+          const m = R <= G ? (R <= B ? R : B) : (G <= B ? G : B);
+          const D = M - m;
+          const slPacked = sl[(M << 8) | m];
+          bS[slPacked >>> 16]++;
+          bL[slPacked & 0xffff]++;
+          if (D === 0) {
+            bH[0]++;
+          } else {
+            const p = M === R ? G - B + (G < B ? 6 * D : 0) : M === G ? B - R + 2 * D : R - G + 4 * D;
+            const q = 6 * D;
+            const rgb24 = (R << 16) | (G << 8) | B;
+            const hBin = (((2 * last * p + q) / (2 * q)) | 0) - ((tie[rgb24 >>> 3] >>> (rgb24 & 7)) & 1);
+            bH[hBin]++;
+          }
+        }
+        return [bins];
+      }
+    }
+    const uniqueValid = [];
+    if (isByte) {
+      for (let i = 0; i < resolutions.length; i++) {
+        const r = resolutions[i];
+        if (Number.isInteger(r) && r >= 2 && r <= 2048 && !uniqueValid.includes(r)) uniqueValid.push(r);
+      }
+    }
+    // Cap simultaneous LUTs to <= 2 and strictly within integer [2, 2048];
+    // fall back to exact scalar classifier for > 2 distinct resolutions or out-of-range sizes.
+    const useLut = isByte && uniqueValid.length > 0 && uniqueValid.length <= 2 &&
+      resolutions.every(r => Number.isInteger(r) && r >= 2 && r <= 2048);
+    const lutMap = useLut ? new Map(uniqueValid.map(r => [r, hslClassifier(r)])) : null;
+    const sets = resolutions.map(resolution => ({
+      last: resolution - 1,
+      lut: lutMap ? lutMap.get(resolution) : null,
+      bins: Object.fromEntries(['white', 'r', 'g', 'b', 'h', 's', 'l'].map(key => [key, new Uint32Array(resolution)]))
+    }));
+    const hslScratch = [0, 0, 0];
+    for (let i = 0; i < len; i += 4) {
+      const R = data[i], G = data[i + 1], B = data[i + 2];
+      const white = (.2126 * R + .7152 * G + .0722 * B) / 255;
+      if (useLut) {
+        const M = R >= G ? (R >= B ? R : B) : (G >= B ? G : B);
+        const m = R <= G ? (R <= B ? R : B) : (G <= B ? G : B);
+        const D = M - m, slIdx = (M << 8) | m;
+        const p = D === 0 ? 0 : (M === R ? G - B + (G < B ? 6 * D : 0) : M === G ? B - R + 2 * D : R - G + 4 * D);
+        const q = 6 * D, rgb24 = (R << 16) | (G << 8) | B;
+        const tieByte = rgb24 >>> 3, tieBit = rgb24 & 7;
+        for (let j = 0; j < sets.length; j++) {
+          const { last, lut, bins } = sets[j];
+          bins.r[lut.rgb[R]]++; bins.g[lut.rgb[G]]++; bins.b[lut.rgb[B]]++;
+          bins.white[Math.round(white * last)]++;
+          const slPacked = lut.sl[slIdx];
+          bins.s[slPacked >>> 16]++; bins.l[slPacked & 0xffff]++;
+          bins.h[D === 0 ? 0 : (((2 * last * p + q) / (2 * q)) | 0) - ((lut.tie[tieByte] >>> tieBit) & 1)]++;
+        }
+      } else {
+        const r = R / 255, g = G / 255, b = B / 255;
+        const [h, s, l] = rgbToHsl(r, g, b, hslScratch);
+        for (const {last, bins} of sets) {
+          bins.r[Math.round(r * last)]++; bins.g[Math.round(g * last)]++; bins.b[Math.round(b * last)]++;
+          bins.white[Math.round(white * last)]++;
+          bins.h[Math.round(h * last)]++; bins.s[Math.round(s * last)]++; bins.l[Math.round(l * last)]++;
+        }
       }
     }
     return sets.map(set => set.bins);
@@ -856,5 +1018,5 @@
     const scale = Math.min(availableWidth / Math.max(1, width), availableHeight / Math.max(1, height));
     return { width: Math.max(1, width * scale), height: Math.max(1, height * scale), mode: availableWidth / Math.max(1, width) <= availableHeight / Math.max(1, height) ? 'width' : 'height' };
   }
-  return { fx,optics,pinLab,pins,pinPoint,editState, processing, effectiveSettings, normalizeStrength, createMask, maskDisplayName, cloneMask, maskQueue, reidentifyMasks, maskInPhoto, maskGeometry, photoPoint, photoOutput, maskGeometryChain, colorMixBands, defaultColorMix, createColorMixer, colorMixWeight, scalarKeys, curveKeys, wheelNames, createSettings, defaultCurve, wheel, wheelRGB, wheelPosition, setWheelRGB, setWheelTint, sampleCurve, hslToRgb, isNeutral, settingsChain, render, curveInputHistogram, histogram, histograms, waveform, vectorscope, hueDirection, hueAt, scopeScale, waveformOpacity, waveformEndpointColor, waveformMinimumHeight, waveformGeometry, waveformBoundaryRaster, scopeDensity, waveformTicks, histogramHeight, scopeColor, scopeContours, fitPreview, maskValue, maskAlpha, ellipseInnerScale, maskToOutput, outputToMask, cropScale, panCrop, cropFrame, parseCube, sampleLut, assertCube, exportCube, operationSettings };
+  return { fx,optics,pinLab,pins,pinPoint,editState, processing, effectiveSettings, normalizeStrength, createMask, maskDisplayName, cloneMask, maskQueue, reidentifyMasks, maskInPhoto, maskGeometry, photoPoint, photoOutput, maskGeometryChain, colorMixBands, defaultColorMix, createColorMixer, colorMixWeight, scalarKeys, curveKeys, wheelNames, createSettings, defaultCurve, wheel, wheelRGB, wheelPosition, setWheelRGB, setWheelTint, sampleCurve, hslToRgb, isNeutral, settingsChain, render, curveInputHistogram, hslClassifier, histogram, histograms, waveform, vectorscope, hueDirection, hueAt, scopeScale, waveformOpacity, waveformEndpointColor, waveformMinimumHeight, waveformGeometry, waveformBoundaryRaster, scopeDensity, waveformTicks, histogramHeight, scopeColor, scopeContours, fitPreview, maskValue, maskAlpha, ellipseInnerScale, maskToOutput, outputToMask, cropScale, panCrop, cropFrame, parseCube, sampleLut, assertCube, exportCube, operationSettings };
 });

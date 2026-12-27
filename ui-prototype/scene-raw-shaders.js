@@ -4,7 +4,7 @@ function rawShader(normalized){
   return `
 struct Params {
   size:vec4u, // sensor width, height, halo start, halo rows
-  core:vec4u, // output start/rows (fit half: core width/height), Bayer phase, flip
+  core:vec4u, // output start/rows (packed/fit: display or core width/height), Bayer phase, flip (+ optional statsMinY<<4)
   camera:array<vec4f,3>, black:vec4f, white:vec4f, wb:vec4f,
   tile:vec4u // mosaic pitch and base in samples, core left and top in tile
 };
@@ -81,6 +81,9 @@ fn pos(x:vec3f)->vec3f {
  let u=clamp(x*1000.,vec3f(0.),vec3f(1.));return x*u*(2.-u);
 }
 fn recover(q:vec3f,measured:vec3f)->vec3f {
+ if(all(q<vec3f(.85))&&all(q>vec3f(-1024.))&&all(p.wb.xyz>vec3f(0.))&&all(p.wb.xyz<=vec3f(1024.))){
+   return measured+vec3f(0.);
+ }
  let w=smoothstep(vec3f(.85),vec3f(.995),q);
  // Soft sensor ceiling. Use original, untruncated q for all clip evidence.
  let cam=measured-pos((q-.999)*p.wb.xyz);
@@ -135,18 +138,19 @@ fn developColor(t:vec2i)->vec3f {
  let t=vec2i(i32(n%p.size.x),i32(n/p.size.x+p.core.x));
  outputRGB[n]=vec4f(developColor(t),1);
 }
-${normalized?'':fitHalfShader}
+${packedAndFitShader(!normalized)}
 `;
 }
 
-// Only colorFitHalfPass uses this view of binding 2. The first 16 bytes
-// are cleared per stripe and travel in the same copy/map as the pixels.
-const fitHalfShader=`
-struct FitOutput {
+// Packed oriented RGB32F / RGB16F output + pre-storage range/stats reduction,
+// plus legacy colorFitHalfPass and GPU-Fit tile pass with disjoint stats ownership.
+function packedAndFitShader(includeFitHalf){
+  return `
+struct PackedOutput {
   inverseMin:atomic<u32>, high:atomic<u32>, negative:atomic<u32>, aboveOne:atomic<u32>,
-  pixels:array<vec2u>
+  words:array<u32>
 };
-@group(0) @binding(2) var<storage,read_write> fitOut:FitOutput;
+@group(0) @binding(2) var<storage,read_write> packedOut:PackedOutput;
 var<workgroup> partials:array<vec4u,128>;
 
 // Integer RNE avoids implementation-dependent half conversion and flushing.
@@ -169,26 +173,103 @@ fn ordered(v:f32)->u32 {
  let b=bitcast<u32>(v);
  return select(b^0x80000000u,~b,b>=0x80000000u);
 }
+fn sampleStats(v:vec3f)->vec4u {
+ let k=vec3u(ordered(v.r),ordered(v.g),ordered(v.b));
+ let neg=select(vec3u(0u),vec3u(1u),k<vec3u(0x7fffffffu));
+ let over=select(vec3u(0u),vec3u(1u),k>vec3u(0xbf800000u));
+ return vec4u(~min(k.x,min(k.y,k.z)),max(k.x,max(k.y,k.z)),
+              neg.x+neg.y+neg.z,over.x+over.y+over.z);
+}
+fn displayToSensor(outX:u32,outY:u32,dispW:u32,dispH:u32,flip:u32)->vec2i {
+ let swap=flip>=4u;
+ let coreW=select(dispW,dispH,swap);
+ let coreH=select(dispH,dispW,swap);
+ let fx=select(outX,outY,swap);
+ let fy=select(outY,outX,swap);
+ let cx=select(fx,coreW-1u-fx,(flip&1u)!=0u);
+ let cy=select(fy,coreH-1u-fy,(flip&2u)!=0u);
+ return vec2i(p.tile.zw+vec2u(cx,cy));
+}
+fn reduceStatsPacked(lane:u32,stats:vec4u) {
+ partials[lane]=stats;
+ for(var step=64u;step>0u;step=step>>1u){
+   workgroupBarrier();
+   if(lane<step){
+     let a=partials[lane];let b=partials[lane+step];
+     partials[lane]=vec4u(max(a.xy,b.xy),a.zw+b.zw);
+   }
+ }
+ if(lane==0u){
+   let s=partials[0];
+   atomicMax(&packedOut.inverseMin,s.x);atomicMax(&packedOut.high,s.y);
+   atomicAdd(&packedOut.negative,s.z);atomicAdd(&packedOut.aboveOne,s.w);
+ }
+}
+@compute @workgroup_size(128) fn colorPackedF32Pass(
+ @builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
+ let n=id.x;
+ let dispW=p.core.x;let dispH=p.core.y;let flip=p.core.w&7u;
+ let total=dispW*dispH;
+ var stats=vec4u(0u);
+ if(n<total){
+   let v=developColor(displayToSensor(n%dispW,n/dispW,dispW,dispH,flip));
+   let at=n*3u;
+   packedOut.words[at]=bitcast<u32>(v.r);
+   packedOut.words[at+1u]=bitcast<u32>(v.g);
+   packedOut.words[at+2u]=bitcast<u32>(v.b);
+   stats=sampleStats(v);
+ }
+ reduceStatsPacked(lane,stats);
+}
+@compute @workgroup_size(128) fn colorPackedF16Pass(
+ @builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
+ let pair=id.x;
+ let dispW=p.core.x;let dispH=p.core.y;let flip=p.core.w&7u;
+ let total=dispW*dispH;
+ let pairs=(total+1u)>>1u;
+ var stats=vec4u(0u);
+ if(pair<pairs){
+   let idxA=pair*2u;
+   let vA=developColor(displayToSensor(idxA%dispW,idxA/dispW,dispW,dispH,flip));
+   let aR=f32ToHalfRne(vA.r);let aG=f32ToHalfRne(vA.g);let aB=f32ToHalfRne(vA.b);
+   stats=sampleStats(vA);
+   var bR=0u;var bG=0u;var bB=0u;
+   let idxB=idxA+1u;
+   if(idxB<total){
+     let vB=developColor(displayToSensor(idxB%dispW,idxB/dispW,dispW,dispH,flip));
+     bR=f32ToHalfRne(vB.r);bG=f32ToHalfRne(vB.g);bB=f32ToHalfRne(vB.b);
+     let sB=sampleStats(vB);
+     stats=vec4u(max(stats.xy,sB.xy),stats.zw+sB.zw);
+   }
+   let at=pair*3u;
+   packedOut.words[at]=aR|(aG<<16u);
+   packedOut.words[at+1u]=aB|(bR<<16u);
+   packedOut.words[at+2u]=bG|(bB<<16u);
+ }
+ reduceStatsPacked(lane,stats);
+}
+${includeFitHalf?`
+struct FitOutput {
+  inverseMin:atomic<u32>, high:atomic<u32>, negative:atomic<u32>, aboveOne:atomic<u32>,
+  pixels:array<vec2u>
+};
+@group(0) @binding(2) var<storage,read_write> fitOut:FitOutput;
 @compute @workgroup_size(128) fn colorFitHalfPass(
  @builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
  let n=id.x;
- let w=p.core.x;let h=p.core.y;let flip=p.core.w;
+ let w=p.core.x;let h=p.core.y;let flip=p.core.w&7u;let statsMinY=p.core.w>>4u;
  var stats=vec4u(0u);
  if(n<w*h){
    let x=n%w;let y=n/w;
    let v=developColor(vec2i(p.tile.zw+vec2u(x,y)));
    let dx=select(x,w-1u-x,(flip&1u)!=0u);
    let dy=select(y,h-1u-y,(flip&2u)!=0u);
+   let dispY=select(dy,dx,flip>=4u);
    let dst=select(dy*w+dx,dx*h+dy,flip>=4u);
    fitOut.pixels[dst]=vec2u(f32ToHalfRne(v.r)|(f32ToHalfRne(v.g)<<16u),f32ToHalfRne(v.b));
-
-   // NaNs and infinities sort outside the finite interval. Both signs of
-   // zero are distinct for extrema but neither increments the negative count.
-   let k=vec3u(ordered(v.r),ordered(v.g),ordered(v.b));
-   let neg=select(vec3u(0u),vec3u(1u),k<vec3u(0x7fffffffu));
-   let over=select(vec3u(0u),vec3u(1u),k>vec3u(0xbf800000u));
-   stats=vec4u(~min(k.x,min(k.y,k.z)),max(k.x,max(k.y,k.z)),
-               neg.x+neg.y+neg.z,over.x+over.y+over.z);
+   if(dispY>=statsMinY){
+     stats=sampleStats(v);
+   }
  }
  partials[lane]=stats;
  for(var step=64u;step>0u;step=step>>1u){
@@ -203,6 +284,211 @@ fn ordered(v:f32)->u32 {
    atomicMax(&fitOut.inverseMin,s.x);atomicMax(&fitOut.high,s.y);
    atomicAdd(&fitOut.negative,s.z);atomicAdd(&fitOut.aboveOne,s.w);
  }
+}
+`:''}
+`;
+}
+
+// GPU Area-Box Fit Downscale shader (exact integer 2^-24 accumulation for f16 horizontal
+// pass + block-floating-point 64-bit integer accumulation for vertical pass, outputting
+// tightly packed RGB32F Fit rows = ~23 MB total readback at 102MP!).
+export const sceneFitReduceShader=`
+struct FitParams {
+  dim:vec4u,    // fitW, stripeSrcRows, fitSliceRows, srcDisplayW
+  origin:vec4u, // srcY0, fitY0, reserved, reserved
+  invX:vec4f,   // i0 (12-bit), i1 (12-bit), i2 (24-bit), reserved  (1 / sx)
+  invY:vec4f,   // i0 (12-bit), i1 (12-bit), i2 (24-bit), reserved  (1 / sy)
+};
+struct Span {
+  first:u32,
+  last:u32,
+  leftQ:u32,    // Q26 (round(left * 2^26)) for both horizontal and vertical axes
+  rightQ:u32,   // Q26 (round(right * 2^26)) for both horizontal and vertical axes
+};
+@group(0) @binding(0) var<storage,read> srcBuf:array<u32>;
+@group(0) @binding(1) var<storage,read> spans:array<Span>;
+@group(0) @binding(2) var<storage,read_write> dstBuf:array<u32>;
+@group(0) @binding(3) var<uniform> fp:FitParams;
+
+fn i64FromI32(v:i32)->vec2u {
+  return vec2u(bitcast<u32>(v),select(0u,0xffffffffu,v<0));
+}
+fn i64Add(a:vec2u,b:vec2u)->vec2u {
+  let lo=a.x+b.x;
+  let carry=select(0u,1u,lo<a.x);
+  return vec2u(lo,a.y+b.y+carry);
+}
+fn i64MulI32U32(a:i32,b:u32)->vec2u {
+  let neg=a<0;
+  let ua=select(u32(a),u32(-a),neg);
+  let a0=ua&0xffffu;let a1=ua>>16u;
+  let b0=b&0xffffu;let b1=b>>16u;
+  let p00=a0*b0;let p01=a0*b1;let p10=a1*b0;let p11=a1*b1;
+  let mid1=(p00>>16u)+(p01&0xffffu)+(p10&0xffffu);
+  let lo=(p00&0xffffu)|((mid1&0xffffu)<<16u);
+  let hi=p11+(p01>>16u)+(p10>>16u)+(mid1>>16u);
+  if(!neg||(lo==0u&&hi==0u)){return vec2u(lo,hi);}
+  let nlo=(~lo)+1u;
+  return vec2u(nlo,(~hi)+select(0u,1u,nlo==0u));
+}
+fn i64Shl(a:vec2u,shift:u32)->vec2u {
+  return vec2u(a.x<<shift,(a.y<<shift)|(a.x>>(32u-shift)));
+}
+// Exact 3-limb (12+12+24 bit) product of signed i64 * pre-split inv(i0, i1, i2) * 2^expBias
+fn i64ScaleToF32(v:vec2u,inv:vec4f,expBias:i32)->f32 {
+  let neg=(v.y&0x80000000u)!=0u;
+  var lo=v.x;var hi=v.y;
+  if(neg){lo=(~lo)+1u;hi=(~hi)+select(0u,1u,lo==0u);}
+  if(hi==0u&&lo==0u){return 0.0;}
+  var top24:u32;var rem24:u32;var expShift:i32;
+  if(hi!=0u){
+    let lz=countLeadingZeros(hi);
+    let top32=select((hi<<lz)|(lo>>(32u-lz)),hi,lz==0u);
+    top24=top32>>8u;
+    expShift=i32(32u-lz)+8;
+    let remHi=top32&0xffu;
+    let remLo=select(lo<<lz,lo,lz==0u);
+    rem24=(remHi<<16u)|(remLo>>16u);
+  }else{
+    let lz=countLeadingZeros(lo);
+    let top32=lo<<lz;
+    top24=top32>>8u;
+    expShift=8-i32(lz);
+    rem24=(top32&0xffu)<<16u;
+  }
+  let n0=ldexp(f32(top24>>12u),expShift+12+expBias);
+  let n1=ldexp(f32(top24&0xfffu),expShift+expBias);
+  let n2=ldexp(f32(rem24),expShift-24+expBias);
+  let pHi=n0*inv.x;
+  let pMid=n0*inv.y+n1*inv.x;
+  let pLo=n0*inv.z+n1*inv.y+n2*inv.x;
+  let mag=pHi+(pMid+pLo);
+  return select(mag,-mag,neg);
+}
+// Exact conversion of finite binary16 in [-64, 64] to signed i32 (units of 2^-24).
+// Values with |v| > 64 are caught by the 16B stats header and replayed in wide mode.
+fn halfToFixed24(h:u32)->i32 {
+  let exp=(h>>10u)&31u;
+  if(exp>21u){return 0;}
+  let mant=h&1023u;
+  var mag:u32;
+  if(exp==0u){mag=mant;}
+  else{mag=(1024u|mant)<<(exp-1u);}
+  return select(i32(mag),-i32(mag),(h&0x8000u)!=0u);
+}
+
+// Pass 3: Horizontal exact integer area reduction from fitOut (u16 RGB+pad after 16B header)
+// to horizOut (tightly packed f32 RGB, fitW * stripeSrcRows * 3 u32s).
+// Uses Q26 weights so up to 64 samples of +-64.0 fit safely inside signed 64-bit (<= 2^62).
+@compute @workgroup_size(16,8) fn fitHorizPass(@builtin(global_invocation_id) id:vec3u){
+  let ox=id.x;let sy=id.y;
+  let fitW=fp.dim.x;let srcRows=fp.dim.y;let srcW=fp.dim.w;
+  if(ox>=fitW||sy>=srcRows){return;}
+  let sp=spans[ox];
+  let rowBase=4u+sy*srcW*2u; // +4 u32 skips 16B FitOutput stats header!
+  let p0=rowBase+sp.first*2u;
+  let w0=srcBuf[p0];let w1=srcBuf[p0+1u];
+  var accR=i64MulI32U32(halfToFixed24(w0&0xffffu),sp.leftQ);
+  var accG=i64MulI32U32(halfToFixed24(w0>>16u),sp.leftQ);
+  var accB=i64MulI32U32(halfToFixed24(w1&0xffffu),sp.leftQ);
+
+  var intR=vec2u(0u);var intG=vec2u(0u);var intB=vec2u(0u);
+  for(var i=sp.first+1u;i<sp.last;i++){
+    let pi=rowBase+i*2u;
+    let a=srcBuf[pi];let b=srcBuf[pi+1u];
+    intR=i64Add(intR,i64FromI32(halfToFixed24(a&0xffffu)));
+    intG=i64Add(intG,i64FromI32(halfToFixed24(a>>16u)));
+    intB=i64Add(intB,i64FromI32(halfToFixed24(b&0xffffu)));
+  }
+  accR=i64Add(accR,i64Shl(intR,26u));
+  accG=i64Add(accG,i64Shl(intG,26u));
+  accB=i64Add(accB,i64Shl(intB,26u));
+
+  if(sp.last>sp.first){
+    let pl=rowBase+sp.last*2u;
+    let wl0=srcBuf[pl];let wl1=srcBuf[pl+1u];
+    accR=i64Add(accR,i64MulI32U32(halfToFixed24(wl0&0xffffu),sp.rightQ));
+    accG=i64Add(accG,i64MulI32U32(halfToFixed24(wl0>>16u),sp.rightQ));
+    accB=i64Add(accB,i64MulI32U32(halfToFixed24(wl1&0xffffu),sp.rightQ));
+  }
+  let dst=(sy*fitW+ox)*3u;
+  dstBuf[dst]=bitcast<u32>(i64ScaleToF32(accR,fp.invX,-50));
+  dstBuf[dst+1u]=bitcast<u32>(i64ScaleToF32(accG,fp.invX,-50));
+  dstBuf[dst+2u]=bitcast<u32>(i64ScaleToF32(accB,fp.invX,-50));
+}
+
+fn f32BitsToBlockFixed(bits:u32,maxExp:u32)->i32 {
+  let a=bits&0x7fffffffu;
+  if(a==0u){return 0;}
+  let exp=a>>23u;
+  var q29:u32;
+  if(maxExp==0u){
+    // All inputs in span are subnormal (exp==0): scale is 2^-149; shift left by 6 -> 2^-155
+    q29=(a&0x7fffffu)<<6u;
+  }else if(exp==0u){
+    let shift=maxExp-1u;
+    if(shift>=30u){q29=0u;}
+    else{q29=((a&0x7fffffu)<<6u)>>shift;}
+  }else{
+    let shift=maxExp-exp;
+    if(shift>=30u){q29=0u;}
+    else{q29=(((a&0x7fffffu)|0x800000u)<<6u)>>shift;}
+  }
+  return select(i32(q29),-i32(q29),(bits&0x80000000u)!=0u);
+}
+
+// Pass 4: Vertical exact block-floating-point 64-bit integer area reduction from
+// horizOut (f32 RGB) to packed RGB32F Fit tile (fitW * fitSliceRows * 3 u32s).
+@compute @workgroup_size(16,8) fn fitVertPass(@builtin(global_invocation_id) id:vec3u){
+  let ox=id.x;let localOy=id.y;
+  let fitW=fp.dim.x;let sliceOy=fp.dim.z;
+  if(ox>=fitW||localOy>=sliceOy){return;}
+  let oy=fp.origin.y+localOy;
+  let srcY0=fp.origin.x;
+  let sp=spans[oy];
+  let fy=sp.first-srcY0;
+  let ly=sp.last-srcY0;
+
+  var maxExp=vec3u(0u);
+  for(var iy=fy;iy<=ly;iy++){
+    let idx=(iy*fitW+ox)*3u;
+    let br=(srcBuf[idx]>>23u)&0xffu;
+    let bg=(srcBuf[idx+1u]>>23u)&0xffu;
+    let bb=(srcBuf[idx+2u]>>23u)&0xffu;
+    maxExp=max(maxExp,vec3u(br,bg,bb));
+  }
+
+  let idx0=(fy*fitW+ox)*3u;
+  var accR=i64MulI32U32(f32BitsToBlockFixed(srcBuf[idx0],maxExp.x),sp.leftQ);
+  var accG=i64MulI32U32(f32BitsToBlockFixed(srcBuf[idx0+1u],maxExp.y),sp.leftQ);
+  var accB=i64MulI32U32(f32BitsToBlockFixed(srcBuf[idx0+2u],maxExp.z),sp.leftQ);
+
+  var intR=vec2u(0u);var intG=vec2u(0u);var intB=vec2u(0u);
+  for(var iy=fy+1u;iy<ly;iy++){
+    let idx=(iy*fitW+ox)*3u;
+    intR=i64Add(intR,i64FromI32(f32BitsToBlockFixed(srcBuf[idx],maxExp.x)));
+    intG=i64Add(intG,i64FromI32(f32BitsToBlockFixed(srcBuf[idx+1u],maxExp.y)));
+    intB=i64Add(intB,i64FromI32(f32BitsToBlockFixed(srcBuf[idx+2u],maxExp.z)));
+  }
+  accR=i64Add(accR,i64Shl(intR,26u));
+  accG=i64Add(accG,i64Shl(intG,26u));
+  accB=i64Add(accB,i64Shl(intB,26u));
+
+  if(ly>fy){
+    let idxL=(ly*fitW+ox)*3u;
+    accR=i64Add(accR,i64MulI32U32(f32BitsToBlockFixed(srcBuf[idxL],maxExp.x),sp.rightQ));
+    accG=i64Add(accG,i64MulI32U32(f32BitsToBlockFixed(srcBuf[idxL+1u],maxExp.y),sp.rightQ));
+    accB=i64Add(accB,i64MulI32U32(f32BitsToBlockFixed(srcBuf[idxL+2u],maxExp.z),sp.rightQ));
+  }
+
+  let biasR=select(i32(maxExp.x)-127-29-26,-155-26,maxExp.x==0u);
+  let biasG=select(i32(maxExp.y)-127-29-26,-155-26,maxExp.y==0u);
+  let biasB=select(i32(maxExp.z)-127-29-26,-155-26,maxExp.z==0u);
+
+  let dst=(localOy*fitW+ox)*3u;
+  dstBuf[dst]=bitcast<u32>(i64ScaleToF32(accR,fp.invY,biasR));
+  dstBuf[dst+1u]=bitcast<u32>(i64ScaleToF32(accG,fp.invY,biasG));
+  dstBuf[dst+2u]=bitcast<u32>(i64ScaleToF32(accB,fp.invY,biasB));
 }
 `;
 

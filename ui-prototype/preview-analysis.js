@@ -10,15 +10,19 @@
     // The level function is monotone. Reuse the value only where both
     // ends round to the same bin, evaluating boundary pixels exactly.
     const lookup = Uint16Array.from({length:255*32+2}, (_,i) => level(i/32));
+    const histLast = resolution - 1;
+    const histLookup = Uint16Array.from({length:255*32+2}, (_,i) => Math.round((i / 32) / 255 * histLast));
     const {width,height,data} = frame;
     const offsets = Uint32Array.from({length:width}, (_,x) => Math.floor(x * columns / width) * levels);
+    const hR = hist.r, hG = hist.g, hB = hist.b, hW = hist.white;
+    const cR = channels.r, cG = channels.g, cB = channels.b, cW = channels.white;
     for (let y=0, i=0; y<height; y++) for (let x=0; x<width; x++, i+=4) {
       const r=data[i], g=data[i+1], b=data[i+2], white=.2126*r+.7152*g+.0722*b, offset=offsets[x];
-      hist.r[rgb[r]]++; hist.g[rgb[g]]++; hist.b[rgb[b]]++;
-      hist.white[Math.round(white / 255 * (resolution - 1))]++;
-      channels.r[offset+wave[r]]++; channels.g[offset+wave[g]]++; channels.b[offset+wave[b]]++;
       const at = Math.floor(white * 32);
-      channels.white[offset + (lookup[at] === lookup[at+1] ? lookup[at] : level(white))]++;
+      hR[rgb[r]]++; hG[rgb[g]]++; hB[rgb[b]]++;
+      hW[histLookup[at] === histLookup[at+1] ? histLookup[at] : Math.round(white / 255 * histLast)]++;
+      cR[offset+wave[r]]++; cG[offset+wave[g]]++; cB[offset+wave[b]]++;
+      cW[offset + (lookup[at] === lookup[at+1] ? lookup[at] : level(white))]++;
     }
     frame.prepared.hist[resolution] = hist;
     return {width:columns,height:levels,scale,channels,bitDepth:8,sourceMaximum:255};
@@ -31,7 +35,8 @@
       await new Promise(resolve=>setTimeout(resolve,0));
       last=performance.now();
     };
-    const analysis = {width:frame.width, height:frame.height, data:new Uint8ClampedArray(frame.data), prepared:{hist:{},scopes:{}},...(frame.sceneAnalysis?{sceneAnalysis:frame.sceneAnalysis}:{}),analysisOf:frame.analysisOf};
+    const analysisData = (frame.owned === true && frame.data instanceof Uint8ClampedArray) ? frame.data : new Uint8ClampedArray(frame.data);
+    const analysis = {width:frame.width, height:frame.height, data:analysisData, prepared:{hist:{},scopes:{}},...(frame.sceneAnalysis?{sceneAnalysis:frame.sceneAnalysis}:{}),analysisOf:frame.analysisOf};
     const scan=(kind,...args)=>root.SceneAnalysis.scan(kind,analysis,args,cancelled,checkpoint);
     const resolutions = [...new Set(requests.filter(r=>r.kind==='hist').map(r=>r.resolution))];
     let remainingBytes = 64 * 1024 * 1024;
