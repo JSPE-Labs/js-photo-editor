@@ -15,8 +15,10 @@ class GpuController {
     if(activeTool!=='basic'||this.ui.bottomTool!=='curves')return t('engine.gpu.editingToolRequiresCpuFrame.reason', null, 'editing tool requires CPU frame');
     const reason=this.backend.supports(base,settings);if(reason)return reason;
     if(this.ui.scopes.some(s=>s.type!=='waveform'))return t('engine.gpu.vectorscopeUsesWorker.reason', null, 'vectorscope uses Worker');
+    if(this.ui.scopes.some(s=>s.mode==='parade'))return t('engine.gpu.paradeUsesWorker.reason', null, 'parade uses Worker');
     if(this.ui.scopes.length>3)return t('engine.gpu.moreThanThreeWaveformPanels.reason', null, 'more than three waveform panels');
     for(const card of (this.ui.scopePane||document).querySelectorAll('.scope-card')){
+      if(card.dataset.mode==='parade')return t('engine.gpu.paradeUsesWorker.reason', null, 'parade uses Worker');
       const dpr=card.ownerDocument.defaultView.devicePixelRatio||1;
       const target=this.entries.get(card)?.host||card.querySelector('canvas');
       this.ui.ensureWaveformSpace?.(card,target);

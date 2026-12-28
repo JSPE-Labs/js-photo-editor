@@ -118,6 +118,69 @@
       if(typeof s.filmStock!=='string'||!s.filmStock.trim()||s.filmStock.length>100)invalid('filmStock');
       for(const key of ['filmOpacity','filmGrain'])if(!Number.isFinite(s[key])||s[key]<0||s[key]>100)invalid(key);
     }
+    const extent=s[Symbol.for('jspe.scene.effectScale')]||1;
+    if(s.curveWarps!==undefined){
+      const Q=globalThis.SceneCurves||(typeof module==='object'&&module.exports?require('./scene-curves.js'):null);
+      if(Q?.validateWarps){Q.validateWarps(s.curveWarps,extent);}
+      else{
+        if(!Array.isArray(s.curveWarps)||s.curveWarps.length>128)invalid('curveWarps');
+        const scale=Number.isFinite(extent)&&extent>=1?extent:1;
+        const maxAbsA=Math.min(.5,.25*scale)+1e-12,maxBudget=Math.min(2,scale)+1e-9,budget=[0,0,0];
+        for(const op of s.curveWarps){
+          if(!op||typeof op!=='object'||Array.isArray(op))invalid('curveWarps');
+          if(!['shared','r','g','b'].includes(op.target)||!['contrast','lift'].includes(op.kind))invalid('curveWarps');
+          if(!Number.isFinite(op.p)||op.p<1/256-1e-12||op.p>255/256+1e-12)invalid('curveWarps');
+          if(!Number.isFinite(op.a)||Math.abs(op.a)>maxAbsA)invalid('curveWarps');
+          if(op.enabled!==undefined&&typeof op.enabled!=='boolean')invalid('curveWarps');
+          if(op.enabled===false)continue;
+          const absA=Math.abs(op.a);
+          if(op.target==='shared'){budget[0]+=absA;budget[1]+=absA;budget[2]+=absA;}
+          else budget[['r','g','b'].indexOf(op.target)]+=absA;
+        }
+        if(budget.some(v=>v>maxBudget))invalid('curveWarps');
+      }
+    }
+    if(s.curveWarpPrefix!==undefined){
+      const Q=globalThis.SceneCurves||(typeof module==='object'&&module.exports?require('./scene-curves.js'):null);
+      if(Q?.validateWarpPrefix){Q.validateWarpPrefix(s.curveWarpPrefix);}
+      else{
+        checkObject(s.curveWarpPrefix,'curveWarpPrefix');
+        for(const key of Object.keys(s.curveWarpPrefix)){
+          if(!['r','g','b'].includes(key))invalid('curveWarpPrefix');
+          const pts=s.curveWarpPrefix[key];
+          if(pts===undefined)continue;
+          if(!Array.isArray(pts)||pts.length<2||pts.length>32)invalid('curveWarpPrefix');
+          for(let i=0;i<pts.length;i++){
+            const p=pts[i];
+            if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y)||p.x<0||p.x>1||p.y<0||p.y>1)invalid('curveWarpPrefix');
+            if(i&&(p.x-pts[i-1].x<.002-Number.EPSILON||!(p.y>pts[i-1].y)))invalid('curveWarpPrefix');
+          }
+          if(pts[0].x!==0||pts[0].y!==0||pts.at(-1).x!==1||pts.at(-1).y!==1)invalid('curveWarpPrefix');
+        }
+      }
+    }
+    if(s.vectorNodes!==undefined){
+      const O=globalThis.SceneColor?.oklab;
+      if(O?.validateVectorNodes){O.validateVectorNodes(s.vectorNodes,extent);}
+      else{
+        if(!Array.isArray(s.vectorNodes)||s.vectorNodes.length>16)invalid('vectorNodes');
+        const scale=Number.isFinite(extent)&&extent>=1?extent:1;
+        const maxDH=Math.min(.5,.25*scale)+1e-12,maxDS=Math.min(2,1*scale)+1e-12,maxDL=Math.min(6,3*scale)+1e-12;
+        for(const n of s.vectorNodes){
+          if(!n||typeof n!=='object'||Array.isArray(n))invalid('vectorNodes');
+          if(n.id!==undefined&&typeof n.id!=='string')invalid('vectorNodes');
+          if(n.enabled!==undefined&&typeof n.enabled!=='boolean')invalid('vectorNodes');
+          if(!Number.isFinite(n.h)||n.h<0||n.h>=1)invalid('vectorNodes');
+          if(!Number.isFinite(n.s)||n.s<4/29-1e-12||n.s>1-2**-10+1e-12)invalid('vectorNodes');
+          const beta=n.beta===undefined?1/12:n.beta,gamma=n.gamma===undefined?.22:n.gamma;
+          if(!Number.isFinite(beta)||beta<1/64-1e-12||beta>.25+1e-12)invalid('vectorNodes');
+          if(!Number.isFinite(gamma)||gamma<1/64-1e-12||gamma>.5+1e-12)invalid('vectorNodes');
+          if(!Number.isFinite(n.dH)||Math.abs(n.dH)>maxDH)invalid('vectorNodes');
+          if(!Number.isFinite(n.dS)||Math.abs(n.dS)>maxDS)invalid('vectorNodes');
+          if(!Number.isFinite(n.dL)||Math.abs(n.dL)>maxDL)invalid('vectorNodes');
+        }
+      }
+    }
   }
   function assertCardType(step){
     if((step.type==='film-simulation')!==Object.hasOwn(step.settings,'filmStock'))invalid('film-simulation');
@@ -191,17 +254,125 @@
     for (const key of scalarKeys) out[key] = Number(settings[key] || 0)*amount;
     const scene=settings.processingModel==='scene-dwg-v1',keys=scene?Object.keys(settings.curves||{}):curveKeys;
     out.curves = Object.fromEntries(keys.map(key => [key,key==="hhRange"?settings.curves[key]:(settings.curves?.[key] || defaultCurve(key)).map(p => {const neutral=(scene?['master','r','g','b','luma']:['master','r','g','b']).includes(key)?p.x:.5;return {...(scene?p:{}),x:p.x,y:neutral+(p.y-neutral)*amount};})]));
+    if (settings.curveWarps) out.curveWarps = settings.curveWarps.map(op => ({ ...op, a: Number(op.a || 0) * amount }));
+    if (settings.curveWarpPrefix) {
+      if (amount === 0) {
+        delete out.curveWarpPrefix;
+      } else {
+        const Q = globalThis.SceneCurves || (typeof module === 'object' && module.exports ? require('./scene-curves.js') : null);
+        if (typeof Q?.scaleWarpPrefix !== 'function') {
+          throw Object.assign(Error(t('engine.color.curveRange.error', null, 'SceneCurves.scaleWarpPrefix unavailable')), { code: 'SCENE_CURVE_UNAVAILABLE' });
+        }
+        const scaled = Q.scaleWarpPrefix(settings.curveWarpPrefix, amount);
+        if (scaled) out.curveWarpPrefix = scaled;
+        else delete out.curveWarpPrefix;
+      }
+    }
+    if (settings.vectorNodes) out.vectorNodes = settings.vectorNodes.map(n => ({ ...n, dH: Number(n.dH || 0) * amount, dS: Number(n.dS || 0) * amount, dL: Number(n.dL || 0) * amount }));
     out.wheels = (settings.wheels || []).map(w => scene&&w.kind==='linear-dwg-offset-v2'?{...w,rgbOffset:w.rgbOffset.map(v=>v*amount)}:{...w,...Object.fromEntries(['strength','r','g','b','brightness'].map(key => [key,Number(w[key] || 0)*amount]))});
     out.colorMixer = Object.fromEntries(Object.entries(settings.colorMixer || {}).map(([id,w]) => [id,{...w,...Object.fromEntries(['hue','saturation','luminance'].map(key => [key,Number(w[key] || 0)*amount]))}]));
     return out;
   }
   function normalizeStrength(settings) {
-    const next=effectiveSettings(settings),outside=(v,lo,hi)=>!Number.isFinite(v)||v<lo-1e-9||v>hi+1e-9;
+    let next;
+    try { next = effectiveSettings(settings); }
+    catch { return {ok:false,reason:t('engine.color.curveRange.error', null, '커브 환산값이 0..1 범위를 넘습니다. 효과 강도를 낮춰 주세요.')}; }
+    const outside=(v,lo,hi)=>!Number.isFinite(v)||v<lo-1e-9||v>hi+1e-9;
     for (const key of scalarKeys) if (outside(Number(next[key] || 0),key==='exposure'?-5:-100,key==='exposure'?5:100)) return {ok:false,reason:t('engine.color.scalarRange.error', { field: key }, '{field} 환산값이 편집 범위를 넘습니다. 효과 강도를 낮춰 주세요.')};
     if (Object.values(next.curves || {}).some(points=>Array.isArray(points)&&points.some(p=>outside(p.y,0,1)))) return {ok:false,reason:t('engine.color.curveRange.error', null, '커브 환산값이 0..1 범위를 넘습니다. 효과 강도를 낮춰 주세요.')};
     if ((next.wheels || []).some(w=>w.kind==='linear-dwg-offset-v2'?w.rgbOffset.some(v=>!Number.isFinite(v)||!Number.isFinite(Math.fround(v))):['strength','r','g','b','brightness'].some(k=>outside(Number(w[k] || 0),k==='strength'?0:-100,100)))) return {ok:false,reason:t('engine.color.wheelRange.error', null, '컬러 휠 환산값이 편집 범위를 넘습니다.')};
     if (Object.values(next.colorMixer || {}).some(w=>['hue','saturation','luminance'].some(k=>outside(Number(w[k] || 0),-100,100)))) return {ok:false,reason:t('engine.color.mixerRange.error', null, '색상 조정 환산값이 편집 범위를 넘습니다.')};
-    for (const key of [...scalarKeys,'curves','wheels','colorMixer']) if(next[key]!==undefined)settings[key]=next[key];
+    if ((next.vectorNodes || []).some(n => outside(Number(n.dH || 0), -.25, .25) || outside(Number(n.dS || 0), -1, 1) || outside(Number(n.dL || 0), -3, 3))) return {ok:false,reason:t('engine.color.mixerRange.error', null, '색상 조정 환산값이 편집 범위를 넘습니다.')};
+    if (next.curveWarps || next.curveWarpPrefix) {
+      const Q = globalThis.SceneCurves || (typeof module === 'object' && module.exports ? require('./scene-curves.js') : null);
+      if (!Q?.validateWarpPrefix || !Q?.appendWarp || !Q?.validateWarps || !Q?.rollupWarpsToPrefix || !Q?.evalWarpChannel) {
+        return {ok:false,reason:t('engine.color.curveRange.error', null, '커브 환산값이 편집 범위를 넘습니다. 효과 강도를 낮춰 주세요.')};
+      }
+      if (next.curveWarpPrefix) {
+        try { Q.validateWarpPrefix(next.curveWarpPrefix); }
+        catch { return {ok:false,reason:t('engine.color.curveRange.error', null, '커브 환산값이 0..1 범위를 넘습니다. 효과 강도를 낮춰 주세요.')}; }
+      }
+      if (next.curveWarps) {
+        for (const op of next.curveWarps) {
+          if (outside(Number(op.a || 0), -.25, .25)) return {ok:false,reason:t('engine.color.curveRange.error', null, '커브 환산값이 편집 범위를 넘습니다. 효과 강도를 낮춰 주세요.')};
+        }
+        try {
+          const rawScaledWarps = next.curveWarps;
+          const rawScaledPrefix = next.curveWarpPrefix ? structuredClone(next.curveWarpPrefix) : undefined;
+          let accWarps = [];
+          let accPrefix = rawScaledPrefix ? structuredClone(rawScaledPrefix) : undefined;
+          const disabledWarps = [];
+          let vanishedActive = false;
+          let offGridActive = false;
+          let totalRolled = 0;
+          for (const op of rawScaledWarps) {
+            if (op.enabled === false) {
+              const p = Math.min(255 / 256, Math.max(1 / 256, Math.round(op.p * 65536) / 65536));
+              let a = Math.min(.25, Math.max(-.25, Math.round(Number(op.a || 0) * 1024) / 1024));
+              if (a === 0) a = 0;
+              if (accWarps.length < Q.maxWarps) accWarps.push({ target: op.target, kind: op.kind, p, a, enabled: false });
+              if (disabledWarps.length < Q.maxWarps) disabledWarps.push({ target: op.target, kind: op.kind, p, a, enabled: false });
+              continue;
+            }
+            const rawA = Number(op.a || 0);
+            const quantA = Math.min(.25, Math.max(-.25, Math.round(rawA * 1024) / 1024));
+            if (rawA !== 0 && quantA === 0) vanishedActive = true;
+            if (rawA !== 0 && Math.abs(rawA - quantA) > 1e-12) offGridActive = true;
+            const res = Q.appendWarp(accWarps, accPrefix, op, { coalesceDeltaP: 0 });
+            accWarps = res.warps;
+            accPrefix = res.prefix;
+            totalRolled += res.rolledUp || 0;
+          }
+          // Eliminate directional rounding asymmetry and half-tick erasure/doubling for ALL
+          // amplitudes: whenever any active scaled op falls off the canonical 1/1024 grid
+          // or quantization drifts beyond tolerance, fold the exact scaled composed curve
+          // symmetrically into curveWarpPrefix.
+          const activeRaw = rawScaledWarps.filter(op => op && op.enabled !== false && Number(op.a || 0) !== 0);
+          if (activeRaw.length) {
+            let needsFold = offGridActive || vanishedActive;
+            if (!needsFold) {
+              let maxQuantErr = 0;
+              const sampleGrid = [];
+              for (let i = 1; i < 512; i++) sampleGrid.push(i / 512);
+              for (const op of activeRaw) sampleGrid.push(op.p);
+              for (const ch of ['r', 'g', 'b']) {
+                const chPoints = sampleGrid.slice();
+                const prefPts = rawScaledPrefix?.[ch];
+                if (Array.isArray(prefPts)) {
+                  for (let i = 1; i < prefPts.length - 1; i++) {
+                    chPoints.push(prefPts[i].x, .5 * (prefPts[i - 1].x + prefPts[i].x));
+                  }
+                }
+                for (let i = 0; i < chPoints.length; i++) {
+                  const u = chPoints[i];
+                  const exactY = Q.evalWarpChannel(rawScaledWarps, ch, u, 1, rawScaledPrefix);
+                  const quantY = Q.evalWarpChannel(accWarps, ch, u, 1, accPrefix);
+                  maxQuantErr = Math.max(maxQuantErr, Math.abs(exactY - quantY));
+                }
+              }
+              if ((totalRolled === 0 && maxQuantErr > 1e-7) || maxQuantErr > 5e-4) needsFold = true;
+            }
+            if (needsFold) {
+              const foldedPrefix = Q.rollupWarpsToPrefix(rawScaledPrefix, rawScaledWarps);
+              if (foldedPrefix) Q.validateWarpPrefix(foldedPrefix);
+              accWarps = disabledWarps;
+              accPrefix = foldedPrefix;
+            }
+          }
+          Q.validateWarps(accWarps, 1);
+          if (accPrefix) Q.validateWarpPrefix(accPrefix);
+          next.curveWarps = accWarps;
+          if (accPrefix) next.curveWarpPrefix = accPrefix;
+          else delete next.curveWarpPrefix;
+        } catch {
+          return {ok:false,reason:t('engine.color.curveRange.error', null, '커브 환산값이 편집 범위를 넘습니다. 효과 강도를 낮춰 주세요.')};
+        }
+      }
+    }
+    for (const key of [...scalarKeys,'curves','curveWarps','curveWarpPrefix','vectorNodes','wheels','colorMixer']) {
+      if (next[key] !== undefined) settings[key] = next[key];
+      else if (key === 'curveWarpPrefix') delete settings.curveWarpPrefix;
+    }
     settings.lutMix=Number(next.lutMix ?? 1);settings.effectStrength=100;return {ok:true};
   }
   const maskNames = new Map([['linear','선형'],['ellipse','방사형'],['brush','브러쉬'],['group','마스크'],['sky','하늘']]);
@@ -321,6 +492,9 @@
     if (scalarKeys.some(key => Number(settings[key] || 0) !== 0)) return false;
     if ((settings.wheels || []).some(item => item.blend !== 0 && ['strength','r','g','b','brightness'].some(key => Number(item[key] || 0) !== 0))) return false;
     if (Object.values(settings.colorMixer || {}).some(item => item.blend !== 0 && ['hue','luminance','saturation'].some(key => Number(item[key] || 0) !== 0))) return false;
+    if ((settings.curveWarps || []).some(op => op && op.enabled !== false && Number(op.a || 0) !== 0)) return false;
+    if (settings.curveWarpPrefix && ['r', 'g', 'b'].some(ch => Array.isArray(settings.curveWarpPrefix[ch]) && settings.curveWarpPrefix[ch].some(p => Math.abs(p.y - p.x) > 1e-9))) return false;
+    if ((settings.vectorNodes || []).some(n => n && n.enabled !== false && (Number(n.dH || 0) !== 0 || Number(n.dS || 0) !== 0 || Number(n.dL || 0) !== 0))) return false;
     return curveKeys.every(key => (settings.curves?.[key] || defaultCurve(key)).every(point => Math.abs(point.y - (['master', 'r', 'g', 'b'].includes(key) ? point.x : .5)) < 1e-9));
   }
   function wheelWeight(id, l, balance, range) {

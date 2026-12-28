@@ -211,21 +211,22 @@
   ]
 };
   fixture.cases.push({settings:{wheelModel:'scene-linear-dwg-rgb-wheels-v2',wheels:[{id:'global',kind:'linear-dwg-offset-v2',rgbOffset:[.25,-.5,1],blend:100,balance:0}]},input:[0,0,0,1,.18,.18,.18,.7,-.3,1.2,.4,1,16,8,4,1],expected:[.25,-.5,1,1,.43,-.32,1.18,.7,-.05,.7,1.4,1,16.25,7.5,5,1]});
+  fixture.cases.push({settings:{vectorNodes:[{id:'probe-warm',h:.08,s:.42,beta:.125,gamma:.3,dH:.06,dS:.35,dL:.8},{id:'probe-cool',h:.48,s:.38,beta:.15,gamma:.35,dH:-.05,dS:-.25,dL:-.6},{id:'probe-seam',h:.99,s:.5,beta:.125,gamma:.35,dH:.04,dS:.2,dL:.4}]},input:fixture.cases[0].input.slice(),expected:[20.696694888705043,7.439653307654325,5.589016358832068,1,4.599690917283198,6.538361621454481,3.3743865214030944,1,4.041676300916098,9.252194217478948,10.62411523660069,1,-0.3000000119209294,1.2000000476837163,0.4000000059604653,1,-0.18000000715255726,-0.18000000715255732,-0.18000000715255723,1,18.52384637682304,9.308793081338953,3.9132325549998863,1,9.999999939225244e-9,-1.9999999878450528e-8,2.9999998929497584e-8,1,0,0,0,1,0.18000000715255726,0.18000000715255732,0.18000000715255723,1]});
   function freeze(value){if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}return value;}
   async function run(gpu,{timeoutMs=2000,forceFailure=false}={}){
     const started=performance.now(),checks=[],population=fixture.primitive.expected.length+fixture.cases.reduce((n,c)=>n+c.expected.length,0);
     gpu.stats.probeRuns++;const resources=[],allocate=(bytes,usage)=>{const b=gpu.buffer(bytes,usage);resources.push(b);return b;};let timer;
     const core=(async()=>{
       const maxBytes=Math.max(fixture.primitive.input.length,...fixture.cases.map(c=>c.input.length))*4;
-      const source=allocate(maxBytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),output=allocate(maxBytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),uniform=allocate(240,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST),curves=allocate(5120,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),color=allocate(6896,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);
-      const upload=(buffer,data)=>{gpu.device.queue.writeBuffer(buffer,0,data);gpu.stats.probeUploadBytes+=data.byteLength;};upload(curves,new Float32Array(1280));let last=null;
+      const source=allocate(maxBytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),output=allocate(maxBytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),uniform=allocate(240,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST),curves=allocate(10256,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),color=allocate(7424,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);
+      const upload=(buffer,data)=>{gpu.device.queue.writeBuffer(buffer,0,data);gpu.stats.probeUploadBytes+=data.byteLength;};upload(curves,new Float32Array(2564));let last=null;
       const jobs=[{...fixture.primitive,settings:fixture.cases[0].settings,primitive:true},...fixture.cases];
       for(const job of jobs){const prepared=SceneColor.oklab.prepare({processingModel:SceneColor.model,...job.settings}),values=Float32Array.from(job.input),count=values.length/4;upload(source,values);if(prepared!==last){upload(color,prepared.packed);last=prepared;}
         gpu.parameters(uniform,count,1,null,{matrix:[[1,0,0],[0,1,0],[0,0,1]]},prepared,-1,job.primitive?1:0);gpu.stats.probeUploadBytes+=240;
         const encoder=gpu.device.createCommandEncoder();gpu.pass(encoder,source,output,uniform,{input:'f32',output:'f32',oklab:prepared},count,curves,color);gpu.device.queue.submit([encoder.finish()]);gpu.stats.probeDispatches++;
         const actual=new Float32Array(await gpu.read(output,values.byteLength));gpu.stats.probeReadbackBytes+=values.byteLength;let outside=0,maxError=0;
         for(let i=0;i<actual.length;i++){const error=Math.abs(actual[i]-job.expected[i]);maxError=Math.max(maxError,error);if(!Number.isFinite(actual[i])||error>2e-6+2e-5*Math.abs(job.expected[i]))outside++;}
-        checks.push({kind:job.primitive?'normalized-fma-two-sum':job.settings.wheelModel?'wheel-output':'oklab-output',population:actual.length,GREEN:actual.length-outside,RED:outside,uninspected:0,maxError});
+        checks.push({kind:job.primitive?'normalized-fma-two-sum':job.settings.vectorNodes?'vector-nodes-output':job.settings.wheelModel?'wheel-output':'oklab-output',population:actual.length,GREEN:actual.length-outside,RED:outside,uninspected:0,maxError});
       }
     })().finally(()=>gpu.retire(resources));
     let reason='';try{await Promise.race([core,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Oklab GPU precision probe timeout')),timeoutMs);})]);if(checks.some(c=>c.RED))reason='Oklab GPU precision probe mismatch';if(forceFailure)reason='Forced Oklab GPU precision probe rejection';if(gpu.failed||gpu.disposed)reason='Oklab GPU device lost during precision probe';}catch(error){reason=String(error.message||error);}finally{clearTimeout(timer);}

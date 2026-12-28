@@ -2,6 +2,7 @@
   'use strict';
   const model='scene-oklab-color-v1',keys=Object.freeze(['hh','hs','hl','ls','ss','sl']);
   const bands=Object.freeze(['red','orange','yellow','green','aqua','blue','purple','magenta']);
+  const maxVectorNodes=16,minVectorS=4/29,maxVectorS=1-2**-10,defaultBeta=1/12,defaultGamma=.22;
   const A=[[.4122214708,.5363325363,.0514459929],[.2119034982,.6806995451,.1073969566],[.0883024619,.2817188376,.6299787005]];
   const B=[[.2104542553,.7936177850,-.0040720468],[1.9779984951,-2.4285922050,.4505937099],[.0259040371,.7827717662,-.8086757660]];
   const f=Math.fround,tau=f(2*Math.PI),grey=f(Math.cbrt(.18)),limit=3.4028234663852886e38;
@@ -153,27 +154,62 @@
     const swatches=[[1,0,0],[1,.5,0],[1,1,0],[0,1,0],[0,1,1],[0,0,1],[.5,0,1],[1,0,1]];
     const anchors=Object.freeze(swatches.map(rgb=>{const lms=A.map(row=>row.reduce((n,v,i)=>n+v*decode(rgb[i]),0)).map(Math.cbrt),lab=B.map(row=>row.reduce((n,v,i)=>n+v*lms[i],0));return f(((Math.atan2(lab[2],lab[1])*180/Math.PI)%360+360)%360);}));
     const cache=new Map(),boundsCache=new WeakMap();
+    function validateVectorNodes(nodes,extent=1){
+      if(nodes===undefined)return false;
+      if(!Array.isArray(nodes)||nodes.length>maxVectorNodes)fail('Invalid vector nodes');
+      const scale=Number.isFinite(extent)&&extent>=1?extent:1;
+      const maxDH=Math.min(.5,.25*scale)+1e-12,maxDS=Math.min(2,1*scale)+1e-12,maxDL=Math.min(6,3*scale)+1e-12;
+      let active=false;
+      for(let i=0;i<nodes.length;i++){
+        const n=nodes[i];
+        if(!n||typeof n!=='object'||Array.isArray(n))fail('Invalid vector node');
+        if(n.id!==undefined&&typeof n.id!=='string')fail('Invalid vector node id');
+        if(n.enabled!==undefined&&typeof n.enabled!=='boolean')fail('Invalid vector node enabled');
+        if(!Number.isFinite(n.h)||n.h<0||n.h>=1)fail('Invalid vector node hue');
+        if(!Number.isFinite(n.s)||n.s<minVectorS-1e-12||n.s>maxVectorS+1e-12)fail('Invalid vector node saturation');
+        const beta=n.beta===undefined?defaultBeta:n.beta,gamma=n.gamma===undefined?defaultGamma:n.gamma;
+        if(!Number.isFinite(beta)||beta<1/64-1e-12||beta>.25+1e-12)fail('Invalid vector node beta');
+        if(!Number.isFinite(gamma)||gamma<1/64-1e-12||gamma>.5+1e-12)fail('Invalid vector node gamma');
+        if(!Number.isFinite(n.dH)||Math.abs(n.dH)>maxDH)fail('Invalid vector node dH');
+        if(!Number.isFinite(n.dS)||Math.abs(n.dS)>maxDS)fail('Invalid vector node dS');
+        if(!Number.isFinite(n.dL)||Math.abs(n.dL)>maxDL)fail('Invalid vector node dL');
+        if(n.enabled!==false&&(n.dH!==0||n.dS!==0||n.dL!==0))active=true;
+      }
+      return active;
+    }
     function validate(s){
       if(s.oklabModel!==undefined&&s.oklabModel!==model)fail('Unknown Oklab model');
-      for(const key of ['saturation','vibrance'])if(s[key]!==undefined&&(!Number.isFinite(s[key])||Math.abs(s[key])>100*(s[Symbol.for('jspe.scene.effectScale')]||1)))fail('Invalid '+key);
+      const extent=s[Symbol.for('jspe.scene.effectScale')]||1;
+      for(const key of ['saturation','vibrance'])if(s[key]!==undefined&&(!Number.isFinite(s[key])||Math.abs(s[key])>100*extent))fail('Invalid '+key);
       if(s.curves!==undefined&&(!s.curves||typeof s.curves!=='object'||Array.isArray(s.curves)))fail('Invalid curves');
       if(s.curves?.hhRange!==undefined&&![60,180].includes(s.curves.hhRange))fail('Invalid hue range');
       let active=!!(s.saturation||s.vibrance);
-      for(const key of keys){const points=s.curves?.[key]===undefined?flat():s.curves[key];Q.validatePoints(points,key,s[Symbol.for('jspe.scene.effectScale')]||1);if(key[0]==='h'&&points[0].y!==points.at(-1).y)fail('Hue curve endpoints must match');active ||= !neutral(points);}
+      for(const key of keys){const points=s.curves?.[key]===undefined?flat():s.curves[key];Q.validatePoints(points,key,extent);if(key[0]==='h'&&points[0].y!==points.at(-1).y)fail('Hue curve endpoints must match');active ||= !neutral(points);}
       if(s.colorMixer!==undefined&&(!s.colorMixer||typeof s.colorMixer!=='object'||Array.isArray(s.colorMixer)))fail('Invalid mixer');
       for(const key of Object.keys(s.colorMixer||{}))if(!bands.includes(key))fail('Unknown mixer band');
       for(const key of bands){const band=s.colorMixer?.[key]===undefined?{}:s.colorMixer[key];if(!band||typeof band!=='object'||Array.isArray(band))fail('Invalid mixer band');
         for(const name of Object.keys(band))if(!['hue','saturation','luminance','range','blend'].includes(name))fail('Unknown mixer parameter');
-        for(const name of ['hue','saturation','luminance']){const v=band[name]===undefined?0:band[name];if(!Number.isFinite(v)||Math.abs(v)>100*(s[Symbol.for('jspe.scene.effectScale')]||1))fail('Invalid mixer '+name);active ||= v!==0;}
+        for(const name of ['hue','saturation','luminance']){const v=band[name]===undefined?0:band[name];if(!Number.isFinite(v)||Math.abs(v)>100*extent)fail('Invalid mixer '+name);active ||= v!==0;}
         for(const [name,low,high,fallback]of [['range',15,180,90],['blend',0,100,100]]){const v=band[name]===undefined?fallback:band[name];if(!Number.isFinite(v)||v<low||v>high)fail('Invalid mixer '+name);}
-      }return active;
+      }
+      active = validateVectorNodes(s.vectorNodes,extent) || active;
+      return active;
     }
     function prepare(s,{selection=false}={}){
       const active=validate(s),wheel=Wheel.prepare(s);if(!active&&!selection&&!wheel)return null;
       const values=bands.map((key,i)=>{const b=s.colorMixer?.[key]||{};return [anchors[i],f((b.hue??0)/100),f((b.saturation??0)/100),f((b.luminance??0)/100),f((b.range??90)/2),f((b.blend??100)/100)];});
-      const points=keys.map(k=>s.curves?.[k]??flat()),id=JSON.stringify([s.saturation??0,s.vibrance??0,values,points,s.curves?.hhRange])+(wheel?'|'+wheel.key:'');
+      const vectorNodes=[];
+      for(const n of s.vectorNodes||[]){
+        if(n.enabled===false)continue;
+        const dH=f(n.dH),dS=f(n.dS),dL=f(n.dL);
+        if(dH===0&&dS===0&&dL===0)continue;
+        const beta=n.beta===undefined?defaultBeta:n.beta,gamma=n.gamma===undefined?defaultGamma:n.gamma;
+        vectorNodes.push(Object.freeze({h:f(n.h),s:f(n.s),invBeta:f(1/beta),invGamma:f(1/gamma),dH,dS,dL}));
+      }
+      const hasVector=vectorNodes.length>0;
+      const points=keys.map(k=>s.curves?.[k]??flat()),id=JSON.stringify([s.saturation??0,s.vibrance??0,values,points,s.curves?.hhRange,vectorNodes])+(wheel?'|'+wheel.key:'');
       if(cache.has(id)){const hit=cache.get(id);cache.delete(id);cache.set(id,hit);return hit;}
-      const prepared=points.map((p,i)=>Q.prepareCurve(p,keys[i],{periodic:i<3,extent:s[Symbol.for('jspe.scene.effectScale')]||1})),packed=new Float32Array((wheel?431:413)*4);
+      const prepared=points.map((p,i)=>Q.prepareCurve(p,keys[i],{periodic:i<3,extent:s[Symbol.for('jspe.scene.effectScale')]||1})),packed=new Float32Array((hasVector?464:wheel?431:413)*4);
       packed.set([f((s.saturation??0)/100),f((s.vibrance??0)/100),active?1:0,wheel?1:0]);
       [forward,labMatrix,inverseLab,back].forEach((m,k)=>m.forEach((row,i)=>packed.set(row,(1+k*3+i)*4)));
       values.forEach((v,i)=>{packed.set(v.slice(0,4),(13+i*2)*4);packed.set(v.slice(4),(14+i*2)*4);});
@@ -181,10 +217,17 @@
       const hhDivisor=s.curves?.hhRange===180?1:3;
       packed[29*4+3]=hhDivisor;
       if(wheel)packed.set(wheel.packed,413*4);
+      if(hasVector){
+        packed.set([vectorNodes.length,0,0,0],431*4);
+        vectorNodes.forEach((n,i)=>{
+          packed.set([n.h,n.s,n.invBeta,n.invGamma],(432+i*2)*4);
+          packed.set([n.dH,n.dS,n.dL,0],(433+i*2)*4);
+        });
+      }
       const curveMask=points.reduce((mask,p,i)=>neutral(p)?mask:mask|(1<<i),0);
       const hasMixer=values.some(v=>v[1]||v[2]||v[3]);
-      const flags=curveMask|(hasMixer?64:0)|(packed[0]||packed[1]?128:0)|(wheel?256:0);
-      const value=Object.freeze({model,hhDivisor,active,flags,...(wheel?{wheel}:{}),saturation:f((s.saturation??0)/100),vibrance:f((s.vibrance??0)/100),curves:Object.freeze(prepared),bands:Object.freeze(values.map(Object.freeze)),packed});
+      const flags=curveMask|(hasMixer?64:0)|(packed[0]||packed[1]?128:0)|(wheel?256:0)|(hasVector?512:0);
+      const value=Object.freeze({model,hhDivisor,active,flags,...(wheel?{wheel}:{}),...(hasVector?{vectorNodes:Object.freeze(vectorNodes)}:{}),saturation:f((s.saturation??0)/100),vibrance:f((s.vibrance??0)/100),curves:Object.freeze(prepared),bands:Object.freeze(values.map(Object.freeze)),packed});
       if(cache.size>=64)cache.delete(cache.keys().next().value);cache.set(id,value);return value;
     }
     function toLab(rgb){const pairs=forward.map(row=>preciseRoot(preciseDot(row,rgb))),high=pairs.map(p=>p[0]),low=pairs.map(p=>p[1]);return labMatrix.map(row=>{const sum=preciseDot(row,high);return f(sum[0]+f(sum[1]+dot(row,low)));});}
@@ -209,11 +252,51 @@
     }
     const weights=(p,c)=>weightData(p,c).alpha;
     function selection(p,r,g,b){const input=stage(p,[r,g,b]);return {input,...weightData(p,input)};}
+    function applyVectorNodesTo(nodes,L,a,b,out){
+      const C=hypot(a,b),rho=Math.max(Math.abs(L),f02);
+      if(C===0){out[0]=L;out[1]=a;out[2]=b;return out;}
+      const xS=fraction(C,f(f(.25)*rho));
+      const minXS=f(minVectorS);
+      if(xS<minXS){out[0]=L;out[1]=a;out[2]=b;return out;}
+      const G=smooth(minXS,f(2*minVectorS),xS);
+      if(G===0){out[0]=L;out[1]=a;out[2]=b;return out;}
+      const h=wrap(f(Math.atan2(b,a)/tau));
+      let sumK=0,sumH=0,sumS=0,sumL=0;
+      for(let i=0;i<nodes.length;i++){
+        const n=nodes[i];
+        const d=Math.abs(f(h-n.h)),dh=Math.min(d,f(1-d));
+        const th=f(dh*n.invBeta),ts=f(Math.abs(f(xS-n.s))*n.invGamma);
+        let ph=0,ps=0;
+        if(th<1){const qh=f(1-f(th*th));ph=f(qh*qh);}
+        if(ts<1){const qs=f(1-f(ts*ts));ps=f(qs*qs);}
+        const K=f(ph*ps);
+        sumK=f(sumK+K);sumH=f(sumH+f(K*n.dH));sumS=f(sumS+f(K*n.dS));sumL=f(sumL+f(K*n.dL));
+      }
+      if(sumK===0){out[0]=L;out[1]=a;out[2]=b;return out;}
+      const scaleW=f(G/Math.max(1,sumK));
+      const theta=Math.max(f(-.5),Math.min(f(.5),f(sumH*scaleW)));
+      const sigma=Math.max(f(-2),Math.min(f(2),f(sumS*scaleW)));
+      const e=Math.max(f(-6),Math.min(f(6),f(sumL*scaleW)));
+      const e6=f(e/6),psi=Math.max(0,Math.min(1,f(f(e6*e6)*smooth(f(.25),f(.75),xS))));
+      const e3=f(e/3),lGain=Math.max(f(.25),Math.min(f(4),f(2**e3)));
+      const cGain=Math.max(f(.03125),Math.min(f(16),f(2**f(f(e3+sigma)-psi))));
+      out[0]=f(L*lGain);
+      if(theta===0){
+        out[1]=f(a*cGain);out[2]=f(b*cGain);
+      }else{
+        const angle=f(theta*tau),cosT=Math.max(-1,Math.min(1,f(Math.cos(angle)))),sinT=Math.max(-1,Math.min(1,f(Math.sin(angle))));
+        const ra=f(f(a*cosT)-f(b*sinT)),rb=f(f(a*sinT)+f(b*cosT));
+        out[1]=f(ra*cGain);out[2]=f(rb*cGain);
+      }
+      return out;
+    }
     function apply(p,r,g,b){
       const {input:c,raw,den}=selection(p,r,g,b);let h=0,s=0,l=0;raw.forEach((a,i)=>{h=f(h+f(a*p.bands[i][1]));s=f(s+f(a*p.bands[i][2]));l=f(l+f(a*p.bands[i][3]));});h=f(h/den);s=f(s/den);l=f(l/den);
       const hue=wrap(f(c.h+f(h/6))),chroma=f(c.C*f(1+s)),light=f(c.L*f(2**f(l/3))),angle=f(hue*tau);
       const ab=c.dh===0&&h===0?[f(c.a*f(1+s)),f(c.b*f(1+s))]:[f(chroma*f(Math.cos(angle))),f(chroma*f(Math.sin(angle)))];
-      const result=!p.active&&p.wheel?.hasRGB&&!p.wheel.hasLegacy?[r,g,b].map(f):fromLab(p.wheel?Wheel.apply(p.wheel,c.wheelX,[light,...ab]):[light,...ab]);if(p.wheel?.hasRGB)Wheel.addRGB(p.wheel,c.wheelX,result);
+      let lab=p.wheel?Wheel.apply(p.wheel,c.wheelX,[light,...ab]):[light,...ab];
+      if(p.vectorNodes&&!(p.saturation===-1&&!p.wheel))lab=applyVectorNodesTo(p.vectorNodes,lab[0],lab[1],lab[2],[0,0,0]);
+      const result=!p.active&&p.wheel?.hasRGB&&!p.wheel.hasLegacy?[r,g,b].map(f):fromLab(lab);if(p.wheel?.hasRGB)Wheel.addRGB(p.wheel,c.wheelX,result);
       // D65 matrix roundoff must not turn a monochrome edit into one-code tints.
       if(p.saturation===-1&&!p.wheel)result[0]=result[2]=result[1];
       if(!result.every(Number.isFinite))throw Object.assign(Error('Oklab output exceeds f32'),{code:'SCENE_RANGE'});return result;
@@ -327,6 +410,10 @@
           Wheel.applyTo(p.wheel,wheelX,L,a,bLab,lab);
           L=lab[0];a=lab[1];bLab=lab[2];
         }
+        if(p.vectorNodes&&!(p.saturation===-1&&!p.wheel)){
+          applyVectorNodesTo(p.vectorNodes,L,a,bLab,lab);
+          L=lab[0];a=lab[1];bLab=lab[2];
+        }
         if(wheelOnly&&p.wheel?.hasRGB&&!p.wheel.hasLegacy){out[offset]=r;out[offset+1]=g;out[offset+2]=b;}else fromLabInto(L,a,bLab,out,offset);if(p.wheel?.hasRGB)Wheel.addRGB(p.wheel,wheelX,out,out,offset,offset);
         if(p.saturation===-1&&!p.wheel)out[offset]=out[offset+2]=out[offset+1];
         if(!Number.isFinite(out[offset])||!Number.isFinite(out[offset+1])||!Number.isFinite(out[offset+2]))throw Object.assign(Error('Oklab output exceeds f32'),{code:'SCENE_RANGE'});
@@ -338,12 +425,26 @@
       const cached=boundsCache.get(p);if(cached?.has(maximum))return cached.get(maximum);if(!p.active&&p.wheel?.hasRGB&&!p.wheel.hasLegacy)return Object.freeze({maximum:finite((maximum+p.wheel.rgbMaximum)*(1+2**-20)),method:'linear-dwg-offset-analytic-v2'});
       const rowBound=(m,v)=>m.map(row=>finite(row.reduce((sum,a,i)=>sum+Math.abs(a)*v[i],0)*(1+2**-20)));
       const lms=rowBound(forward,[maximum,maximum,maximum]).map(v=>Math.cbrt(v)),lab=rowBound(labMatrix,lms),chroma=finite(Math.hypot(lab[1],lab[2]));
-      const range=p.curves.map(q=>Q.interval(q,0,1)),global=(1+p.saturation)*(1+Math.max(0,p.vibrance));
-      const curveGain=Math.max(1,2*range[1].high)*(2*range[3].high)*(2*range[4].high);
-      const mixerGain=1+Math.max(0,...p.bands.map(b=>b[2]));let cmax=finite(chroma*global*curveGain*mixerGain);
-      const de=Math.max(0,2*(range[2].high-.5))+2*(range[5].high-.5)+Math.max(0,...p.bands.map(b=>b[3])),lmax=finite(lab[0]*2**(de/3));
-      const levels=p.wheel?Wheel.bound(p.wheel,lmax,cmax):null,finalL=levels?levels.L:lmax; if(levels)cmax=levels.C;
-      const cube=rowBound(inverseLab,[finalL,cmax,cmax]).map(v=>finite(v*v*v)),out=rowBound(back,cube),result=Object.freeze({maximum:finite(Math.max(...out)*1.001+2e-6+(p.wheel?.rgbMaximum||0)),method:p.wheel?'oklab-wheels-analytic-gains-v1':'oklab-absolute-matrix-analytic-gains-v1',chromaGain:global*curveGain*mixerGain,lightnessGain:2**(de/3)*(levels?2**(levels.emax/3):1),...(levels?{wheelBound:levels}:{})});
+      const range=p.curves.map(q=>Q.interval(q,0,1)),global=Math.abs(1+p.saturation)*Math.max(1,Math.abs(1+p.vibrance));
+      const curveGain=Math.max(1,2*Math.max(0,range[1].high))*Math.max(0,2*range[3].high)*Math.max(0,2*range[4].high);
+      const mixerGain=Math.max(1,...p.bands.map(b=>Math.abs(1+b[2])));let cmax=finite(Math.max(0,chroma*global*curveGain*mixerGain));
+      const de=Math.max(0,2*(range[2].high-.5))+2*(range[5].high-.5)+Math.max(0,...p.bands.map(b=>b[3])),lmax=finite(Math.max(0,lab[0])*2**(de/3));
+      const levels=p.wheel?Wheel.bound(p.wheel,lmax,cmax):null;let finalL=Math.max(0,levels?levels.L:lmax); if(levels)cmax=Math.max(0,levels.C);
+      let vecLGain=1,vecCGain=1;
+      if(p.vectorNodes?.length){
+        finite(cmax*Math.SQRT2);
+        finite(cmax+.25*Math.max(finalL,.02));
+        let eMax=0,cExpMax=0;
+        for(const n of p.vectorNodes){
+          if(n.dL>eMax)eMax=n.dL;
+          const ce=n.dL/3+n.dS;if(ce>cExpMax)cExpMax=ce;
+        }
+        vecLGain=Math.min(4,2**(Math.min(6,eMax)/3));
+        vecCGain=Math.min(16,2**Math.min(4,cExpMax));
+        finalL=finite(Math.max(0,finalL*vecLGain*(1+2**-20)));
+        cmax=finite(Math.max(0,cmax*vecCGain*(1+2**-20)));
+      }
+      const cube=rowBound(inverseLab,[finalL,cmax,cmax]).map(v=>finite(v*v*v)),out=rowBound(back,cube),result=Object.freeze({maximum:finite(Math.max(...out)*1.001+2e-6+(p.wheel?.rgbMaximum||0)),method:p.vectorNodes?.length?(p.wheel?'oklab-wheels-vector-analytic-gains-v1':'oklab-vector-analytic-gains-v1'):p.wheel?'oklab-wheels-analytic-gains-v1':'oklab-absolute-matrix-analytic-gains-v1',chromaGain:global*curveGain*mixerGain*vecCGain,lightnessGain:2**(de/3)*(levels?2**(levels.emax/3):1)*vecLGain,...(levels?{wheelBound:levels}:{})});
       const map=cached||new Map();if(map.size>=8)map.delete(map.keys().next().value);map.set(maximum,result);boundsCache.set(p,map);return result;
     }
     // Only the plot uses this scale. Recipes and shader coefficients stay in degrees.
@@ -373,7 +474,7 @@
       }
     });
     function curve(points,key){if(!keys.includes(key))fail('Unknown Oklab curve');return Q.prepareCurve(points??flat(),key,{periodic:key[0]==='h'});}
-    return {hueAxis,model,keys,bands,anchors,flat,neutral,validate,prepare,apply,createCpuKernel,bound,toLab,fromLab,toLabInto,fromLabInto,createLabTransforms,coordinates,inputCoordinates,createInputAxis,stage,weights,selection,curve,sample,matrices:{forward,lab:labMatrix,inverseLab,back}};
+    return {hueAxis,model,keys,bands,anchors,maxVectorNodes,flat,neutral,validate,validateVectorNodes,prepare,apply,createCpuKernel,bound,toLab,fromLab,toLabInto,fromLabInto,createLabTransforms,coordinates,inputCoordinates,createInputAxis,stage,weights,selection,curve,sample,matrices:{forward,lab:labMatrix,inverseLab,back}};
   }
   return {create};
 });

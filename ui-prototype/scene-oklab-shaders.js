@@ -155,7 +155,7 @@
     return clamp(fma(q,v,b.y),0.0,1.0);
   }
   struct OkStage{lch:vec3f,ab:vec2f,dh:f32,wheelX:f32,inputGate:f32};
-  fn okStage(rgb:vec3f)->OkStage{return okStageFlags(okToLab(rgb),511u);}
+  fn okStage(rgb:vec3f)->OkStage{return okStageFlags(okToLab(rgb),1023u);}
   fn okStageFlags(lab:vec3f,flags:u32)->OkStage{
     let C=okHypot(lab.y,lab.z);var h=0.0;if(C!=0){h=okHue(lab.z,lab.y);}
     let c=okCoordinates(lab.x,C);let settings=okData[0];
@@ -201,7 +201,56 @@
       delta+=(weight*params.w)*params.xyz;
     }return delta;
   }
-  fn okApply(rgb:vec3f,overlay:f32)->vec3f{return okApplyFlags(rgb,overlay,511u);}
+  fn okVectorNodes(lab:vec3f)->vec3f{
+    let count=u32(okData[431u].x);
+    if(count==0u){return lab;}
+    let C=okHypot(lab.y,lab.z);
+    if(C==0.0){return lab;}
+    let rho=max(abs(lab.x),.02);
+    let xS=okFraction(C,.25*rho);
+    let minXS=${Math.fround(4/29)};
+    if(xS<minXS){return lab;}
+    let G=okSmooth(minXS,${Math.fround(8/29)},xS);
+    if(G==0.0){return lab;}
+    let h=okHue(lab.z,lab.y);
+    var sumK=0.0;var sumH=0.0;var sumS=0.0;var sumL=0.0;
+    for(var i=0u;i<count;i++){
+      let p0=okData[432u+i*2u];
+      let p1=okData[433u+i*2u];
+      let d=abs(h-p0.x);
+      let dh=min(d,1.0-d);
+      let th=dh*p0.z;
+      let ts=abs(xS-p0.y)*p0.w;
+      var ph=0.0;if(th<1.0){let qh=1.0-th*th;ph=qh*qh;}
+      var ps=0.0;if(ts<1.0){let qs=1.0-ts*ts;ps=qs*qs;}
+      let K=ph*ps;
+      sumK+=K;sumH+=K*p1.x;sumS+=K*p1.y;sumL+=K*p1.z;
+    }
+    if(sumK==0.0){return lab;}
+    let scaleW=okDiv(G,max(1.0,sumK));
+    let theta=clamp(sumH*scaleW,-0.5,0.5);
+    let sigma=clamp(sumS*scaleW,-2.0,2.0);
+    let e=clamp(sumL*scaleW,-6.0,6.0);
+    let e6=okDiv(e,6.0);
+    let psi=clamp((e6*e6)*okSmooth(0.25,0.75,xS),0.0,1.0);
+    let e3=okDiv(e,3.0);
+    let lGain=clamp(cvExp2(e3).x,0.25,4.0);
+    let cGain=clamp(cvExp2((e3+sigma)-psi).x,0.03125,16.0);
+    let Lout=lab.x*lGain;
+    var ab:vec2f;
+    if(theta==0.0){
+      ab=lab.yz*cGain;
+    }else{
+      let dir=okDirection(theta*6.283185307179586);
+      let cosT=clamp(dir.x,-1.0,1.0);
+      let sinT=clamp(dir.y,-1.0,1.0);
+      let ra=(lab.y*cosT)-(lab.z*sinT);
+      let rb=(lab.y*sinT)+(lab.z*cosT);
+      ab=vec2f(ra*cGain,rb*cGain);
+    }
+    return vec3f(Lout,ab);
+  }
+  fn okApply(rgb:vec3f,overlay:f32)->vec3f{return okApplyFlags(rgb,overlay,1023u);}
   fn okApplyFlags(rgb:vec3f,overlay:f32,flags:u32)->vec3f{return okApplyLab(rgb,okToLab(rgb),overlay,flags);}
   fn okApplyLab(rgb:vec3f,inputLab:vec3f,overlay:f32,flags:u32)->vec3f{
     let wheels=(flags&256u)!=0u&&okData[0].w>0.0;
@@ -222,7 +271,7 @@
     let h=fract(stage.z+adjustments.x/6.0);let C=stage.y*(1.0+adjustments.y);let L=stage.x*exp2(adjustments.z/3.0);
     let angle=h*6.283185307179586;var ab=prepared.ab*(1.0+adjustments.y);
     if(prepared.dh!=0.0||adjustments.x!=0.0){ab=C*okDirection(angle);}
-    var lab=vec3f(L,ab);if(wheels){lab=okWheels(lab,prepared.wheelX);}var result=okFromLab(lab);if(wheels&&okHasRGB()){result+=okRGBOffsets(prepared.wheelX);}
+    var lab=vec3f(L,ab);if(wheels){lab=okWheels(lab,prepared.wheelX);}if((flags&512u)!=0u&&!(okData[0].x == -1.0 && okData[0].w == 0.0)){lab=okVectorNodes(lab);}var result=okFromLab(lab);if(wheels&&okHasRGB()){result+=okRGBOffsets(prepared.wheelX);}
     if(okData[0].x == -1.0 && okData[0].w == 0.0){return result.ggg;}
     return result;
   }`;

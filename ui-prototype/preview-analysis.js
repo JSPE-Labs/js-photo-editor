@@ -61,19 +61,65 @@
         const {columns,levels,scale,mode,gain=1}=request, wave=(request===waveRequest && combinedWave) || (frame.sceneAnalysis?await scan('waveform',columns,levels,scale):engine.waveform(analysis,columns,levels,scale));
         if(!wave||cancelled())return null;
         wave.density=Object.fromEntries(Object.entries(wave.channels).map(([key,values])=>[key,engine.scopeDensity(values,columns,levels,Math.min(frame.width,512),256,true)]));
-        const channels=mode==='luma'?['white']:mode==='rgb'?['r','g','b']:['r','g','b','white'];
         const colors={white:[221,221,221],r:[215,102,102],g:[112,181,138],b:[113,155,210]};
         const pixels=new Uint8ClampedArray(columns*levels*4);
-        for(let y=0;y<levels;y++){
-          if(frame.sceneAnalysis&&y%16===0){await checkpoint();if(cancelled())return null;}
-          for(let x=0;x<columns;x++) {
-            const at=(y*columns+x)*4,source=(levels-1-y)*columns+x;let r=0,g=0,b=0;
-            for(const key of channels){const density=wave.density[key][source];if(!density)continue;const intensity=engine.waveformOpacity(density*gain),color=colors[key];r+=color[0]*intensity;g+=color[1]*intensity;b+=color[2]*intensity;}
-            if(Math.min(y,levels-1-y)<=Math.max(1,levels/256)/2)[r,g,b]=engine.waveformEndpointColor(wave.density,source,channels,gain);
-            pixels[at]=r;pixels[at+1]=g;pixels[at+2]=b;pixels[at+3]=255;
+        const edgeThreshold=Math.max(1,levels/256)/2;
+        if(mode==='parade'){
+          const sep=columns>=12?2:0,avail=columns-2*sep;
+          const w0=Math.floor(avail/3),gStart=w0+sep,w1=Math.floor((avail-w0)/2),bStart=gStart+w1+sep,w2=columns-bStart;
+          const panes=[
+            {key:'r',start:0,width:w0,color:colors.r},
+            {key:'g',start:gStart,width:w1,color:colors.g},
+            {key:'b',start:bStart,width:w2,color:colors.b},
+          ];
+          for(let y=0;y<levels;y++){
+            if(frame.sceneAnalysis&&y%16===0){await checkpoint();if(cancelled())return null;}
+            const rowOff=(levels-1-y)*columns,isEdge=Math.min(y,levels-1-y)<=edgeThreshold;
+            for(let p=0;p<3;p++){
+              const {key,start,width,color}=panes[p],dens=wave.density[key];
+              for(let lx=0;lx<width;lx++){
+                const x=start+lx,at=(y*columns+x)*4;
+                const lo=Math.floor(lx*columns/width),hi=Math.max(lo+1,Math.min(columns,Math.floor((lx+1)*columns/width)));
+                let sum=0;for(let sx=lo;sx<hi;sx++)sum+=dens[rowOff+sx];
+                const d=sum/(hi-lo);
+                let r=0,g=0,b=0;
+                if(d>0){
+                  if(isEdge){
+                    const mass=d*gain*.006;
+                    r=color[0]*mass;g=color[1]*mass;b=color[2]*mass;
+                    const shoulder=1+Math.max(r,g,b)/230;
+                    r/=shoulder;g/=shoulder;b/=shoulder;
+                  }else{
+                    const intensity=engine.waveformOpacity(d*gain);
+                    r=color[0]*intensity;g=color[1]*intensity;b=color[2]*intensity;
+                  }
+                }
+                pixels[at]=r;pixels[at+1]=g;pixels[at+2]=b;pixels[at+3]=255;
+              }
+            }
+            if(sep){
+              for(let s=0;s<sep;s++){
+                for(const sx of [w0+s,gStart+w1+s]){
+                  const at=(y*columns+sx)*4;
+                  pixels[at]=44;pixels[at+1]=44;pixels[at+2]=44;pixels[at+3]=255;
+                }
+              }
+            }
           }
+          wave.rasterPixels=pixels;wave.rasterMode='parade';analysis.prepared.scopes[request.key]=wave;
+        }else{
+          const channels=mode==='luma'?['white']:mode==='rgb'?['r','g','b']:['r','g','b','white'];
+          for(let y=0;y<levels;y++){
+            if(frame.sceneAnalysis&&y%16===0){await checkpoint();if(cancelled())return null;}
+            for(let x=0;x<columns;x++) {
+              const at=(y*columns+x)*4,source=(levels-1-y)*columns+x;let r=0,g=0,b=0;
+              for(const key of channels){const density=wave.density[key][source];if(!density)continue;const intensity=engine.waveformOpacity(density*gain),color=colors[key];r+=color[0]*intensity;g+=color[1]*intensity;b+=color[2]*intensity;}
+              if(Math.min(y,levels-1-y)<=edgeThreshold)[r,g,b]=engine.waveformEndpointColor(wave.density,source,channels,gain);
+              pixels[at]=r;pixels[at+1]=g;pixels[at+2]=b;pixels[at+3]=255;
+            }
+          }
+          wave.rasterPixels=pixels;wave.rasterMode=channels.join(',');analysis.prepared.scopes[request.key]=wave;
         }
-        wave.rasterPixels=pixels;wave.rasterMode=channels.join(',');analysis.prepared.scopes[request.key]=wave;
       } else if(request.kind==='vector') {
         const {resolution,scale}=request,vector=frame.sceneAnalysis?await scan('vectorscope',resolution,scale):engine.vectorscope(analysis,resolution,scale);
         if(!vector||cancelled())return null;

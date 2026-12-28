@@ -4038,6 +4038,44 @@
         "recordSha256": "330256f5bbbb64edfd9270354562a5e7a49eb5e6291b81490af07c36038d67e4"
       }
     }
+  },
+  {
+    "version": "0.43.0",
+    "date": "2026-12-29",
+    "suffix": "A",
+    "integrationId": "drag-and-snap-v0430",
+    "baseCommit": "58ca19d385371892e6f4ad23ace557458ba45c3a",
+    "bump": "minor",
+    "components": {
+      "ui": {
+        "version": "0.20.0",
+        "recordSha256": "882e6f8d89c5d7eb2051eb2cb01f009fa5ebdce6dd4247caed0c25ff3afc16e3"
+      },
+      "edit": {
+        "version": "0.14.0",
+        "recordSha256": "4cc44c7559da4430e41502261c0fc8d12b86bc5ebf7d2e520e3141d345e878c2"
+      },
+      "image": {
+        "version": "0.29.0",
+        "recordSha256": "639e361a2c580eb1063347311d3446e6b32045973283986ca4ed880e4b22fb08"
+      },
+      "render": {
+        "version": "0.19.0",
+        "recordSha256": "6f1072fb52948ebc826e00a33cbb0ba37f3b2e8d0b403708fcd447eee289f70a"
+      },
+      "io": {
+        "version": "0.24.3",
+        "recordSha256": "3a7fbdfb3719574e713dd8c6077aad40fe266fdb51bd99bff04cd7ed7b3607ef"
+      },
+      "web": {
+        "version": "0.15.0",
+        "recordSha256": "84aaeffdf15a4fc4f5d6031a6f98f636b4f0f4012c02b672e2063f4a721395c5"
+      },
+      "windows": {
+        "version": "0.18.0",
+        "recordSha256": "9b50aef12271496f88b7684b2bf515f500fd9392ea0902ad24695b3e91900aab"
+      }
+    }
   }
 ].map(Object.freeze));
   const current = releases.at(-1) || null;

@@ -118,6 +118,9 @@
     const out={...s,effectStrength:100,lutMix:(s.lutMix??1)*amount};
     for(const key of E.scalarKeys)out[key]=(s[key]??0)*amount;
     if(s.curves)out.curves=Object.fromEntries(Object.entries(s.curves).map(([key,points])=>[key,key==="hhRange"?points:points.map(p=>{const neutral=Q.keys.includes(key)?p.x:.5;return {...p,y:neutral+(p.y-neutral)*amount};})]));
+    if(s.curveWarps)out.curveWarps=s.curveWarps.map(op=>({...op,a:op.a*amount}));
+    if(s.curveWarpPrefix){const scaled=Q.scaleWarpPrefix(s.curveWarpPrefix,amount);if(scaled)out.curveWarpPrefix=scaled;else delete out.curveWarpPrefix;}
+    if(s.vectorNodes)out.vectorNodes=s.vectorNodes.map(n=>({...n,dH:n.dH*amount,dS:n.dS*amount,dL:n.dL*amount}));
     if(s.wheels)out.wheels=s.wheels.map(w=>w.kind==='linear-dwg-offset-v2'?{...w,rgbOffset:w.rgbOffset.map(v=>v*amount)}:{...w,...Object.fromEntries(['strength','r','g','b','brightness'].map(k=>[k,(w[k]??0)*amount]))});
     if(s.colorMixer)out.colorMixer=Object.fromEntries(Object.entries(s.colorMixer).map(([key,b])=>[key,{...b,...Object.fromEntries(['hue','saturation','luminance'].map(k=>[k,(b[k]??0)*amount]))}]));
     Object.defineProperty(out,effectScale,{value:Math.max(1,amount)});return out;
@@ -166,7 +169,7 @@
     if(settings.rawProfile)raw().validate(settings.rawProfile);
     if(settings.profileMix!==undefined&&(!Number.isFinite(settings.profileMix)||settings.profileMix<0||settings.profileMix>1))throw fail('SCENE_PROFILE_INVALID',t('scene.color.profileStrength.error', null, '프로필 강도 오류'));
     const neutral=E.createSettings(),keys=Object.keys(settings);
-    for(const key of keys){if(key==='processingModel'||key==='exposure'||key==='wheels'||key==='wheelModel'||key==='oklabModel'||key==='saturation'||key==='vibrance'||key==='colorMixer'||key==='curves'||key==='curveModel'||key==='toneModel'||key==='balanceModel'||B.keys.includes(key)||key==='contrastPivot'||T.keys.includes(key))continue;
+    for(const key of keys){if(key==='processingModel'||key==='exposure'||key==='wheels'||key==='wheelModel'||key==='oklabModel'||key==='saturation'||key==='vibrance'||key==='colorMixer'||key==='curves'||key==='curveModel'||key==='curveWarps'||key==='curveWarpPrefix'||key==='vectorNodes'||key==='toneModel'||key==='balanceModel'||B.keys.includes(key)||key==='contrastPivot'||T.keys.includes(key))continue;
       if(spatialKeys.includes(key)||['optics','effects','wheelRange','filmStock','filmOpacity','filmGrain','masks','maskScope','crop','effectStrength','lutMix','lut','rawProfile','profileMix'].includes(key))continue;
       if(!Object.hasOwn(neutral,key)||JSON.stringify(settings[key])!==JSON.stringify(neutral[key]))throw fail('SCENE_TOOL_UNSUPPORTED',t('scene.color.sceneToolNotImplemented.error', { field: key }, 'Scene tool not implemented: {field}'));}
     if(!Number.isFinite(settings.exposure??0))throw fail('NONFINITE_SCENE',t('scene.color.exposureMustBeFinite.error', null, 'Exposure must be finite'));
@@ -365,5 +368,5 @@
     return {width:frame.width,height:frame.height,data,processingModel:'display-copy-v1',presentation:{version:1,sourceKey:frame.sourceKey||sourceKey(frame.colorContract),coefficientVersion,colorSpace,transfer:'srgb-signed',rgbScale:1,alphaMode:'straight',alphaScale:1,mode}};
   }
   return {model,rawRecoveryVersion,lut,tone:T,balance:B,curves:Q,oklab:O,wheels:Wheels,coefficientVersion,xyz,inverse,multiply,matrix,transform,encode,decode,toHalf,fromHalf,store,assertFrame,assertSettings,sourceKey,evaluate,evaluateAsync,fx,optics,hasPost,needsFloat,needsFrame,requiresCpu,halo,cropMapper,cropSample,maskSampler,spatialStages,spatialKeys,effectiveSettings,prepareLut,applyLut,prepareCpuCard,isNeutralCpuCard,createCpuRange,presentation,
-    capabilities:Object.freeze({model,operations:['neutral','exposure',...T.keys,...B.keys,...spatialKeys,'masks','maskScope','crop','lut','lutMix','effectStrength','saturation','vibrance','colorMixer','wheels','wheelRange','curves','hhRange','effects','film-simulation','optics','u-point','contrastPivot','presentation-srgb','presentation-display-p3'],publicWork:false})};
+    capabilities:Object.freeze({model,operations:['neutral','exposure',...T.keys,...B.keys,...spatialKeys,'masks','maskScope','crop','lut','lutMix','effectStrength','saturation','vibrance','colorMixer','wheels','wheelRange','curves','curveWarps','curveWarpPrefix','vectorNodes','hhRange','effects','film-simulation','optics','u-point','contrastPivot','presentation-srgb','presentation-display-p3'],publicWork:false})};
 });

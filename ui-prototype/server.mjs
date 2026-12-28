@@ -16,7 +16,7 @@ const page = fileURLToPath(new URL('./index.html', import.meta.url));
 const inputRoots=[fileURLToPath(new URL('../',import.meta.url))];
 try{const gitdir=readFileSync(path.join(inputRoots[0],'.git'),'utf8').trim().match(/^gitdir: (.+)$/)?.[1];if(gitdir){const common=path.resolve(gitdir,readFileSync(path.join(gitdir,'commondir'),'utf8').trim()),primary=path.dirname(common);if(!inputRoots.includes(primary))inputRoots.push(primary);}}catch{/* Standalone checkout uses its own inputs. */}
 const settingsHistory = fileURLToPath(new URL('./settings-history.js', import.meta.url));
-const assets = new Map(['/i18n.js', '/locales/ko.json', '/locales/en.json', '/locales/ja.json', '/locales/zh-Hans.json', '/locales/zh-Hant.json', '/storage-schema.js', '/color-engine.js', '/preview-renderer.js', '/preview-worker.js', '/preview-cache.js', '/advanced-ui.js', '/photo-catalog.js', '/preset-library.js', '/panel-windows.js', '/hdr-presentation.js', '/sd-card-import.js', '/google-drive-client.js', '/app-shell.js', '/command-palette.js', '/style-transfer.js', '/style-transfer-ui.js'].map(route => [route, fileURLToPath(new URL(`.${route}`, import.meta.url))]));
+const assets = new Map(['/i18n.js', '/locales/ko.json', '/locales/en.json', '/locales/ja.json', '/locales/zh-Hans.json', '/locales/zh-Hant.json', '/storage-schema.js', '/color-engine.js', '/preview-renderer.js', '/preview-worker.js', '/preview-cache.js', '/drag-snap-helper.js', '/advanced-ui.js', '/photo-catalog.js', '/preset-library.js', '/panel-windows.js', '/hdr-presentation.js', '/sd-card-import.js', '/google-drive-client.js', '/app-shell.js', '/command-palette.js', '/style-transfer.js', '/style-transfer-ui.js'].map(route => [route, fileURLToPath(new URL(`.${route}`, import.meta.url))]));
 assets.set('/display-mapping-ui.js',fileURLToPath(new URL('./display-mapping-ui.js',import.meta.url)));
 assets.set('/scene-analysis.js',fileURLToPath(new URL('./scene-analysis.js',import.meta.url)));
 assets.set('/auto-adjust.js',fileURLToPath(new URL('./auto-adjust.js',import.meta.url)));
@@ -190,20 +190,20 @@ const server = http.createServer((request, response) => {
     response.end('<!doctype html><meta charset="utf-8"><title data-i18n="host.google.callback.title">Google 연결</title><script defer src="/i18n.js"></script><script src="/google-drive-client.js"></script><span data-i18n="host.google.callback.message">라이브러리 창으로 돌아가세요.</span>');
     return;
   }
-  if (assets.has(request.url)) {
-    const file = containedFile(local, path.relative(local, assets.get(request.url)));
+  if (assets.has(pathname)) {
+    const file = containedFile(local, path.relative(local, assets.get(pathname)));
     if (!file) return response.writeHead(404).end();
     readFile(file, (error, content) => {
       if (error) { response.writeHead(500).end(t('host.http.preview.error', null, 'Unable to read preview code.')); return; }
-      response.writeHead(200, { 'Content-Type': request.url.endsWith('.wasm') ? 'application/wasm' : request.url.endsWith('.svg') ? 'image/svg+xml' : request.url.endsWith('.png') ? 'image/png' : request.url.endsWith('.ico') ? 'image/x-icon' : (request.url.endsWith('.bin')||request.url.endsWith('.f32')) ? 'application/octet-stream' : request.url.endsWith('.icc')?'application/vnd.iccprofile':request.url.endsWith('.json')?'application/json; charset=utf-8':(request.url.endsWith('.txt')||request.url.endsWith('.cube'))?'text/plain; charset=utf-8':request.url.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-      response.end(request.url==='/photo-catalog.js'
+      response.writeHead(200, { 'Content-Type': pathname.endsWith('.wasm') ? 'application/wasm' : pathname.endsWith('.svg') ? 'image/svg+xml' : pathname.endsWith('.png') ? 'image/png' : pathname.endsWith('.ico') ? 'image/x-icon' : (pathname.endsWith('.bin')||pathname.endsWith('.f32')) ? 'application/octet-stream' : pathname.endsWith('.icc')?'application/vnd.iccprofile':pathname.endsWith('.json')?'application/json; charset=utf-8':(pathname.endsWith('.txt')||pathname.endsWith('.cube'))?'text/plain; charset=utf-8':pathname.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(pathname==='/photo-catalog.js'
         ? content.toString('utf8')+'\nwindow.PhotoSamples.unshift(...'+JSON.stringify(defaultRawCatalog.photos)+');\n'
         : content);
     });
     return;
   }
-  if (sampleAssets.has(request.url)) {
-    readFile(sampleAssets.get(request.url), (error, content) => {
+  if (sampleAssets.has(pathname)) {
+    readFile(sampleAssets.get(pathname), (error, content) => {
       if (error) { response.writeHead(404).end(t('host.http.original.error', null, 'Preview unavailable; reconnect original.')); return; }
       response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' });
       response.end(content);

@@ -316,12 +316,19 @@
       rangeGestures.set(input,gestureState);
       let position=sliderPosition(Number(input.value),min,max,exposure),lastX=event.clientX;
       let lastCommittedValue=input.value,hadCommit=false;
+      const rawDefault=input.dataset.defaultValue;
+      const v0=rawDefault!==undefined&&rawDefault!==''&&Number.isFinite(Number(rawDefault))?Number(rawDefault):(min<=0&&max>=0?0:null);
+      const hasSnap=v0!==null&&v0>=min&&v0<=max&&!!root.DragSnapHelper;
+      const p0=hasSnap?sliderPosition(v0,min,max,exposure):0;
+      const snap=hasSnap?root.DragSnapHelper.createZeroSnap({initialU:(position-p0)*width,minU:-p0*width,maxU:(1-p0)*width,timestamp:event.timeStamp}):null;
       const clicked=Math.max(0,Math.min(1,(event.clientX-bounds.left-thumb/2)/width));
       if(!event.shiftKey && Math.abs(clicked-position)*width>thumb){
         position=clicked;
         set(input,sliderValue(position,min,max,exposure));
         lastCommittedValue=input.value;
+        position=sliderPosition(Number(input.value),min,max,exposure);
         hadCommit=true;
+        snap?.reset((position-p0)*width,event.timeStamp,{minU:-p0*width,maxU:(1-p0)*width});
       }
       input.setPointerCapture(event.pointerId);
       let moveRaf=0,moveDirty=false,finished=false;
@@ -348,10 +355,28 @@
         input.dispatchEvent(new Event('input',{bubbles:true}));
       };
       const applyPointerDelta=at=>{
-        if(layoutDirty){({bounds,thumb,width}=measureTrack());}
-        position=Math.max(0,Math.min(1,position+(at.clientX-lastX)/width*(at.shiftKey ? v5Prefs.shiftSensitivity : 1)));
-        lastX=at.clientX;
-        const nextVal=formatVal(input,sliderValue(position,min,max,exposure));
+        if(layoutDirty){
+          const prevW=width;
+          ({bounds,thumb,width}=measureTrack());
+          if(snap&&prevW>0)snap.rebaseBounds(-p0*width,(1-p0)*width,width/prevW);
+        }
+        const samples=typeof at.getCoalescedEvents==='function'?at.getCoalescedEvents():null;
+        const list=samples&&samples.length?samples:[at];
+        let snappedNeutral=false;
+        for(let i=0;i<list.length;i++){
+          const ev=list[i];
+          const sens=ev.shiftKey ? v5Prefs.shiftSensitivity : 1;
+          const dx=(ev.clientX-lastX)*sens;
+          lastX=ev.clientX;
+          if(snap){
+            const res=snap.step(dx,ev.timeStamp);
+            position=Math.max(0,Math.min(1,p0+res.u/width));
+            snappedNeutral=res.snapped||res.atZero;
+          }else{
+            position=Math.max(0,Math.min(1,position+dx/width));
+          }
+        }
+        const nextVal=snappedNeutral?formatVal(input,v0):formatVal(input,sliderValue(position,min,max,exposure));
         gestureState.pendingValue=nextVal;
         input.value=nextVal;
         moveDirty=true;
@@ -409,7 +434,7 @@
     sliderDocuments.set(doc,cleanup); return cleanup;
   }
   class AdvancedColorUI {
-    cancelEditingGestures() { for(const finish of [...editingGestures])finish(); }
+    cancelEditingGestures() { this.flushWheelGesture(); for(const finish of [...editingGestures])finish(); }
     constructor(controller) {
       if(root.document?.addEventListener)installSliderInputs(root.document,controller);
       this.controller = controller;
@@ -421,6 +446,11 @@
       this.bins = Object.fromEntries(['white', 'r', 'g', 'b', 'h', 's', 'l'].map(key => [key, new Uint32Array(256)]));
       this.plots = [];
       this.histogramCache = new Map(); this.scopeCache = new WeakMap();
+      this.histogramBound = new WeakSet(); this.histogramHover = null; this.histogramDrag = null; this.lastHistogramAxis = null;
+      this.scopeInteraction = new WeakMap(); this.scopeFocusDocs = new WeakSet();
+      this.activeScopeDrag = null; this.scopeEditRevision = 0;
+      this.wheelGesture = null; this.activeVectorNodeId = null; this.vectorPinSerial = 0; this.vectorGradCache = new Map();
+      this.pivotContrastOpen = null;
       globalThis.JSPEi18n?.ready?.then(() => this.refreshI18n());
       globalThis.JSPEi18n?.onChange?.(() => this.refreshI18n());
     }
@@ -495,6 +525,7 @@
       this.plots = this.plots.filter(plot => { if (plot.svg.isConnected) return true; plot.sceneHistogramPending?.owner?.abort();plot.sceneHistogramPending=null; this.chartObserver?.unobserve(plot.svg); return false; });
       for (const plot of this.plots) this.drawPlot(plot);
       this.drawScopes();
+      this.syncPivotContrastUI();
     }
     histogramFor(resolution) {
       resolution = Math.max(2, Math.min(2048, Math.ceil(resolution)));
@@ -576,10 +607,603 @@
             <text data-hdr-stop="${tick.stop}" x="${x}" dx="-2" y="${compact?22:10}" text-anchor="end" fill="#eee" font-size="10" stroke="#202020" stroke-width="2" paint-order="stroke">+${tick.stop}</text>`;
         }
       }
-      svg.innerHTML = `<title>${escapeUI(t('scopes.histogram.title', { label, outside }, '{label}{outside}'))}</title>`+zone+channels.map((key, i) => `<path data-channel="${key}" d="${histogramPath(bins[key], width, height, axis?0:2, profiles[i])}" fill="${colors[key]}" fill-opacity="${key === 'white' ? '.58' : '.32'}" stroke="${colors[key]}" stroke-opacity=".7" stroke-width=".6"/>`).join('')+markers;
+      this.lastHistogramAxis = axis || null;
+      this.bindHistogramInteraction(svg);
+      svg.innerHTML = `<title>${escapeUI(t('scopes.histogram.title', { label, outside }, '{label}{outside}'))}</title>`+zone+channels.map((key, i) => `<path data-channel="${key}" d="${histogramPath(bins[key], width, height, axis?0:2, profiles[i])}" fill="${colors[key]}" fill-opacity="${key === 'white' ? '.58' : '.32'}" stroke="${colors[key]}" stroke-opacity=".7" stroke-width=".6"/>`).join('')+markers+`<g class="histogram-interactive-overlay" pointer-events="none"></g>`;
+      this.renderHistogramOverlay(svg);
+    }
+    tonalZoneSpec(key) {
+      const specs = {
+        blacks: { key: 'blacks', min: -100, max: 100, exposure: false, label: t('develop.blacks.label', null, '검정 계열') },
+        shadows: { key: 'shadows', min: -100, max: 100, exposure: false, label: t('develop.shadows.label', null, '어두운 영역') },
+        exposure: { key: 'exposure', min: -5, max: 5, exposure: true, label: t('develop.exposure.label', null, '노출') },
+        highlights: { key: 'highlights', min: -100, max: 100, exposure: false, label: t('develop.highlights.label', null, '밝은 영역') },
+        whites: { key: 'whites', min: -100, max: 100, exposure: false, label: t('develop.whites.label', null, '흰색 계열') },
+      };
+      return specs[key];
+    }
+    histogramZones(axis) {
+      const b = axis?.sdrBoundaryX > 0 && axis.sdrBoundaryX < 1 ? axis.sdrBoundaryX : 1;
+      return [
+        { ...this.tonalZoneSpec('blacks'), x0: 0, x1: 0.18 * b },
+        { ...this.tonalZoneSpec('shadows'), x0: 0.18 * b, x1: 0.38 * b },
+        { ...this.tonalZoneSpec('exposure'), x0: 0.38 * b, x1: 0.62 * b },
+        { ...this.tonalZoneSpec('highlights'), x0: 0.62 * b, x1: 0.82 * b },
+        { ...this.tonalZoneSpec('whites'), x0: 0.82 * b, x1: 1.0 },
+      ];
+    }
+    waveformZones() {
+      return [
+        { ...this.tonalZoneSpec('blacks'), y0: 0, y1: 0.18 },
+        { ...this.tonalZoneSpec('shadows'), y0: 0.18, y1: 0.38 },
+        { ...this.tonalZoneSpec('exposure'), y0: 0.38, y1: 0.62 },
+        { ...this.tonalZoneSpec('highlights'), y0: 0.62, y1: 0.82 },
+        { ...this.tonalZoneSpec('whites'), y0: 0.82, y1: 1.0 },
+      ];
+    }
+    formatZoneReadout(key, value) {
+      const spec = this.tonalZoneSpec(key);
+      const v = Number(value) || 0;
+      const sign = v > 0 ? '+' : '';
+      const formatted = spec?.exposure ? `${sign}${Number(v.toFixed(2))}` : `${sign}${Math.round(v * 10) / 10}`;
+      return `${spec?.label || key} ${formatted}`;
+    }
+    syncBasicSliderDOM(key, value) {
+      const range = queryUI(`.right-content input[type="range"][data-setting="${key}"]`);
+      if (!range) return;
+      range.value = String(value);
+      refreshSlider(range);
+      const label = range.closest('label');
+      const output = label?.querySelector('output');
+      if (output && !output.hidden) this.setRangeOutput(output, value);
+      const numeric = label?.querySelector(`input[type="number"][data-setting="${key}"]`);
+      numeric?.numericSync?.(value);
+    }
+    invScopeScale(y, scale) {
+      return root.DragSnapHelper ? root.DragSnapHelper.inverseScopeScale(y, scale) : Math.max(0, Math.min(1, y));
+    }
+    hasWarpPrefix(prefix) {
+      return Boolean(prefix && (prefix.r || prefix.g || prefix.b));
+    }
+    warpPrefixHasRgbSplit(prefix) {
+      if (!this.hasWarpPrefix(prefix)) return false;
+      const { r, g, b } = prefix;
+      if (!r || !g || !b || r.length !== g.length || r.length !== b.length) return true;
+      for (let i = 0; i < r.length; i++) {
+        if (Math.abs(r[i].x - g[i].x) > 1e-7 || Math.abs(r[i].y - g[i].y) > 1e-7 ||
+            Math.abs(r[i].x - b[i].x) > 1e-7 || Math.abs(r[i].y - b[i].y) > 1e-7) return true;
+      }
+      return false;
+    }
+    remainingWarpBudget(warps, target, excludeIndex = -1) {
+      const used = [0, 0, 0];
+      const list = warps || [];
+      for (let i = 0; i < list.length; i++) {
+        if (i === excludeIndex) continue;
+        const op = list[i];
+        if (!op || op.enabled === false) continue;
+        const a = Math.abs(op.a || 0);
+        if (op.target === 'shared') { used[0] += a; used[1] += a; used[2] += a; }
+        else if (op.target === 'r') used[0] += a;
+        else if (op.target === 'g') used[1] += a;
+        else if (op.target === 'b') used[2] += a;
+      }
+      const rem = target === 'shared' ? 1 - Math.max(used[0], used[1], used[2])
+        : target === 'r' ? 1 - used[0] : target === 'g' ? 1 - used[1] : 1 - used[2];
+      return Math.max(0, Math.min(0.25, Math.floor(rem * 1024 + 1e-9) / 1024));
+    }
+    hasActiveScopeDrag() {
+      return Boolean(this.histogramDrag || this.activeScopeDrag);
+    }
+    flushWheelGesture() {
+      if (!this.wheelGesture) return;
+      clearTimeout(this.wheelGesture.timer);
+      this.wheelGesture = null;
+      this.controller.numericGestureBoundary?.();
+    }
+    wheelGestureFor(kind, key) {
+      const owner = this.controller.getEditingKey?.() ?? null;
+      if (this.wheelGesture && (this.wheelGesture.kind !== kind || this.wheelGesture.key !== key || this.wheelGesture.owner !== owner)) {
+        this.flushWheelGesture();
+      }
+      if (!this.wheelGesture) {
+        this.controller.numericGestureBoundary?.();
+        this.wheelGesture = { kind, key, owner, token: {}, timer: 0 };
+      }
+      const cur = this.wheelGesture;
+      clearTimeout(cur.timer);
+      cur.timer = setTimeout(() => {
+        if (this.wheelGesture === cur) this.flushWheelGesture();
+      }, 240);
+      return cur.token;
+    }
+    renderHistogramOverlay(svg) {
+      const layer = svg?.querySelector('.histogram-interactive-overlay');
+      if (!layer) return;
+      const active = this.histogramDrag ? this.histogramDrag.zone : this.histogramHover;
+      if (!active || !this.controller.hasSelection()) {
+        layer.replaceChildren();
+        delete svg.dataset.activeZone;
+        return;
+      }
+      const width = svg.clientWidth || 300, height = svg.clientHeight || 80;
+      const x0 = active.x0 * width, x1 = active.x1 * width, w = Math.max(1, x1 - x0);
+      const val = Number(this.controller.getSettings()?.[active.key] ?? 0);
+      const text = this.formatZoneReadout(active.key, val);
+      const dragging = !!this.histogramDrag;
+      const pillW = Math.min(width - 8, Math.max(56, text.length * 6.5 + 12));
+      const pillX = Math.max(4, Math.min(width - pillW - 4, x0 + w / 2 - pillW / 2));
+      svg.dataset.activeZone = active.key;
+      layer.innerHTML =
+        `<rect class="histogram-zone-highlight" x="${x0}" y="0" width="${w}" height="${height}" fill="rgba(255,255,255,${dragging ? 0.14 : 0.08})"/>` +
+        `<line x1="${x0}" x2="${x0}" y1="0" y2="${height}" stroke="rgba(255,255,255,0.22)" stroke-width="1" shape-rendering="crispEdges"/>` +
+        `<line x1="${x1}" x2="${x1}" y1="0" y2="${height}" stroke="rgba(255,255,255,0.22)" stroke-width="1" shape-rendering="crispEdges"/>` +
+        `<rect x="${pillX}" y="4" width="${pillW}" height="15" rx="3" fill="rgba(16,18,22,0.82)" stroke="rgba(255,255,255,0.24)" stroke-width="0.75"/>` +
+        `<text class="histogram-zone-label" x="${pillX + pillW / 2}" y="14.5" text-anchor="middle" fill="#eef2f8" font-size="9.5" font-family="system-ui,sans-serif">${escapeUI(text)}</text>`;
+    }
+    bindHistogramInteraction(svg) {
+      if (this.histogramBound.has(svg)) return;
+      this.histogramBound.add(svg);
+      const zoneAt = clientX => {
+        const rect = svg.getBoundingClientRect();
+        if (!rect.width) return null;
+        const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const zones = this.histogramZones(this.lastHistogramAxis);
+        return zones.find(z => nx >= z.x0 && nx <= z.x1) || zones[zones.length - 1];
+      };
+      svg.addEventListener('pointermove', event => {
+        if (this.histogramDrag || !this.controller.hasSelection()) return;
+        const z = zoneAt(event.clientX);
+        if (z?.key !== this.histogramHover?.key || z?.x0 !== this.histogramHover?.x0) {
+          this.histogramHover = z;
+          this.renderHistogramOverlay(svg);
+        }
+      });
+      svg.addEventListener('pointerleave', () => {
+        if (this.histogramDrag) return;
+        if (this.histogramHover) {
+          this.histogramHover = null;
+          this.renderHistogramOverlay(svg);
+        }
+      });
+      svg.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !this.controller.hasSelection() || this.hasActiveScopeDrag()) return;
+        const rect = svg.getBoundingClientRect();
+        if (!rect.width) return;
+        const zone = zoneAt(event.clientX);
+        if (!zone) return;
+        event.preventDefault();
+        if (!svg.hasAttribute('tabindex')) svg.setAttribute('tabindex', '-1');
+        svg.focus({ preventScroll: true });
+        svg.setPointerCapture(event.pointerId);
+        this.flushWheelGesture();
+        const doc = svg.ownerDocument;
+        const owner = this.controller.getEditingKey?.();
+        const beforeValue = Number(this.controller.getSettings()?.[zone.key] ?? 0);
+        const width = Math.max(80, rect.width);
+        let position = sliderPosition(beforeValue, zone.min, zone.max, zone.exposure);
+        const p0 = sliderPosition(0, zone.min, zone.max, zone.exposure);
+        const snap = root.DragSnapHelper?.createZeroSnap({ initialU: (position - p0) * width, minU: -p0 * width, maxU: (1 - p0) * width, timestamp: event.timeStamp }) || null;
+        const gesture = {};
+        let lastX = event.clientX, finished = false, mutated = false;
+        let dragRevision = ++this.scopeEditRevision;
+        this.controller.numericGestureBoundary?.();
+        this.controller.analysisInput?.(svg, event.pointerId);
+        const drag = this.histogramDrag = { zone, pointerId: event.pointerId, beforeValue, gesture };
+        this.renderHistogramOverlay(svg);
+        const applyVal = (val, force = false) => {
+          const clamped = Number(Math.max(zone.min, Math.min(zone.max, val)).toFixed(6));
+          if (!force && Object.is(clamped, Number(this.controller.getSettings()?.[zone.key] ?? 0))) return;
+          mutated = true;
+          dragRevision = ++this.scopeEditRevision;
+          this.controller.setScalar(zone.key, clamped, {
+            label: t('develop.numeric.history', { label: zone.label, value: AdvancedColorUI.formatValue(clamped) }, '{label} {value}'),
+            gesture,
+          });
+          this.syncBasicSliderDOM(zone.key, clamped);
+          this.renderHistogramOverlay(svg);
+        };
+        const onMove = moveEvent => {
+          if (finished || moveEvent.pointerId !== event.pointerId) return;
+          if ((this.controller.getEditingKey?.() ?? null) !== owner) { finish(moveEvent, true); return; }
+          const samples = typeof moveEvent.getCoalescedEvents === 'function' ? moveEvent.getCoalescedEvents() : null;
+          const list = samples && samples.length ? samples : [moveEvent];
+          let snappedNeutral = false;
+          for (let i = 0; i < list.length; i++) {
+            const ev = list[i];
+            const sens = ev.shiftKey ? v5Prefs.shiftSensitivity : 1;
+            const dx = (ev.clientX - lastX) * sens;
+            lastX = ev.clientX;
+            if (snap) {
+              const res = snap.step(dx, ev.timeStamp);
+              position = Math.max(0, Math.min(1, p0 + res.u / width));
+              snappedNeutral = res.snapped || res.atZero;
+            } else {
+              position = Math.max(0, Math.min(1, position + dx / width));
+            }
+          }
+          const nextVal = snappedNeutral ? 0 : sliderValue(position, zone.min, zone.max, zone.exposure);
+          applyVal(nextVal);
+        };
+        const onKey = keyEvent => {
+          if (keyEvent.key === 'Escape' && !finished) {
+            keyEvent.preventDefault();
+            keyEvent.stopPropagation();
+            finish(keyEvent, true);
+          }
+        };
+        const finish = (endEvent, cancel = false) => {
+          if (finished) return;
+          if (endEvent?.pointerId !== undefined && endEvent.pointerId !== event.pointerId) return;
+          finished = true;
+          editingGestures.delete(cancelFn);
+          svg.removeEventListener('pointermove', onMove);
+          svg.removeEventListener('pointerup', onEnd);
+          svg.removeEventListener('pointercancel', onCancel);
+          svg.removeEventListener('lostpointercapture', onEnd);
+          doc.removeEventListener('keydown', onKey, true);
+          if (svg.hasPointerCapture?.(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+          if (cancel && mutated && (this.controller.getEditingKey?.() ?? null) === owner && this.scopeEditRevision === dragRevision) {
+            applyVal(beforeValue, true);
+          }
+          if (this.histogramDrag === drag) this.histogramDrag = null;
+          this.controller.analysisCommit?.(svg, event.pointerId);
+          this.controller.numericGestureBoundary?.();
+          this.renderHistogramOverlay(svg);
+        };
+        const onEnd = e => {
+          if (e?.pointerId !== undefined && e.pointerId !== event.pointerId) return;
+          if (e?.type === 'pointerup' && (this.controller.getEditingKey?.() ?? null) === owner) onMove(e);
+          finish(e, false);
+        };
+        const onCancel = e => finish(e, true);
+        const cancelFn = () => finish(null, true);
+        editingGestures.add(cancelFn);
+        svg.addEventListener('pointermove', onMove);
+        svg.addEventListener('pointerup', onEnd);
+        svg.addEventListener('pointercancel', onCancel);
+        svg.addEventListener('lostpointercapture', onEnd);
+        doc.addEventListener('keydown', onKey, true);
+      });
+    }
+    mountPivotContrast(host) {
+      if (!host) return;
+      host.replaceChildren();
+      if (!this.controller.isScene?.()) return;
+      const details = document.createElement('details');
+      details.className = 'pivot-contrast-panel';
+      const curSettings = this.controller.getSettings();
+      const warps = curSettings?.curveWarps || [];
+      const hasPrefix = this.hasWarpPrefix(curSettings?.curveWarpPrefix);
+      details.open = this.pivotContrastOpen !== null ? this.pivotContrastOpen : (warps.length > 0 || hasPrefix);
+      details.addEventListener('toggle', () => { this.pivotContrastOpen = details.open; });
+      details.innerHTML =
+        `<summary><span>${escapeUI(t('curves.pivotContrast.heading', null, '피벗 대비'))}</span><span class="pivot-contrast-count"></span></summary>` +
+        `<div class="pivot-contrast-body">` +
+          `<svg class="pivot-contrast-preview" viewBox="0 0 180 68" role="img" aria-label="${escapeUI(t('curves.pivotContrast.previewAria', null, '피벗 대비 합성 커브 미리보기'))}"></svg>` +
+          `<div class="pivot-contrast-stats">` +
+            `<div class="pivot-contrast-stat"><span>${escapeUI(t('curves.pivotContrast.contrast', null, '실효 대비'))}</span><strong data-warp-stat="contrast">0</strong></div>` +
+            `<div class="pivot-contrast-stat"><span>${escapeUI(t('curves.pivotContrast.pivot', null, '실효 피벗'))}</span><strong data-warp-stat="pivot">0.50</strong></div>` +
+            `<div class="pivot-contrast-stat"><span>${escapeUI(t('curves.pivotContrast.ops', null, '연산 수'))}</span><strong data-warp-stat="count">0</strong></div>` +
+          `</div>` +
+          `<div class="pivot-contrast-actions">` +
+            `<button type="button" class="pivot-contrast-bake" data-scene-curve-control="true">${escapeUI(t('curves.pivotContrast.bake', null, '커브에 굽기'))}</button>` +
+            `<button type="button" class="pivot-contrast-reset" data-scene-curve-control="true">${escapeUI(t('curves.pivotContrast.reset', null, '초기화'))}</button>` +
+          `</div>` +
+          `<div class="pivot-contrast-ops"></div>` +
+        `</div>`;
+      details.querySelector('.pivot-contrast-bake').addEventListener('click', () => this.bakeCurveWarps());
+      details.querySelector('.pivot-contrast-reset').addEventListener('click', () => {
+        this.cancelEditingGestures();
+        this.scopeEditRevision++;
+        this.controller.numericGestureBoundary?.();
+        this.controller.edit(s => { s.curveWarps = []; delete s.curveWarpPrefix; }, { label: t('curves.pivotContrast.resetHistory', null, '피벗 대비 초기화') });
+        this.refreshCharts();
+      });
+      host.append(details);
+      this.syncPivotContrastUI();
+    }
+    bakeCurveWarps() {
+      if (!this.controller.isScene?.()) return;
+      this.cancelEditingGestures();
+      const settings = this.controller.getSettings();
+      const warps = settings?.curveWarps || [];
+      const prefix = settings?.curveWarpPrefix || null;
+      const activeWarps = warps.filter(w => w && w.enabled !== false && w.a !== 0);
+      const hasEffectivePrefix = this.hasWarpPrefix(prefix);
+      if (!activeWarps.length && !hasEffectivePrefix) return;
+      const strength = Math.max(0, Math.min(2, (settings.effectStrength ?? 100) / 100));
+      const Q = root.SceneCurves;
+      const hasChannelOps = activeWarps.some(w => w.target !== 'shared') || this.warpPrefixHasRgbSplit(prefix);
+      const MAX_BAKE_ERR = 0.005;
+      const bakeChannel = (existingPoints, warpCh) => {
+        const curveKey = warpCh === 'shared' ? 'master' : warpCh;
+        const isId = !existingPoints || Q.isIdentity(existingPoints);
+        const prepared = isId ? null : Q.prepareCurve(existingPoints, curveKey);
+        const evalComposed = x => {
+          const mid = isId ? x : Math.max(0, Math.min(1, Q.sample(prepared, x)));
+          return Math.max(0, Math.min(1, Q.evalWarpChannel(warps, warpCh, mid, strength, prefix)));
+        };
+        const warpInputs = Q.collectWarpInputCandidates(warps, warpCh, strength, prefix);
+        const checkXs = [];
+        const measureError = candidatePts => {
+          Q.validatePoints(candidatePts, curveKey, 1);
+          const bakedPrepared = Q.prepareCurve(candidatePts, curveKey);
+          let maxErr = 0, worstX = -1;
+          const probe = x => {
+            if (!Number.isFinite(x) || x < 0 || x > 1) return;
+            const err = Math.abs(evalComposed(x) - Q.sample(bakedPrepared, x));
+            if (err > maxErr) { maxErr = err; worstX = x; }
+          };
+          for (const x of checkXs) probe(x);
+          for (let i = 0; i < 256; i++) probe(i / 255);
+          return { maxErr, worstX };
+        };
+        if (isId) {
+          for (const c of warpInputs) {
+            if (Number.isFinite(c.x)) checkXs.push(c.x);
+          }
+          if (prefix) {
+            const prefChs = warpCh === 'shared' ? ['r', 'g', 'b'] : [warpCh];
+            for (const c of prefChs) {
+              for (const pt of prefix[c] || []) checkXs.push(pt.x);
+            }
+          }
+          let pts = Q.bakeWarpsToPoints(warps, warpCh, strength, 17, prefix);
+          let cur = measureError(pts);
+          if (cur.maxErr > MAX_BAKE_ERR) {
+            const densePts = Q.bakeWarpsToPoints(warps, warpCh, strength, 32, prefix);
+            const dense = measureError(densePts);
+            if (dense.maxErr < cur.maxErr) { pts = densePts; cur = dense; }
+          }
+          return cur.maxErr > MAX_BAKE_ERR ? { ok: false, maxErr: cur.maxErr } : { ok: true, pts, maxErr: cur.maxErr };
+        }
+        const minGap = 0.00201;
+        const accepted = existingPoints.map((pt, i) => ({
+          x: pt.x,
+          y: evalComposed(pt.x),
+          prio: (i === 0 || i === existingPoints.length - 1) ? 5 : 4,
+          existing: true,
+        }));
+        for (let i = 0; i < existingPoints.length; i++) {
+          checkXs.push(existingPoints[i].x);
+          if (i > 0) checkXs.push(0.5 * (existingPoints[i - 1].x + existingPoints[i].x));
+        }
+        const generated = [];
+        // Each PCHIP segment of `prepared` is monotone on [x_i, x_{i+1}], so bisecting
+        // every bracketing segment locates all preimages even for nonmonotonic curves.
+        const invertExistingAll = targetY => {
+          if (!Number.isFinite(targetY)) return [];
+          const xs = [];
+          for (let i = 0; i < existingPoints.length - 1; i++) {
+            const x0 = existingPoints[i].x, x1 = existingPoints[i + 1].x;
+            const y0 = existingPoints[i].y, y1 = existingPoints[i + 1].y;
+            if (y0 === y1) continue;
+            const loY = Math.min(y0, y1), hiY = Math.max(y0, y1);
+            if (targetY < loY - 1e-12 || targetY > hiY + 1e-12) continue;
+            if (targetY <= loY) { xs.push(y0 < y1 ? x0 : x1); continue; }
+            if (targetY >= hiY) { xs.push(y0 < y1 ? x1 : x0); continue; }
+            const inc = y1 > y0;
+            let lo = x0, hi = x1;
+            for (let iter = 0; iter < 52; iter++) {
+              const mid = 0.5 * (lo + hi);
+              const val = Q.sample(prepared, mid);
+              if (inc ? (val < targetY) : (val > targetY)) lo = mid;
+              else hi = mid;
+            }
+            xs.push(0.5 * (lo + hi));
+          }
+          return xs;
+        };
+        for (const c of warpInputs) {
+          for (const x of invertExistingAll(c.x)) {
+            checkXs.push(x);
+            generated.push({ x, prio: c.prio });
+          }
+        }
+        for (let i = 1; i < 16; i++) generated.push({ x: i / 16, prio: 0 });
+        generated.sort((a, b) => b.prio - a.prio || a.x - b.x);
+        const canInsertAt = (arr, x) => {
+          if (!Number.isFinite(x) || x < minGap || x > 1 - minGap) return -1;
+          let lo = 0, hi = arr.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (arr[mid].x < x) lo = mid + 1;
+            else hi = mid;
+          }
+          const left = arr[lo - 1], right = arr[lo];
+          if (left && x - left.x < minGap) return -1;
+          if (right && right.x - x < minGap) return -1;
+          return lo;
+        };
+        for (const c of generated) {
+          const idx = canInsertAt(accepted, c.x);
+          if (idx >= 0) accepted.splice(idx, 0, { x: c.x, y: evalComposed(c.x), prio: c.prio, existing: false });
+        }
+        const pruneOne = (arr, protectX = -1) => {
+          let bestIdx = -1, bestScore = Infinity, bestPrio = Infinity;
+          for (let i = 1; i < arr.length - 1; i++) {
+            if (arr[i].x === protectX) continue;
+            const cur = arr[i];
+            const prev = arr[i - 1], next = arr[i + 1];
+            const tPos = (cur.x - prev.x) / (next.x - prev.x);
+            const err = Math.abs(cur.y - (prev.y + tPos * (next.y - prev.y)));
+            const score = cur.existing ? err * 1.05 : err;
+            if (score < bestScore - 1e-12 || (Math.abs(score - bestScore) <= 1e-12 && cur.prio < bestPrio)) {
+              bestScore = score; bestPrio = cur.prio; bestIdx = i;
+            }
+          }
+          if (bestIdx >= 0) arr.splice(bestIdx, 1);
+        };
+        const maxKnots = 32;
+        while (accepted.length > maxKnots) pruneOne(accepted);
+        let pts = accepted.map(pt => ({ x: pt.x, y: pt.y }));
+        let cur = measureError(pts);
+        for (let iter = 0; iter < 16 && cur.maxErr > MAX_BAKE_ERR; iter++) {
+          const idx = canInsertAt(accepted, cur.worstX);
+          if (idx < 0) break;
+          const next = accepted.slice();
+          next.splice(idx, 0, { x: cur.worstX, y: evalComposed(cur.worstX), prio: 4, existing: false });
+          if (next.length > maxKnots) pruneOne(next, cur.worstX);
+          const candPts = next.map(pt => ({ x: pt.x, y: pt.y }));
+          const cand = measureError(candPts);
+          if (cand.maxErr < cur.maxErr - 1e-6) {
+            accepted.splice(0, accepted.length, ...next);
+            pts = candPts;
+            cur = cand;
+          } else break;
+        }
+        return cur.maxErr > MAX_BAKE_ERR ? { ok: false, maxErr: cur.maxErr } : { ok: true, pts, maxErr: cur.maxErr };
+      };
+      const refuseBake = () => {
+        if (typeof V5Workshop !== 'undefined' && V5Workshop?.toast) {
+          V5Workshop.toast(t('curves.pivotContrast.bakePrecisionError', null, '현재 커브가 너무 복잡해 피벗 대비를 32개 점으로 손실 없이 굽지 못했습니다. 피벗 대비 상태는 그대로 유지됩니다.'));
+        }
+        return false;
+      };
+      const bakedCurves = {};
+      if (hasChannelOps) {
+        for (const ch of ['r', 'g', 'b']) {
+          const chAffected = activeWarps.some(w => w.target === 'shared' || w.target === ch) ||
+            Boolean(prefix?.[ch] && !Q.isIdentity(prefix[ch]));
+          if (!chAffected) continue;
+          const res = bakeChannel(settings.curves?.[ch], ch);
+          if (!res.ok) return refuseBake();
+          bakedCurves[ch] = res.pts;
+        }
+      } else {
+        const res = bakeChannel(settings.curves?.master, 'shared');
+        if (!res.ok) return refuseBake();
+        bakedCurves.master = res.pts;
+      }
+      this.scopeEditRevision++;
+      this.controller.numericGestureBoundary?.();
+      this.controller.edit(s => {
+        s.curves ||= {};
+        for (const [ch, pts] of Object.entries(bakedCurves)) s.curves[ch] = pts;
+        s.curveWarps = [];
+        delete s.curveWarpPrefix;
+      }, { label: t('curves.pivotContrast.bakeHistory', null, '피벗 대비 커브에 굽기') });
+      this.refreshCharts();
+      return true;
+    }
+    syncPivotContrastUI() {
+      const panel = queryUI('.right-content .pivot-contrast-panel');
+      if (!panel || !this.controller.isScene?.()) return;
+      const settings = this.controller.getSettings();
+      const warps = settings?.curveWarps || [];
+      const prefix = settings?.curveWarpPrefix || null;
+      const strength = Math.max(0, Math.min(2, (settings?.effectStrength ?? 100) / 100));
+      const Q = root.SceneCurves;
+      const summary = Q.summarizeWarps(warps, strength, prefix);
+      const hasPrefix = Boolean(summary.hasPrefix);
+      const hasOps = warps.length > 0 || hasPrefix;
+      const hasEffectiveOps = warps.some(w => w && w.enabled !== false && w.a !== 0) || hasPrefix;
+      if (this.pivotContrastOpen === null && hasOps && !panel.open) panel.open = true;
+      const countText = hasPrefix
+        ? (warps.length > 0 ? t('curves.pivotContrast.countWithBase', { count: warps.length }, '{count} + 기저') : t('curves.pivotContrast.baseOnly', null, '기저'))
+        : String(warps.length);
+      panel.querySelector('.pivot-contrast-count').textContent = countText;
+      const sign = summary.effectiveContrast > 0 ? '+' : '';
+      panel.querySelector('[data-warp-stat="contrast"]').textContent = summary.effectiveContrast === 0 ? '0' : `${sign}${Number(summary.effectiveContrast.toFixed(3))}`;
+      panel.querySelector('[data-warp-stat="pivot"]').textContent = Number(summary.effectivePivot.toFixed(2)).toFixed(2);
+      panel.querySelector('[data-warp-stat="count"]').textContent = countText;
+      panel.querySelector('.pivot-contrast-bake').disabled = !hasEffectiveOps || !this.controller.hasSelection();
+      panel.querySelector('.pivot-contrast-reset').disabled = !hasOps || !this.controller.hasSelection();
+      const svg = panel.querySelector('.pivot-contrast-preview');
+      const W = 180, H = 68, pad = 6, pw = W - 2 * pad, ph = H - 2 * pad;
+      const hasRgb = warps.some(w => w && w.enabled !== false && w.target !== 'shared') || this.warpPrefixHasRgbSplit(prefix);
+      const channels = hasRgb ? [['r', '#d76666'], ['g', '#70b58a'], ['b', '#719bd2']] : [['shared', '#e5eaf0']];
+      const curvePath = ch => Array.from({ length: 65 }, (_, i) => {
+        const u = i / 64, y = Q.evalWarpChannel(warps, ch, u, strength, prefix);
+        return `${i ? 'L' : 'M'}${(pad + u * pw).toFixed(2)},${(H - pad - y * ph).toFixed(2)}`;
+      }).join('');
+      const pivotMarks = warps.filter(w => w && w.enabled !== false).slice(-12).map(w => {
+        const px = pad + w.p * pw, py = H - pad - Q.evalWarpChannel(warps, w.target === 'shared' ? 'shared' : w.target, w.p, strength, prefix) * ph;
+        const c = w.target === 'r' ? '#e57b7b' : w.target === 'g' ? '#7fd19d' : w.target === 'b' ? '#7fb0ea' : '#fff';
+        return `<circle cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="2" fill="${c}" fill-opacity="0.85"/>`;
+      }).join('');
+      svg.innerHTML =
+        `<line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${pad}" stroke="#444" stroke-width="0.8" stroke-dasharray="2 2"/>` +
+        channels.map(([ch, stroke]) => `<path data-warp-channel="${ch}" d="${curvePath(ch)}" fill="none" stroke="${stroke}" stroke-width="1.4"/>`).join('') +
+        pivotMarks;
+      const list = panel.querySelector('.pivot-contrast-ops');
+      const prevScrollTop = list.scrollTop;
+      const activeEl = list.ownerDocument.activeElement;
+      const focusState = activeEl && list.contains(activeEl) && activeEl.dataset.opIndex !== undefined
+        ? { idx: Number(activeEl.dataset.opIndex), role: activeEl.dataset.opRole || 'toggle' }
+        : null;
+      list.replaceChildren();
+      if (!hasOps) {
+        const empty = document.createElement('p');
+        empty.className = 'pivot-contrast-empty';
+        empty.textContent = t('curves.pivotContrast.empty', null, '웨이브폼·퍼레이드 클릭 후 스크롤로 피벗 대비를 추가하세요.');
+        list.append(empty);
+        return;
+      }
+      if (hasPrefix) {
+        const baseRow = document.createElement('div');
+        baseRow.className = 'pivot-contrast-base';
+        baseRow.textContent = t('curves.pivotContrast.baseNotice', null, '기저 스플라인 · 이전 피벗 연산 병합됨');
+        list.append(baseRow);
+      }
+      const targetNames = { shared: 'RGB', r: 'R', g: 'G', b: 'B' };
+      const kindNames = {
+        contrast: t('curves.pivotContrast.kindContrast', null, '대비'),
+        lift: t('curves.pivotContrast.kindLift', null, '리프트'),
+      };
+      warps.forEach((op, idx) => {
+        const row = document.createElement('div');
+        row.className = 'pivot-contrast-op';
+        row.dataset.enabled = String(op.enabled !== false);
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = op.enabled !== false;
+        cb.dataset.opIndex = String(idx);
+        cb.dataset.opRole = 'toggle';
+        cb.setAttribute('aria-label', t('curves.pivotContrast.toggleAria', { index: idx + 1 }, '{index}번 피벗 연산 켜기/끄기'));
+        cb.addEventListener('change', () => {
+          this.cancelEditingGestures();
+          this.scopeEditRevision++;
+          this.controller.numericGestureBoundary?.();
+          this.controller.edit(s => { if (s.curveWarps?.[idx]) s.curveWarps[idx].enabled = cb.checked; });
+          this.refreshCharts();
+        });
+        const ch = document.createElement('span');
+        ch.className = 'pivot-contrast-op-ch';
+        ch.dataset.target = op.target;
+        ch.textContent = targetNames[op.target] || op.target;
+        const meta = document.createElement('span');
+        meta.className = 'pivot-contrast-op-meta';
+        const sgn = op.a > 0 ? '+' : '';
+        meta.textContent = `${kindNames[op.kind] || op.kind} · p ${op.p.toFixed(2)} · ${sgn}${Number(op.a.toFixed(3))}`;
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'pivot-contrast-op-del';
+        del.textContent = '×';
+        del.dataset.opIndex = String(idx);
+        del.dataset.opRole = 'del';
+        del.setAttribute('aria-label', t('curves.pivotContrast.deleteAria', { index: idx + 1 }, '{index}번 피벗 연산 삭제'));
+        del.addEventListener('click', () => {
+          this.cancelEditingGestures();
+          this.scopeEditRevision++;
+          this.controller.numericGestureBoundary?.();
+          this.controller.edit(s => { s.curveWarps?.splice(idx, 1); });
+          this.refreshCharts();
+        });
+        row.append(cb, ch, meta, del);
+        list.append(row);
+      });
+      list.scrollTop = prevScrollTop;
+      if (focusState && warps.length > 0) {
+        const clampedIdx = Math.max(0, Math.min(warps.length - 1, focusState.idx));
+        const targetEl = list.querySelector(`[data-op-index="${clampedIdx}"][data-op-role="${focusState.role}"]`)
+          || list.querySelector(`[data-op-index="${clampedIdx}"]`);
+        targetEl?.focus({ preventScroll: true });
+      }
     }
     mountColor(host) {
-      host.innerHTML = `<section class="color-mixer"></section><section class="standard-curves"><h3>${escapeUI(t('curves.tone.heading', null, '톤 커브'))}</h3><div class="curve-channels" role="group" aria-label="${escapeUI(t('curves.channels.aria', null, '톤 커브 채널'))}"></div><div class="standard-curve-host"></div></section><section class="wheel-section"><h3>${escapeUI(t('curves.wheels.heading', null, '컬러 휠'))}</h3><div class="wheel-grid"></div><div class="wheel-additions"></div><div class="wheel-adjustments"></div></section>`;
+      host.innerHTML = `<section class="color-mixer"></section><section class="standard-curves"><h3>${escapeUI(t('curves.tone.heading', null, '톤 커브'))}</h3><div class="curve-channels" role="group" aria-label="${escapeUI(t('curves.channels.aria', null, '톤 커브 채널'))}"></div><div class="standard-curve-host"></div><div class="pivot-contrast-host"></div></section><section class="wheel-section"><h3>${escapeUI(t('curves.wheels.heading', null, '컬러 휠'))}</h3><div class="wheel-grid"></div><div class="wheel-additions"></div><div class="wheel-adjustments"></div></section>`;
       this.mountColorMixer(host.querySelector('.color-mixer'));
       const scene=this.controller.isScene?.();if(scene&&!root.SceneCurves.keys.includes(this.channel))this.channel='master';
       const buttons = host.querySelector('.curve-channels');
@@ -594,7 +1218,7 @@
       const sendCurve = document.createElement('button'); sendCurve.className = 'workspace-send'; sendCurve.textContent = t('curves.send.label', null, '하단에서 커브 편집 ↙');
       sendCurve.dataset.sceneCurveControl=String(!!scene);
       sendCurve.addEventListener('click', () => this.openBottom('curves')); graph.after(sendCurve);
-      mount(); this.mountWheelPanel(host.querySelector('.wheel-section'), 'right');
+      mount(); this.mountPivotContrast(host.querySelector('.pivot-contrast-host')); this.mountWheelPanel(host.querySelector('.wheel-section'), 'right');
     }
     mountColorMixer(host) {
       host.innerHTML = `<h3>${escapeUI(t('mixer.panel.heading', null, '색상 혼합'))}<button class="group-reset" type="button" aria-label="${escapeUI(t('mixer.reset.aria', null, '8색 혼합 기본값'))}">↺</button></h3><div class="color-mix-colors" role="group" aria-label="${escapeUI(t('mixer.colors.aria', null, '8색 선택'))}"></div><div class="color-mix-elements" role="group" aria-label="${escapeUI(t('mixer.elements.aria', null, '색상 조절 요소'))}"></div><div class="color-mix-fields"></div><button type="button" class="color-mix-preview">${escapeUI(t('mixer.preview.label', null, '미리보기'))}</button>`;
@@ -659,7 +1283,7 @@
       if(this.bottomTool==='mask')this.bottomTool='curves';
       queryUI('.bottom-drawer').classList.toggle('has-wheels',this.bottomTool==='wheels');
       if (!this.workspacePane) {
-        host.innerHTML = `<section class="secondary-workspace" data-i18n-aria="scopes.grading.aria" aria-label="${escapeUI(t('scopes.grading.aria', null, '컬러 그레이딩'))}"><nav class="secondary-tabs" data-i18n-aria="scopes.tools.aria" aria-label="${escapeUI(t('scopes.tools.aria', null, '하단 작업 도구'))}"></nav><div class="secondary-tool"></div></section><aside class="scope-region" data-i18n-aria="scopes.region.aria" aria-label="${escapeUI(t('scopes.region.aria', null, '분석 스코프'))}"><header><span>${escapeUI(t('scopes.panel.heading', null, '스코프'))}</span><select aria-label="${escapeUI(t('scopes.addType.aria', null, '추가할 스코프'))}"><option value="waveform-luma" data-i18n="scopes.type.luma">${escapeUI(t('scopes.type.luma', null, '밝기 웨이브폼'))}</option><option value="waveform" data-i18n="scopes.type.combined">${escapeUI(t('scopes.type.combined', null, 'RGB+밝기 웨이브폼'))}</option><option value="waveform-rgb" data-i18n="scopes.type.rgb">${escapeUI(t('scopes.type.rgb', null, 'RGB 웨이브폼'))}</option><option value="vectorscope" selected data-i18n="scopes.type.vector">${escapeUI(t('scopes.type.vector', null, '벡터스코프'))}</option></select><button type="button" data-i18n-aria="scopes.add.aria" aria-label="${escapeUI(t('scopes.add.aria', null, '스코프 추가'))}">＋</button></header><div class="scope-list"></div></aside>`;
+        host.innerHTML = `<section class="secondary-workspace" data-i18n-aria="scopes.grading.aria" aria-label="${escapeUI(t('scopes.grading.aria', null, '컬러 그레이딩'))}"><nav class="secondary-tabs" data-i18n-aria="scopes.tools.aria" aria-label="${escapeUI(t('scopes.tools.aria', null, '하단 작업 도구'))}"></nav><div class="secondary-tool"></div></section><aside class="scope-region" data-i18n-aria="scopes.region.aria" aria-label="${escapeUI(t('scopes.region.aria', null, '분석 스코프'))}"><header><span>${escapeUI(t('scopes.panel.heading', null, '스코프'))}</span><select aria-label="${escapeUI(t('scopes.addType.aria', null, '추가할 스코프'))}"><option value="waveform-luma" data-i18n="scopes.type.luma">${escapeUI(t('scopes.type.luma', null, '밝기 웨이브폼'))}</option><option value="waveform" data-i18n="scopes.type.combined">${escapeUI(t('scopes.type.combined', null, 'RGB+밝기 웨이브폼'))}</option><option value="waveform-rgb" data-i18n="scopes.type.rgb">${escapeUI(t('scopes.type.rgb', null, 'RGB 웨이브폼'))}</option><option value="waveform-parade" data-i18n="scopes.type.parade">${escapeUI(t('scopes.type.parade', null, 'RGB 퍼레이드'))}</option><option value="vectorscope" selected data-i18n="scopes.type.vector">${escapeUI(t('scopes.type.vector', null, '벡터스코프'))}</option></select><button type="button" data-i18n-aria="scopes.add.aria" aria-label="${escapeUI(t('scopes.add.aria', null, '스코프 추가'))}">＋</button></header><div class="scope-list"></div></aside>`;
         this.workspacePane = host.querySelector('.secondary-workspace'); this.scopePane = host.querySelector('.scope-region');
         const picker=this.scopePane.querySelector('select');
         picker.setAttribute('aria-label',t('scopes.first.aria', null, '첫 스코프 종류'));
@@ -1459,30 +2083,41 @@
     }
     mountScopes() {
       this.closeScopeSettings();
+      this.flushWheelGesture();
       const primary=this.scopes[0], picker=this.scopePane.querySelector('select');
-      picker.value=!primary?'':primary.type==='vectorscope'?'vectorscope':['luma','rgb'].includes(primary.mode)?'waveform-'+primary.mode:'waveform';
+      picker.value=!primary?'':primary.type==='vectorscope'?'vectorscope':['luma','rgb','parade'].includes(primary.mode)?'waveform-'+primary.mode:'waveform';
       picker.nextElementSibling.disabled=this.scopes.length>=4;
       const list = this.scopePane.querySelector('.scope-list');
       const emptyLabel=list.querySelector(':scope > .empty-state-label');
-      for (const canvas of list.querySelectorAll('canvas')) this.chartObserver?.unobserve(canvas);
+      for (const canvas of list.querySelectorAll('canvas')) {
+        this.scopeInteraction.get(canvas)?.cancelDrag?.();
+        this.chartObserver?.unobserve(canvas);
+      }
       list.replaceChildren();
       this.scopes.forEach((scope, index) => {
-        const type = scope.type, name = type === 'waveform' ? t('scopes.waveform.name', null, '웨이브폼') : t('scopes.vector.name', null, '벡터스코프');
+        const type = scope.type, isParade = type === 'waveform' && scope.mode === 'parade';
+        const name = isParade ? t('scopes.parade.name', null, 'RGB 퍼레이드') : type === 'waveform' ? t('scopes.waveform.name', null, '웨이브폼') : t('scopes.vector.name', null, '벡터스코프');
+        const heading = isParade ? t('scopes.paradeCard.heading', null, 'RGB 퍼레이드') : type === 'waveform' ? t('scopes.waveCard.heading', null, '웨이브폼') : t('scopes.vectorCard.heading', null, '벡터스코프 · H / C');
         const card = document.createElement('section'); card.className = 'scope-card'; card.dataset.scope = type;
         card.dataset.scale = scope.scale;
         card.dataset.mode = scope.mode || 'combined';
         card.dataset.units = scope.units || 'percent';
-        card.innerHTML = `<header><span>${escapeUI(type === 'waveform' ? t('scopes.waveCard.heading', null, '웨이브폼') : t('scopes.vectorCard.heading', null, '벡터스코프 · H / C'))}</span><button type="button" class="scope-settings" aria-label="${escapeUI(t('scopes.settings.aria', { index: index + 1, name }, '{index}번 {name} 설정'))}" aria-haspopup="menu" aria-expanded="false">${escapeUI(t('scopes.settings.label', null, '설정'))}</button><button type="button" class="scope-remove" aria-label="${escapeUI(t('scopes.remove.aria', { index: index + 1 }, '{index}번 스코프 제거'))}">×</button></header><canvas role="img" aria-label="${escapeUI(type === 'waveform' ? t('scopes.waveCard.aria', null, '이미지 가로 위치별 RGB와 밝기') : t('scopes.vectorCard.aria', null, '색조와 RGB 크로마 분포'))}"></canvas>`;
+        const pinBarMarkup = type === 'vectorscope' ? `<div class="vector-pin-bar" hidden><span class="vector-pin-bar-values"></span><button type="button" class="vector-pin-reset" aria-label="${escapeUI(t('scopes.vector.pinResetAria', null, '활성 핀 초기화'))}" title="${escapeUI(t('scopes.vector.pinResetTitle', null, '핀 보정값 초기화'))}">↺</button><button type="button" class="vector-pin-delete" aria-label="${escapeUI(t('scopes.vector.pinDeleteAria', null, '활성 핀 삭제'))}" title="${escapeUI(t('scopes.vector.pinDeleteTitle', null, '핀 삭제'))}">×</button></div>` : '';
+        card.innerHTML = `<header><span>${escapeUI(heading)}</span><button type="button" class="scope-settings" aria-label="${escapeUI(t('scopes.settings.aria', { index: index + 1, name }, '{index}번 {name} 설정'))}" aria-haspopup="menu" aria-expanded="false">${escapeUI(t('scopes.settings.label', null, '설정'))}</button><button type="button" class="scope-remove" aria-label="${escapeUI(t('scopes.remove.aria', { index: index + 1 }, '{index}번 스코프 제거'))}">×</button></header><canvas tabindex="0" role="img" aria-label="${escapeUI(type === 'waveform' ? (isParade ? t('scopes.parade.aria', null, 'RGB 채널별 퍼레이드 분포') : t('scopes.waveCard.aria', null, '이미지 가로 위치별 RGB와 밝기')) : t('scopes.vectorCard.aria', null, '색조와 RGB 크로마 분포'))}"></canvas>${pinBarMarkup}`;
         card.querySelector('.scope-remove').addEventListener('click', () => { this.scopes.splice(index, 1); this.mountScopes(); });
         card.querySelector('.scope-settings').addEventListener('click', event => this.openScopeSettings(event.currentTarget, scope, card, index));
         card.tabIndex=0;
-        const context=event=>{if(event.target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])'))return;event.preventDefault();event.stopPropagation();const rect=card.getBoundingClientRect();this.openScopeSettings(card.querySelector('.scope-settings'),scope,card,index,{x:event.type==='contextmenu'?event.clientX:rect.left+8,y:event.type==='contextmenu'?event.clientY:rect.bottom});};
+        const context=event=>{if(event.target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])'))return;if(event.defaultPrevented)return;event.preventDefault();event.stopPropagation();const rect=card.getBoundingClientRect();this.openScopeSettings(card.querySelector('.scope-settings'),scope,card,index,{x:event.type==='contextmenu'?event.clientX:rect.left+8,y:event.type==='contextmenu'?event.clientY:rect.bottom});};
         card.addEventListener('contextmenu',context);card.addEventListener('keydown',event=>{if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey)context(event);});
         if (type === 'vectorscope') {
           card.dataset.centroid = scope.centroid || 'both'; card.dataset.outline = String(scope.outline !== false); card.dataset.zoom2x = String(!!scope.zoom2x);
+          card.querySelector('.vector-pin-reset').addEventListener('click', () => this.resetActiveVectorPin());
+          card.querySelector('.vector-pin-delete').addEventListener('click', () => this.deleteActiveVectorPin());
         }
         list.append(card);
-        this.observeChart(card.querySelector('canvas'));
+        const canvas = card.querySelector('canvas');
+        this.bindScopeCanvas(card, canvas, scope);
+        this.observeChart(canvas);
       });
       if (!this.scopes.length) list.innerHTML = `<p class="scope-empty">${escapeUI(t('scopes.empty.note', null, '＋ 버튼으로 스코프를 추가하세요.'))}</p>`;
       // A chart switch does not change photo selection. Preserve the existing
@@ -1503,7 +2138,7 @@
       const name = scope.type === 'waveform' ? t('scopes.waveform.menuName', null, '웨이브폼') : t('scopes.vector.menuName', null, '벡터스코프'), prefix = t('scopes.menu.prefix', { index: index + 1, name }, '{index}번 {name}');
       const scaleOptions = [['linear',t('scopes.scale.linear', null, '선형')],['hybrid',t('scopes.scale.hybrid', null, '중간 · 선형+로그')],['log',t('scopes.scale.log', null, '로그')]], toggles = [[true,t('scopes.toggle.on', null, '켜기')],[false,t('scopes.toggle.off', null, '끄기')]];
       const fields = scope.type === 'waveform' ? [
-        ['mode',t('scopes.mode.label', null, '종류'),[['luma',t('scopes.mode.luma', null, '밝기')],['combined',t('scopes.mode.combined', null, 'RGB+밝기')],['rgb','RGB']],'combined'],
+        ['mode',t('scopes.mode.label', null, '종류'),[['luma',t('scopes.mode.luma', null, '밝기')],['combined',t('scopes.mode.combined', null, 'RGB+밝기')],['rgb','RGB'],['parade',t('scopes.mode.parade', null, 'RGB 퍼레이드')]],'combined'],
         ['units',t('scopes.units.label', null, '세로축 단위'),[['data',t('scopes.units.data', null, '실제 데이터 레벨')],['percent','0~100'],['1024','0~1024'],['255','0~255']],'percent'],
         ['scale',t('scopes.waveScale.label', null, '스케일'),scaleOptions,'hybrid'],
       ] : [
@@ -1531,7 +2166,7 @@
         for (const [value,label] of field[2]) {
           const choice = document.createElement('button'); choice.type = 'button'; choice.textContent = label; choice.setAttribute('role','menuitemradio'); choice.setAttribute('aria-checked',String(value===valueOf(field))); choice.dataset.value = String(value);
           choice.addEventListener('click', () => {
-            if (field[0] === 'skinGuide') this.skinGuide = value; else { scope[field[0]] = value; card.dataset[field[0]] = String(value); }
+            if (field[0] === 'skinGuide') this.skinGuide = value; else { scope[field[0]] = value; card.dataset[field[0]] = String(value); if (field[0] === 'mode' && scope.type === 'waveform') { const span = card.querySelector('header > span'); if (span) span.textContent = value === 'parade' ? t('scopes.paradeCard.heading', null, 'RGB 퍼레이드') : t('scopes.waveCard.heading', null, '웨이브폼'); const picker = this.scopePane?.querySelector('select'); if (picker && index === 0) picker.value = ['luma','rgb','parade'].includes(value) ? 'waveform-' + value : 'waveform'; } }
             for (const item of sub.querySelectorAll('button')) item.setAttribute('aria-checked',String(item === choice)); update(); this.drawScopes(); this.closeScopeSettings(true);
           }); sub.append(choice);
         }
@@ -1657,27 +2292,95 @@
           if(!wave)continue;
           const sourceLevels=this.sourceLevels();
           const units = wave.analysisAxis?'linear-dwg-di':card.dataset.units||'percent', ticks = wave.analysisAxis?[0,.18,1,10,wave.analysisAxis.max].filter((v,i,a)=>v<=wave.analysisAxis.max&&a.indexOf(v)===i).map(v=>({value:Number(v.toPrecision(3)),normalized:root.SceneCurves.encode(v)/wave.analysisAxis.encodedMax})):E.waveformTicks(units,sourceLevels.maximum);
+          const isParade = card.dataset.mode === 'parade';
           context.globalCompositeOperation = 'lighter';
-          const channels = card.dataset.mode === 'luma' ? ['white'] : card.dataset.mode === 'rgb' ? ['r', 'g', 'b'] : ['r', 'g', 'b', 'white'];
-          const mode = channels.join(',');
+          const channels = isParade ? ['r', 'g', 'b'] : card.dataset.mode === 'luma' ? ['white'] : card.dataset.mode === 'rgb' ? ['r', 'g', 'b'] : ['r', 'g', 'b', 'white'];
+          const mode = isParade ? 'parade' : channels.join(',');
           if (wave.rasterMode !== mode) {
             wave.rasterMode = mode;
-            wave.raster = scopeRaster(columns,levels,pixels => {
-              for (let y=0;y<levels;y++) for (let x=0;x<columns;x++) {
-                const at=(y*columns+x)*4, source=(levels-1-y)*columns+x; let r=0,g=0,b=0;
-                for (const key of channels) { const intensity=E.waveformOpacity(wave.density[key][source]*gain), color=scopeRGB[key]; r+=color[0]*intensity;g+=color[1]*intensity;b+=color[2]*intensity; }
-                if(Math.min(y,levels-1-y)<=Math.max(1,levels/referenceHeight)/2)[r,g,b]=E.waveformEndpointColor(wave.density,source,channels,gain);
-                pixels[at]=r;pixels[at+1]=g;pixels[at+2]=b;pixels[at+3]=255;
-              }
-            });
+            if (isParade) {
+              const edgeThreshold = Math.max(1, levels / referenceHeight) / 2;
+              const sep = columns >= 12 ? 2 : 0, avail = columns - 2 * sep;
+              const w0 = Math.floor(avail / 3), gStart = w0 + sep, w1 = Math.floor((avail - w0) / 2), bStart = gStart + w1 + sep, w2 = columns - bStart;
+              const panes = [
+                { key: 'r', start: 0, width: w0, color: scopeRGB.r },
+                { key: 'g', start: gStart, width: w1, color: scopeRGB.g },
+                { key: 'b', start: bStart, width: w2, color: scopeRGB.b },
+              ];
+              wave.raster = scopeRaster(columns, levels, pixels => {
+                for (let y = 0; y < levels; y++) {
+                  const rowOff = (levels - 1 - y) * columns, isEdge = Math.min(y, levels - 1 - y) <= edgeThreshold;
+                  for (let p = 0; p < 3; p++) {
+                    const { key: ck, start, width: pw, color } = panes[p], dens = wave.density[ck];
+                    for (let lx = 0; lx < pw; lx++) {
+                      const x = start + lx, at = (y * columns + x) * 4;
+                      const lo = Math.floor(lx * columns / pw), hi = Math.max(lo + 1, Math.min(columns, Math.floor((lx + 1) * columns / pw)));
+                      let sum = 0; for (let sxCol = lo; sxCol < hi; sxCol++) sum += dens[rowOff + sxCol];
+                      const d = sum / (hi - lo);
+                      let r = 0, g = 0, b = 0;
+                      if (d > 0) {
+                        if (isEdge) {
+                          const mass = d * gain * .006;
+                          r = color[0] * mass; g = color[1] * mass; b = color[2] * mass;
+                          const shoulder = 1 + Math.max(r, g, b) / 230;
+                          r /= shoulder; g /= shoulder; b /= shoulder;
+                        } else {
+                          const intensity = E.waveformOpacity(d * gain);
+                          r = color[0] * intensity; g = color[1] * intensity; b = color[2] * intensity;
+                        }
+                      }
+                      pixels[at] = r; pixels[at + 1] = g; pixels[at + 2] = b; pixels[at + 3] = 255;
+                    }
+                  }
+                  if (sep) {
+                    for (let s = 0; s < sep; s++) {
+                      for (const sxCol of [w0 + s, gStart + w1 + s]) {
+                        const at = (y * columns + sxCol) * 4;
+                        pixels[at] = 44; pixels[at + 1] = 44; pixels[at + 2] = 44; pixels[at + 3] = 255;
+                      }
+                    }
+                  }
+                }
+              });
+            } else {
+              wave.raster = scopeRaster(columns,levels,pixels => {
+                for (let y=0;y<levels;y++) for (let x=0;x<columns;x++) {
+                  const at=(y*columns+x)*4, source=(levels-1-y)*columns+x; let r=0,g=0,b=0;
+                  for (const key of channels) { const intensity=E.waveformOpacity(wave.density[key][source]*gain), color=scopeRGB[key]; r+=color[0]*intensity;g+=color[1]*intensity;b+=color[2]*intensity; }
+                  if(Math.min(y,levels-1-y)<=Math.max(1,levels/referenceHeight)/2)[r,g,b]=E.waveformEndpointColor(wave.density,source,channels,gain);
+                  pixels[at]=r;pixels[at+1]=g;pixels[at+2]=b;pixels[at+3]=255;
+                }
+              });
+            }
           }
           context.imageSmoothingEnabled = !mobile; context.imageSmoothingQuality = 'high';
           context.drawImage(wave.raster,plotLeftPixel/sx,plotBottom-plotHeight,plotPixels/sx,plotHeight);
           context.globalCompositeOperation = 'source-over'; context.globalAlpha = 1;
           strokeScopeGrid(context,dpr,() => {
             for (const tick of ticks) { const y = plotBottom - E.scopeScale(tick.normalized,scale)*plotHeight; context.moveTo(plotLeft,y);context.lineTo(w-8,y); }
-            for (let i=0;i<=4;i++) { const x=plotLeft+plotWidth*i/4;context.moveTo(x,plotBottom-plotHeight);context.lineTo(x,plotBottom); }
+            if (isParade) {
+              for (let i = 0; i <= 3; i++) { const x = plotLeft + plotWidth * i / 3; context.moveTo(x, plotBottom - plotHeight); context.lineTo(x, plotBottom); }
+            } else {
+              for (let i=0;i<=4;i++) { const x=plotLeft+plotWidth*i/4;context.moveTo(x,plotBottom-plotHeight);context.lineTo(x,plotBottom); }
+            }
           });
+          if (isParade) {
+            const tags = [['R', '#e57b7b', 0], ['G', '#7fd19d', 1], ['B', '#7fb0ea', 2]];
+            context.font = '600 9.5px system-ui, sans-serif';
+            for (const [lbl, col, idx] of tags) {
+              const tx = plotLeft + (plotWidth * idx) / 3 + 5, ty = plotBottom - plotHeight + 11;
+              context.fillStyle = 'rgba(16,18,22,0.72)';
+              context.fillRect(tx - 3, ty - 9, 13, 12);
+              context.fillStyle = col;
+              context.fillText(lbl, tx, ty);
+            }
+          }
+          const st = this.scopeInteraction.get(canvas);
+          if (st) {
+            st.lastWave = wave;
+            st.lastLayout = { left: plotLeft, width: plotWidth, height: plotHeight, bottom: plotBottom, top: plotBottom - plotHeight, w, h, scale };
+            this.drawWaveformOverlay(context, canvas, card, st);
+          }
           context.fillStyle='#aaa';context.font='9px system-ui';
           let previous=-Infinity;
           for(const tick of [...ticks].sort((a,b)=>b.normalized-a.normalized)){
@@ -1688,11 +2391,12 @@
           }
           canvas.dataset.boundaryMode='endpoint-density';
           canvas.dataset.boundaryPresentation='value-axis';canvas.dataset.plotTop='12';canvas.dataset.plotBottom=String(plotBottom);delete canvas.dataset.boundaryTop;
-          canvas.dataset.gridMode='foreground-dual'; canvas.dataset.horizontalGridLines=String(ticks.length); canvas.dataset.verticalGridLines='5';
+          canvas.dataset.gridMode='foreground-dual'; canvas.dataset.horizontalGridLines=String(ticks.length); canvas.dataset.verticalGridLines=isParade?'4':'5';
           canvas.dataset.densityMode = 'additive'; canvas.dataset.sampleGain = mobile?String(.006*gain):'.006';
           canvas.dataset.grainCssPixels = mobile?'2':'adaptive'; canvas.dataset.displayGain = mobile?'1.8':'1';
           canvas.dataset.densityReferenceWidth = String(referenceWidth); canvas.dataset.densityReferenceHeight = String(referenceHeight);
-          canvas.dataset.channels = channels.join(','); canvas.setAttribute('aria-label', card.dataset.mode === 'luma' ? t('scopes.luma.aria', null, '이미지 가로 위치별 밝기') : card.dataset.mode === 'rgb' ? t('scopes.rgb.aria', null, '이미지 가로 위치별 RGB') : t('scopes.combined.aria', null, '이미지 가로 위치별 RGB와 밝기'));
+          canvas.dataset.parade = String(isParade);
+          canvas.dataset.channels = channels.join(','); canvas.setAttribute('aria-label', isParade ? t('scopes.parade.aria', null, 'RGB 채널별 퍼레이드 분포') : card.dataset.mode === 'luma' ? t('scopes.luma.aria', null, '이미지 가로 위치별 밝기') : card.dataset.mode === 'rgb' ? t('scopes.rgb.aria', null, '이미지 가로 위치별 RGB') : t('scopes.combined.aria', null, '이미지 가로 위치별 RGB와 밝기'));
           canvas.dataset.axisUnit = units; canvas.dataset.axisMaximum = String(ticks.at(-1).value);
           canvas.dataset.sourceBitDepth = sourceLevels.bitDepth===null?'':String(sourceLevels.bitDepth);
           canvas.dataset.analysisBitDepth = String(wave.bitDepth);
@@ -1712,6 +2416,9 @@
             return vector;
           });
           if(!vector)continue;
+          const geom = { cx, cy, radius, magnification, scale, dpr, w, h, hdr: !!vector.analysisAxis };
+          const st = this.scopeInteraction.get(canvas);
+          if (st) st.lastVectorGeom = geom;
           const labels = ['R', 'Y', 'G', 'C', 'B', 'M'];
           labels.forEach((label, i) => { const rgb=[[1,0,0],[1,1,0],[0,1,0],[0,1,1],[0,0,1],[1,0,1]][i],hue=vector.analysisAxis?root.SceneColor.oklab.inputCoordinates(root.SceneColor.transform(rgb,root.SceneColor.matrix('srgb','dwg'))).h*360:i*60,direction = E.hueDirection(hue); context.fillStyle = ['#ce6666','#c9be6a','#71b779','#68b8c1','#778fca','#b77db5'][i]; context.font = '10px system-ui'; context.fillText(label, cx + direction.x * (radius + 8) - 3, cy + direction.y * (radius + 8) + 3); });
           context.fillStyle = '#8a8a8a'; context.font = '9px system-ui';
@@ -1719,7 +2426,16 @@
           canvas.setAttribute('aria-label', t('scopes.vector.aria', null, '색조와 RGB 크로마 분포 · 0도 왼쪽 · 90도 위쪽'));
           canvas.dataset.radiusMetric = vector.analysisAxis?'oklab-xS':'rgb-chroma'; canvas.dataset.radiusMaximum = '1';
           const { size, contours } = vector;
-          if (magnification === 2) { context.save(); context.beginPath(); context.arc(cx, cy, radius, 0, Math.PI * 2); context.clip(); }
+          context.save();
+          context.beginPath(); context.arc(cx, cy, radius, 0, Math.PI * 2); context.clip();
+          const activePin = this.getActiveVectorPin();
+          if (activePin && this.controller.isScene?.()) {
+            const gradCanvas = this.getVectorPinGradient(activePin, geom);
+            if (gradCanvas) {
+              context.globalCompositeOperation = 'source-over';
+              context.drawImage(gradCanvas, cx - radius, cy - radius, radius * 2, radius * 2);
+            }
+          }
           const project = (point, mapped = false) => { const distance = Math.hypot(point.x, point.y), length = (mapped ? distance : E.scopeScale(distance, scale)) * radius * magnification; return { x: cx + (distance ? point.x / distance * length : 0), y: cy + (distance ? point.y / distance * length : 0) }; };
           context.globalCompositeOperation = 'lighter';
           context.imageSmoothingEnabled = true; context.imageSmoothingQuality = 'high';
@@ -1729,7 +2445,14 @@
             for (const ratio of [.25,.5,.75,1]) { const r=radius*E.scopeScale(ratio,scale);context.moveTo(cx+r,cy);context.arc(cx,cy,r,0,Math.PI*2); }
             context.moveTo(cx-radius,cy);context.lineTo(cx+radius,cy);context.moveTo(cx,cy-radius);context.lineTo(cx,cy+radius);
           });
-          if (this.skinGuide) { const direction=E.hueDirection(vector.analysisAxis?root.SceneColor.oklab.inputCoordinates(root.SceneColor.transform([.65,.35,.2],root.SceneColor.matrix('srgb','dwg'))).h*360:25);context.strokeStyle='#a78c72';context.lineWidth=1/dpr;context.setLineDash([3,3]);context.beginPath();context.moveTo(cx,cy);context.lineTo(cx+direction.x*radius,cy+direction.y*radius);context.stroke();context.setLineDash([]); }
+          if (this.skinGuide) {
+            const skinHue = vector.analysisAxis ? 49 : 25;
+            const direction = E.hueDirection(skinHue);
+            canvas.dataset.skinGuideHue = String(skinHue);
+            context.strokeStyle='#a78c72';context.lineWidth=1/dpr;context.setLineDash([3,3]);context.beginPath();context.moveTo(cx,cy);context.lineTo(cx+direction.x*radius,cy+direction.y*radius);context.stroke();context.setLineDash([]);
+          } else {
+            delete canvas.dataset.skinGuideHue;
+          }
           canvas.dataset.gridMode='foreground-dual';
           context.globalCompositeOperation = 'source-over'; context.strokeStyle = '#c5d0d9'; context.globalAlpha = .78; context.lineWidth = .8;
           const outlineVisible = card.dataset.outline !== 'false';
@@ -1745,7 +2468,9 @@
           };
           if (centerMode === 'mean' || centerMode === 'both') marker(centers.mean, false);
           if (centerMode === 'weighted' || centerMode === 'both') marker(centers.weighted, true);
-          if (magnification === 2) context.restore();
+          if (this.controller.isScene?.()) this.drawVectorPins(context, geom);
+          context.restore();
+          this.syncVectorPinBar(card);
           canvas.dataset.magnification = String(magnification);
           canvas.dataset.densityReferenceWidth = canvas.dataset.densityReferenceHeight = '256';
           canvas.setAttribute('aria-label', vector.analysisAxis ? t('scopes.hdrVector.aria', { magnification }, 'HDR Oklab 색조와 xS 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대') : t('scopes.sdrVector.aria', { magnification }, 'SDR 색조와 RGB 크로마 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대'));canvas.title=vector.analysisAxis?t('scopes.vector.title', null, 'Oklab H / xS · 선형 DWG 표본 · 피부색 선은 참조색 방향입니다.'):'';if(vector.analysisAxis){context.fillStyle='#aaa';context.fillText('HDR · Oklab H / xS',8,11);}
@@ -1756,6 +2481,857 @@
         }
         canvas.dataset.sourcePixels = String(this.frame.width * this.frame.height);
         canvas.dataset.scale = card.dataset.scale;canvas.dataset.analysisSpace=this.frame.sceneAnalysis?'scene-linear-dwg':'srgb';canvas.dataset.analysisRange=this.frame.sceneAnalysis?'hdr':'sdr';
+      }
+    }
+    getActiveVectorPin() {
+      const nodes = this.controller.getSettings()?.vectorNodes || [];
+      if (!nodes.length) return null;
+      return nodes.find(n => n.id === this.activeVectorNodeId) || null;
+    }
+    vectorToScreen(h, s, geom) {
+      const dir = E.hueDirection(h * 360);
+      const r = E.scopeScale(Math.max(0, Math.min(1, s)), geom.scale) * geom.radius * geom.magnification;
+      return { x: geom.cx + dir.x * r, y: geom.cy + dir.y * r };
+    }
+    screenToVector(px, py, geom) {
+      const dx = px - geom.cx, dy = py - geom.cy;
+      const dist = Math.hypot(dx, dy);
+      const h = ((Math.atan2(-dy, -dx) / (Math.PI * 2)) % 1 + 1) % 1;
+      const scaledR = Math.max(0, Math.min(1, dist / Math.max(1, geom.radius * geom.magnification)));
+      const xS = this.invScopeScale(scaledR, geom.scale);
+      return { h, xS, dist, inside: dist <= geom.radius };
+    }
+    vectorDestination(pin) {
+      const logit2 = x => Math.log2(x / (1 - x));
+      const invLogit2 = z => 1 / (1 + Math.pow(2, -z));
+      const eps = 1 / 1024;
+      const s0 = Math.max(eps, Math.min(1 - eps, pin.s));
+      const hDest = (((pin.h + (pin.dH || 0)) % 1) + 1) % 1;
+      const sDest = Math.max(eps, Math.min(1 - eps, invLogit2(logit2(s0) + (pin.dS || 0))));
+      return { h: hDest, s: sDest };
+    }
+    getVectorPinGradient(pin, geom) {
+      const beta = pin.beta ?? (1 / 12), gamma = pin.gamma ?? 0.22;
+      const key = `${pin.h.toFixed(5)}:${pin.s.toFixed(5)}:${beta.toFixed(5)}:${gamma.toFixed(5)}:${geom.scale}:${geom.magnification}`;
+      if (this.vectorGradCache.has(key)) {
+        const hit = this.vectorGradCache.get(key);
+        this.vectorGradCache.delete(key);
+        this.vectorGradCache.set(key, hit);
+        return hit;
+      }
+      const size = 128, half = size / 2;
+      const canvas = root.document.createElement('canvas');
+      canvas.width = size; canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const img = ctx.createImageData(size, size);
+      const profile = { gamut: 'srgb', transfer: 'srgb', white: 'D65', reference: 'display-relative' };
+      const oklab = root.SceneColor?.oklab, lut = root.SceneColor?.lut;
+      if (!oklab || !lut) return null;
+      const L = 0.68;
+      for (let iy = 0; iy < size; iy++) {
+        const v = (iy + 0.5) / half - 1;
+        for (let ix = 0; ix < size; ix++) {
+          const u = (ix + 0.5) / half - 1;
+          const dist = Math.hypot(u, v);
+          if (dist > 1) continue;
+          const h = ((Math.atan2(-v, -u) / (Math.PI * 2)) % 1 + 1) % 1;
+          const xS = this.invScopeScale(Math.min(1, dist / geom.magnification), geom.scale);
+          const d = Math.abs(h - pin.h), dh = Math.min(d, 1 - d);
+          const th = dh / beta, ts = Math.abs(xS - pin.s) / gamma;
+          if (th >= 1 || ts >= 1) continue;
+          const qh = 1 - th * th, qs = 1 - ts * ts;
+          const K = (qh * qh) * (qs * qs);
+          if (K <= 1e-4) continue;
+          const C = 0.25 * L * xS / Math.max(0.18, 1 - xS);
+          const rad = h * Math.PI * 2;
+          const rgb = lut.fromDwg(oklab.fromLab([L, C * Math.cos(rad), C * Math.sin(rad)]), profile);
+          const at = (iy * size + ix) * 4;
+          img.data[at] = Math.round(255 * Math.max(0, Math.min(1, rgb[0])));
+          img.data[at + 1] = Math.round(255 * Math.max(0, Math.min(1, rgb[1])));
+          img.data[at + 2] = Math.round(255 * Math.max(0, Math.min(1, rgb[2])));
+          img.data[at + 3] = Math.round(255 * 0.34 * K);
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      if (this.vectorGradCache.size >= 8) this.vectorGradCache.delete(this.vectorGradCache.keys().next().value);
+      this.vectorGradCache.set(key, canvas);
+      return canvas;
+    }
+    drawVectorPins(context, geom) {
+      const nodes = this.controller.getSettings()?.vectorNodes || [];
+      if (!nodes.length) return;
+      const activeId = this.activeVectorNodeId;
+      const activePin = nodes.find(n => n.id === activeId);
+      if (activePin) {
+        const beta = activePin.beta ?? (1 / 12), gamma = activePin.gamma ?? 0.22;
+        const sMin = Math.max(0, activePin.s - gamma), sMax = Math.min(1, activePin.s + gamma);
+        const rMin = E.scopeScale(sMin, geom.scale) * geom.radius * geom.magnification;
+        const rMax = E.scopeScale(sMax, geom.scale) * geom.radius * geom.magnification;
+        const hStart = activePin.h - beta, hEnd = activePin.h + beta;
+        const steps = 40;
+        context.save();
+        context.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const h = hStart + (hEnd - hStart) * (i / steps);
+          const dir = E.hueDirection(h * 360);
+          const x = geom.cx + dir.x * rMax, y = geom.cy + dir.y * rMax;
+          if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
+        }
+        if (rMin > 0.5) {
+          for (let i = steps; i >= 0; i--) {
+            const h = hStart + (hEnd - hStart) * (i / steps);
+            const dir = E.hueDirection(h * 360);
+            context.lineTo(geom.cx + dir.x * rMin, geom.cy + dir.y * rMin);
+          }
+        } else {
+          context.lineTo(geom.cx, geom.cy);
+        }
+        context.closePath();
+        context.setLineDash([3, 3]);
+        context.strokeStyle = 'rgba(235, 240, 248, 0.58)';
+        context.lineWidth = 1;
+        context.stroke();
+        context.setLineDash([]);
+        context.restore();
+      }
+      // Draw inactive pins first: small (±3.5px), thin (1px), faint crosshair (+)
+      for (const pin of nodes) {
+        if (pin.id === activeId) continue;
+        const p = this.vectorToScreen(pin.h, pin.s, geom);
+        const arm = 3.5;
+        context.save();
+        context.lineCap = 'butt';
+        context.beginPath();
+        context.moveTo(p.x - arm, p.y); context.lineTo(p.x + arm, p.y);
+        context.moveTo(p.x, p.y - arm); context.lineTo(p.x, p.y + arm);
+        context.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+        context.lineWidth = 2.2;
+        context.stroke();
+        context.strokeStyle = 'rgba(225, 230, 238, 0.42)';
+        context.lineWidth = 1;
+        context.stroke();
+        context.restore();
+      }
+      // Draw active pin last: small (±4.5px), medium-weight (1.75px), crisp dark-core crosshair (+) + tether
+      if (activePin) {
+        const p = this.vectorToScreen(activePin.h, activePin.s, geom);
+        const hasOffset = Math.abs(activePin.dH || 0) > 1e-6 || Math.abs(activePin.dS || 0) > 1e-6;
+        if (hasOffset) {
+          const dest = this.vectorDestination(activePin);
+          const dp = this.vectorToScreen(dest.h, dest.s, geom);
+          context.save();
+          context.beginPath();
+          context.moveTo(p.x, p.y);
+          context.lineTo(dp.x, dp.y);
+          context.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+          context.lineWidth = 2.2;
+          context.stroke();
+          context.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+          context.lineWidth = 1;
+          context.stroke();
+          context.beginPath();
+          context.arc(dp.x, dp.y, 3.2, 0, Math.PI * 2);
+          context.strokeStyle = 'rgba(17, 19, 24, 0.82)';
+          context.lineWidth = 2.6;
+          context.stroke();
+          context.strokeStyle = '#ffffff';
+          context.lineWidth = 1.3;
+          context.stroke();
+          context.restore();
+        }
+        const arm = 4.5;
+        const px = Math.round(p.x), py = Math.round(p.y);
+        context.save();
+        context.lineCap = 'butt';
+        context.beginPath();
+        context.moveTo(px - (arm + 0.9), py); context.lineTo(px + (arm + 0.9), py);
+        context.moveTo(px, py - (arm + 0.9)); context.lineTo(px, py + (arm + 0.9));
+        context.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        context.lineWidth = 3.6;
+        context.stroke();
+        context.beginPath();
+        context.moveTo(px - arm, py); context.lineTo(px + arm, py);
+        context.moveTo(px, py - arm); context.lineTo(px, py + arm);
+        context.strokeStyle = '#080808';
+        context.lineWidth = 1.8;
+        context.stroke();
+        context.restore();
+      }
+    }
+    syncVectorPinBar(card) {
+      const bar = card?.querySelector('.vector-pin-bar');
+      if (!bar) return;
+      const pin = this.controller.isScene?.() ? this.getActiveVectorPin() : null;
+      bar.hidden = !pin;
+      if (!pin) return;
+      const hDeg = Math.round((pin.dH || 0) * 360);
+      const sVal = Number((pin.dS || 0).toFixed(2));
+      const lVal = Number((pin.dL || 0).toFixed(2));
+      const fmt = (v, unit = '') => `${v > 0 ? '+' : ''}${v}${unit}`;
+      bar.querySelector('.vector-pin-bar-values').textContent = `H ${fmt(hDeg, '°')} · S ${fmt(sVal)} · L ${fmt(lVal, ' EV')}`;
+    }
+    resetActiveVectorPin() {
+      const id = this.activeVectorNodeId;
+      if (!id || !this.controller.isScene?.()) return;
+      this.cancelEditingGestures();
+      this.scopeEditRevision++;
+      this.controller.numericGestureBoundary?.();
+      this.controller.edit(s => {
+        const node = s.vectorNodes?.find(n => n.id === id);
+        if (node) { node.dH = 0; node.dS = 0; node.dL = 0; }
+      }, { label: t('scopes.vector.pinResetHistory', null, '벡터스코프 핀 초기화') });
+      this.drawScopes();
+    }
+    deleteActiveVectorPin(targetId = this.activeVectorNodeId) {
+      if (!targetId || !this.controller.isScene?.()) return;
+      this.cancelEditingGestures();
+      this.scopeEditRevision++;
+      this.controller.numericGestureBoundary?.();
+      this.controller.edit(s => {
+        if (!Array.isArray(s.vectorNodes)) return;
+        s.vectorNodes = s.vectorNodes.filter(n => n.id !== targetId);
+      }, { label: t('scopes.vector.pinDeleteHistory', null, '벡터스코프 핀 삭제') });
+      if (this.activeVectorNodeId === targetId) {
+        const remaining = this.controller.getSettings()?.vectorNodes || [];
+        this.activeVectorNodeId = remaining.length ? remaining[remaining.length - 1].id : null;
+      }
+      this.drawScopes();
+    }
+    drawWaveformOverlay(context, canvas, card, st) {
+      const layout = st.lastLayout;
+      if (!layout || !this.controller.hasSelection()) return;
+      const isParade = card.dataset.mode === 'parade';
+      context.save();
+      if (st.drag) {
+        if (st.drag.kind === 'basic') {
+          const z = st.drag.zone;
+          const yTop = layout.bottom - z.y1 * layout.height;
+          const yBot = layout.bottom - z.y0 * layout.height;
+          context.fillStyle = 'rgba(255, 255, 255, 0.11)';
+          context.fillRect(layout.left, yTop, layout.width, yBot - yTop);
+          const val = Number(this.controller.getSettings()?.[z.key] ?? 0);
+          const badge = this.formatZoneReadout(z.key, val);
+          this.drawScopeBadge(context, layout.left + layout.width / 2, Math.max(layout.top + 4, yTop + 4), badge);
+        } else if (st.drag.kind === 'parade-lift') {
+          const idx = ['r', 'g', 'b'].indexOf(st.drag.ch);
+          const colW = layout.width / 3, colX = layout.left + colW * idx;
+          const colTint = st.drag.ch === 'r' ? 'rgba(215,102,102,0.14)' : st.drag.ch === 'g' ? 'rgba(112,181,138,0.14)' : 'rgba(113,155,210,0.14)';
+          context.fillStyle = colTint;
+          context.fillRect(colX, layout.top, colW, layout.height);
+          const py = st.drag.pivotY;
+          context.setLineDash([3, 3]);
+          context.strokeStyle = st.drag.ch === 'r' ? '#e57b7b' : st.drag.ch === 'g' ? '#7fd19d' : '#7fb0ea';
+          context.lineWidth = 1;
+          context.beginPath(); context.moveTo(colX, py); context.lineTo(colX + colW, py); context.stroke();
+          context.setLineDash([]);
+          const sgn = st.drag.a > 0 ? '+' : '';
+          this.drawScopeBadge(context, colX + colW / 2, layout.top + 4, `${st.drag.ch.toUpperCase()} ${t('curves.pivotContrast.kindLift', null, '리프트')} ${sgn}${Number(st.drag.a.toFixed(3))}`);
+        }
+      } else if (st.hover) {
+        if (!isParade && st.hover.zone) {
+          const z = st.hover.zone;
+          const yTop = layout.bottom - z.y1 * layout.height;
+          const yBot = layout.bottom - z.y0 * layout.height;
+          context.fillStyle = 'rgba(255, 255, 255, 0.06)';
+          context.fillRect(layout.left, yTop, layout.width, yBot - yTop);
+          const val = Number(this.controller.getSettings()?.[z.key] ?? 0);
+          this.drawScopeBadge(context, layout.left + layout.width - 48, layout.top + 4, this.formatZoneReadout(z.key, val));
+        } else if (isParade && st.hover.ch) {
+          const idx = ['r', 'g', 'b'].indexOf(st.hover.ch);
+          const colW = layout.width / 3, colX = layout.left + colW * idx;
+          context.fillStyle = 'rgba(255, 255, 255, 0.05)';
+          context.fillRect(colX, layout.top, colW, layout.height);
+        }
+      }
+      if (st.pivotIndicator && (canvas === canvas.ownerDocument.activeElement || st.pivotIndicator.expires > performance.now())) {
+        const pi = st.pivotIndicator;
+        const x0 = pi.ch ? layout.left + (layout.width / 3) * ['r', 'g', 'b'].indexOf(pi.ch) : layout.left;
+        const x1 = pi.ch ? x0 + layout.width / 3 : layout.left + layout.width;
+        context.setLineDash([4, 3]);
+        context.strokeStyle = pi.ch === 'r' ? '#e57b7b' : pi.ch === 'g' ? '#7fd19d' : pi.ch === 'b' ? '#7fb0ea' : 'rgba(220, 232, 248, 0.78)';
+        context.lineWidth = 1;
+        context.beginPath(); context.moveTo(x0, pi.y); context.lineTo(x1, pi.y); context.stroke();
+        context.setLineDash([]);
+        if (pi.label) this.drawScopeBadge(context, (x0 + x1) / 2, Math.max(layout.top + 3, pi.y - 18), pi.label);
+      }
+      context.restore();
+    }
+    drawScopeBadge(context, cx, y, text) {
+      context.save();
+      context.font = '9.5px system-ui, sans-serif';
+      const tw = context.measureText(text).width + 10;
+      const bx = Math.max(4, Math.min(context.canvas.clientWidth - tw - 4, cx - tw / 2));
+      context.fillStyle = 'rgba(16, 18, 22, 0.84)';
+      context.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      context.lineWidth = 0.75;
+      context.fillRect(bx, y, tw, 15);
+      context.strokeRect(bx, y, tw, 15);
+      context.fillStyle = '#eef2f8';
+      context.textAlign = 'center';
+      context.fillText(text, bx + tw / 2, y + 10.5);
+      context.restore();
+    }
+    ensureScopeFocusGuards(doc) {
+      if (this.scopeFocusDocs.has(doc)) return;
+      this.scopeFocusDocs.add(doc);
+      doc.addEventListener('pointerdown', event => {
+        const active = doc.activeElement;
+        if (active?.matches?.('.scope-card canvas') && !active.contains(event.target)) {
+          active.blur();
+        }
+      }, true);
+    }
+    bindScopeCanvas(card, canvas, scope) {
+      const doc = canvas.ownerDocument;
+      this.ensureScopeFocusGuards(doc);
+      const st = { hover: null, drag: null, pivotIndicator: null, lastWave: null, lastLayout: null, lastVectorGeom: null };
+      this.scopeInteraction.set(canvas, st);
+      const redrawThis = () => { if (this.frame && canvas.isConnected) this.drawScopes(this.frame.width, false, canvas); };
+      canvas.addEventListener('focus', () => {
+        canvas.dataset.wheelActive = 'true';
+        redrawThis();
+      });
+      canvas.addEventListener('blur', () => {
+        delete canvas.dataset.wheelActive;
+        st.pivotIndicator = null;
+        this.flushWheelGesture();
+        redrawThis();
+      });
+      canvas.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !st.drag) {
+          event.preventDefault();
+          event.stopPropagation();
+          canvas.blur();
+        }
+      });
+      if (scope.type === 'waveform') {
+        const wavePoint = (clientX, clientY) => {
+          const rect = canvas.getBoundingClientRect();
+          const layout = st.lastLayout || E.waveformGeometry(rect.width, rect.height);
+          const lx = clientX - rect.left, ly = clientY - rect.top;
+          const inside = lx >= layout.left && lx <= layout.left + layout.width && ly >= layout.top && ly <= layout.bottom;
+          const yNorm = Math.max(0, Math.min(1, (layout.bottom - ly) / Math.max(1, layout.height)));
+          const xNorm = Math.max(0, Math.min(1, (lx - layout.left) / Math.max(1, layout.width)));
+          const ch = xNorm < 1 / 3 ? 'r' : xNorm < 2 / 3 ? 'g' : 'b';
+          const zones = this.waveformZones();
+          const zone = zones.find(z => yNorm >= z.y0 && yNorm <= z.y1) || zones[zones.length - 1];
+          return { lx, ly, inside, yNorm, xNorm, ch, zone, layout };
+        };
+        canvas.addEventListener('pointermove', event => {
+          if (st.drag || !this.controller.hasSelection()) return;
+          const pt = wavePoint(event.clientX, event.clientY);
+          const isParade = card.dataset.mode === 'parade';
+          if (!pt.inside) {
+            if (st.hover || st.pivotIndicator) { st.hover = null; st.pivotIndicator = null; redrawThis(); }
+            return;
+          }
+          const focused = canvas === doc.activeElement;
+          st.hover = isParade ? { ch: pt.ch, y: pt.ly } : { zone: pt.zone, y: pt.ly };
+          if (focused && this.controller.isScene?.()) {
+            const qLin = this.invScopeScale(pt.yNorm, card.dataset.scale);
+            const p = root.SceneCurves.waveformYToPivot(qLin, { hdr: !!st.lastWave?.analysisAxis, maxLinear: st.lastWave?.analysisAxis?.max || 1 });
+            st.pivotIndicator = { y: pt.ly, ch: isParade ? pt.ch : null, p, label: null, expires: 0 };
+          } else if (st.pivotIndicator && st.pivotIndicator.expires <= performance.now()) {
+            st.pivotIndicator = null;
+          }
+          redrawThis();
+        });
+        canvas.addEventListener('pointerleave', () => {
+          if (st.drag) return;
+          if (st.hover || st.pivotIndicator) { st.hover = null; st.pivotIndicator = null; redrawThis(); }
+        });
+        canvas.addEventListener('pointerdown', event => {
+          if (event.button !== 0) return;
+          canvas.focus({ preventScroll: true });
+          canvas.dataset.wheelActive = 'true';
+          if (!this.controller.hasSelection() || st.drag || this.hasActiveScopeDrag()) return;
+          const pt = wavePoint(event.clientX, event.clientY);
+          if (!pt.inside) { redrawThis(); return; }
+          const isParade = card.dataset.mode === 'parade';
+          if (isParade && !this.controller.isScene?.()) { redrawThis(); return; }
+          event.preventDefault();
+          this.flushWheelGesture();
+          canvas.setPointerCapture(event.pointerId);
+          const owner = this.controller.getEditingKey?.();
+          const gesture = {};
+          this.controller.numericGestureBoundary?.();
+          this.controller.analysisInput?.(canvas, event.pointerId);
+          if (!isParade) {
+            const zone = pt.zone;
+            const beforeValue = Number(this.controller.getSettings()?.[zone.key] ?? 0);
+            const height = Math.max(80, pt.layout.height);
+            let position = sliderPosition(beforeValue, zone.min, zone.max, zone.exposure);
+            const p0 = sliderPosition(0, zone.min, zone.max, zone.exposure);
+            const snap = root.DragSnapHelper?.createZeroSnap({ initialU: (position - p0) * height, minU: -p0 * height, maxU: (1 - p0) * height, timestamp: event.timeStamp }) || null;
+            let lastY = event.clientY, finished = false, mutated = false;
+            let dragRevision = ++this.scopeEditRevision;
+            st.drag = { kind: 'basic', zone, pointerId: event.pointerId };
+            this.activeScopeDrag = st.drag;
+            redrawThis();
+            const applyVal = (val, force = false) => {
+              const clamped = Number(Math.max(zone.min, Math.min(zone.max, val)).toFixed(6));
+              if (!force && Object.is(clamped, Number(this.controller.getSettings()?.[zone.key] ?? 0))) return;
+              mutated = true;
+              dragRevision = ++this.scopeEditRevision;
+              this.controller.setScalar(zone.key, clamped, {
+                label: t('develop.numeric.history', { label: zone.label, value: AdvancedColorUI.formatValue(clamped) }, '{label} {value}'),
+                gesture,
+              });
+              this.syncBasicSliderDOM(zone.key, clamped);
+              redrawThis();
+            };
+            const onMove = moveEvent => {
+              if (finished || moveEvent.pointerId !== event.pointerId) return;
+              if ((this.controller.getEditingKey?.() ?? null) !== owner) { finish(moveEvent, true); return; }
+              const samples = typeof moveEvent.getCoalescedEvents === 'function' ? moveEvent.getCoalescedEvents() : null;
+              const list = samples && samples.length ? samples : [moveEvent];
+              let snappedNeutral = false;
+              for (let i = 0; i < list.length; i++) {
+                const ev = list[i];
+                const sens = ev.shiftKey ? v5Prefs.shiftSensitivity : 1;
+                const dy = -(ev.clientY - lastY) * sens;
+                lastY = ev.clientY;
+                if (snap) {
+                  const res = snap.step(dy, ev.timeStamp);
+                  position = Math.max(0, Math.min(1, p0 + res.u / height));
+                  snappedNeutral = res.snapped || res.atZero;
+                } else {
+                  position = Math.max(0, Math.min(1, position + dy / height));
+                }
+              }
+              const nextVal = snappedNeutral ? 0 : sliderValue(position, zone.min, zone.max, zone.exposure);
+              applyVal(nextVal);
+            };
+            const onKey = keyEvent => {
+              if (keyEvent.key === 'Escape' && !finished) { keyEvent.preventDefault(); keyEvent.stopPropagation(); finish(keyEvent, true); }
+            };
+            const finish = (endEvent, cancel = false) => {
+              if (finished) return;
+              if (endEvent?.pointerId !== undefined && endEvent.pointerId !== event.pointerId) return;
+              finished = true;
+              st.cancelDrag = null;
+              editingGestures.delete(cancelFn);
+              canvas.removeEventListener('pointermove', onMove);
+              canvas.removeEventListener('pointerup', onEnd);
+              canvas.removeEventListener('pointercancel', onCancel);
+              canvas.removeEventListener('lostpointercapture', onEnd);
+              doc.removeEventListener('keydown', onKey, true);
+              if (canvas.hasPointerCapture?.(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+              if (cancel && mutated && (this.controller.getEditingKey?.() ?? null) === owner && this.scopeEditRevision === dragRevision) applyVal(beforeValue, true);
+              if (this.activeScopeDrag === st.drag) this.activeScopeDrag = null;
+              st.drag = null;
+              this.controller.analysisCommit?.(canvas, event.pointerId);
+              this.controller.numericGestureBoundary?.();
+              redrawThis();
+            };
+            const onEnd = e => {
+              if (e?.pointerId !== undefined && e.pointerId !== event.pointerId) return;
+              if (e?.type === 'pointerup' && (this.controller.getEditingKey?.() ?? null) === owner) onMove(e);
+              finish(e, false);
+            };
+            const onCancel = e => finish(e, true), cancelFn = () => finish(null, true);
+            st.cancelDrag = cancelFn;
+            editingGestures.add(cancelFn);
+            canvas.addEventListener('pointermove', onMove);
+            canvas.addEventListener('pointerup', onEnd);
+            canvas.addEventListener('pointercancel', onCancel);
+            canvas.addEventListener('lostpointercapture', onEnd);
+            doc.addEventListener('keydown', onKey, true);
+          } else {
+            // RGB Parade vertical drag -> localized channel lift warp op (lazy rollup only when non-zero drag needs capacity/budget)
+            const Q = root.SceneCurves;
+            const ch = pt.ch;
+            const qLin = this.invScopeScale(pt.yNorm, card.dataset.scale);
+            const pivot = Q.waveformYToPivot(qLin, { hdr: !!st.lastWave?.analysisAxis, maxLinear: st.lastWave?.analysisAxis?.max || 1 });
+            const curSettings = this.controller.getSettings();
+            const beforeWarps = structuredClone(curSettings?.curveWarps || []);
+            const beforePrefix = curSettings?.curveWarpPrefix ? structuredClone(curSettings.curveWarpPrefix) : undefined;
+            const lastOp = beforeWarps[beforeWarps.length - 1];
+            const effCoalesce = lastOp
+              ? Math.min(0.01, 0.25 * Math.min(Math.min(lastOp.p, 1 - lastOp.p, 0.125), Math.min(pivot, 1 - pivot, 0.125)))
+              : 0;
+            const reuse = !!lastOp && lastOp.enabled !== false && lastOp.target === ch && lastOp.kind === 'lift' && Math.abs(lastOp.p - pivot) <= effCoalesce;
+            const activeP = reuse ? lastOp.p : pivot;
+            const startA = reuse ? lastOp.a : 0;
+            const cleanBaseWarps = reuse ? beforeWarps.slice(0, -1) : beforeWarps;
+            const cleanBasePrefix = beforePrefix;
+            const maxAbsA = 0.25;
+            const pxPerUnit = Math.max(120, pt.layout.height * 2);
+            const snap = root.DragSnapHelper?.createZeroSnap({ initialU: startA * pxPerUnit, minU: -maxAbsA * pxPerUnit, maxU: maxAbsA * pxPerUnit, timestamp: event.timeStamp }) || null;
+            let lastY = event.clientY, currentA = startA, finished = false, mutated = false;
+            let dragRevision = ++this.scopeEditRevision;
+            st.drag = { kind: 'parade-lift', ch, p: activeP, pivotY: pt.ly, a: currentA, pointerId: event.pointerId };
+            this.activeScopeDrag = st.drag;
+            redrawThis();
+            const commitA = (aVal, force = false) => {
+              const qA = Math.max(-maxAbsA, Math.min(maxAbsA, Math.round(aVal * 1024) / 1024));
+              if (!force && qA === currentA) return;
+              currentA = qA;
+              st.drag.a = qA;
+              mutated = true;
+              dragRevision = ++this.scopeEditRevision;
+              let nextState;
+              if (qA === startA) {
+                nextState = { warps: structuredClone(beforeWarps), prefix: beforePrefix ? structuredClone(beforePrefix) : undefined };
+              } else if (qA === 0) {
+                nextState = { warps: structuredClone(cleanBaseWarps), prefix: cleanBasePrefix ? structuredClone(cleanBasePrefix) : undefined };
+              } else {
+                nextState = Q.appendWarp(cleanBaseWarps, cleanBasePrefix, { target: ch, kind: 'lift', p: activeP, a: qA }, { coalesceDeltaP: 0 });
+              }
+              this.controller.edit(s => {
+                s.curveWarps = nextState.warps;
+                if (nextState.prefix) s.curveWarpPrefix = nextState.prefix;
+                else delete s.curveWarpPrefix;
+              }, {
+                label: t('scopes.parade.liftHistory', { channel: ch.toUpperCase() }, '{channel} 퍼레이드 리프트'),
+                gesture,
+              });
+              this.syncPivotContrastUI();
+              for (const plot of this.plots) if (['master', 'r', 'g', 'b'].includes(plot.key)) this.drawPlot(plot);
+              redrawThis();
+            };
+            const onMove = moveEvent => {
+              if (finished || moveEvent.pointerId !== event.pointerId) return;
+              if ((this.controller.getEditingKey?.() ?? null) !== owner) { finish(moveEvent, true); return; }
+              const samples = typeof moveEvent.getCoalescedEvents === 'function' ? moveEvent.getCoalescedEvents() : null;
+              const list = samples && samples.length ? samples : [moveEvent];
+              let nextA = currentA, snappedNeutral = false;
+              for (let i = 0; i < list.length; i++) {
+                const ev = list[i];
+                const sens = ev.shiftKey ? v5Prefs.shiftSensitivity : 1;
+                const dy = -(ev.clientY - lastY) * sens;
+                lastY = ev.clientY;
+                if (snap) {
+                  const res = snap.step(dy, ev.timeStamp);
+                  nextA = res.u / pxPerUnit;
+                  snappedNeutral = res.snapped || res.atZero;
+                } else {
+                  nextA = Math.max(-maxAbsA, Math.min(maxAbsA, nextA + dy / pxPerUnit));
+                }
+              }
+              commitA(snappedNeutral ? 0 : nextA);
+            };
+            const onKey = keyEvent => {
+              if (keyEvent.key === 'Escape' && !finished) { keyEvent.preventDefault(); keyEvent.stopPropagation(); finish(keyEvent, true); }
+            };
+            const finish = (endEvent, cancel = false) => {
+              if (finished) return;
+              if (endEvent?.pointerId !== undefined && endEvent.pointerId !== event.pointerId) return;
+              finished = true;
+              st.cancelDrag = null;
+              editingGestures.delete(cancelFn);
+              canvas.removeEventListener('pointermove', onMove);
+              canvas.removeEventListener('pointerup', onEnd);
+              canvas.removeEventListener('pointercancel', onCancel);
+              canvas.removeEventListener('lostpointercapture', onEnd);
+              doc.removeEventListener('keydown', onKey, true);
+              if (canvas.hasPointerCapture?.(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+              if (cancel && mutated && (this.controller.getEditingKey?.() ?? null) === owner && this.scopeEditRevision === dragRevision) {
+                dragRevision = ++this.scopeEditRevision;
+                this.controller.edit(s => {
+                  s.curveWarps = structuredClone(beforeWarps);
+                  if (beforePrefix) s.curveWarpPrefix = structuredClone(beforePrefix);
+                  else delete s.curveWarpPrefix;
+                }, { gesture });
+                this.syncPivotContrastUI();
+                for (const plot of this.plots) if (['master', 'r', 'g', 'b'].includes(plot.key)) this.drawPlot(plot);
+              }
+              if (this.activeScopeDrag === st.drag) this.activeScopeDrag = null;
+              st.drag = null;
+              this.controller.analysisCommit?.(canvas, event.pointerId);
+              this.controller.numericGestureBoundary?.();
+              redrawThis();
+            };
+            const onEnd = e => {
+              if (e?.pointerId !== undefined && e.pointerId !== event.pointerId) return;
+              if (e?.type === 'pointerup' && (this.controller.getEditingKey?.() ?? null) === owner) onMove(e);
+              finish(e, false);
+            };
+            const onCancel = e => finish(e, true), cancelFn = () => finish(null, true);
+            st.cancelDrag = cancelFn;
+            editingGestures.add(cancelFn);
+            canvas.addEventListener('pointermove', onMove);
+            canvas.addEventListener('pointerup', onEnd);
+            canvas.addEventListener('pointercancel', onCancel);
+            canvas.addEventListener('lostpointercapture', onEnd);
+            doc.addEventListener('keydown', onKey, true);
+          }
+        });
+        canvas.addEventListener('wheel', event => {
+          if (canvas !== doc.activeElement || event.ctrlKey || event.metaKey || event.altKey) return;
+          const delta = event.deltaY;
+          if (!delta) return;
+          if (this.hasActiveScopeDrag() || !this.controller.isScene?.() || !this.controller.hasSelection()) return;
+          const pt = wavePoint(event.clientX, event.clientY);
+          if (!pt.inside) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const isParade = card.dataset.mode === 'parade';
+          const target = isParade ? pt.ch : 'shared';
+          const Q = root.SceneCurves;
+          const qLin = this.invScopeScale(pt.yNorm, card.dataset.scale);
+          const pivot = Q.waveformYToPivot(qLin, { hdr: !!st.lastWave?.analysisAxis, maxLinear: st.lastWave?.analysisAxis?.max || 1 });
+          // Locked convention: Scroll Down (deltaY > 0) = Contrast UP, Scroll Up (deltaY < 0) = Contrast DOWN
+          const step = Math.sign(delta) * (event.shiftKey ? 4 : 16) / 1024;
+          const curSettings = this.controller.getSettings();
+          const appended = Q.appendWarp(
+            curSettings?.curveWarps || [],
+            curSettings?.curveWarpPrefix,
+            { target, kind: 'contrast', p: pivot, a: step },
+            { coalesceDeltaP: 0.01 }
+          );
+          const latest = appended.warps[appended.warps.length - 1];
+          const sameLatest = !!latest && latest.target === target && latest.kind === 'contrast' && Math.abs(latest.p - pivot) < 0.01;
+          const activeP = sameLatest ? latest.p : pivot;
+          const shownA = sameLatest ? latest.a : 0;
+          const gesture = this.wheelGestureFor('warp', `${target}:${Math.round(activeP * 100)}`);
+          this.scopeEditRevision++;
+          this.controller.edit(s => {
+            s.curveWarps = appended.warps;
+            if (appended.prefix) s.curveWarpPrefix = appended.prefix;
+            else delete s.curveWarpPrefix;
+          }, {
+            label: target === 'shared' ? t('curves.pivotContrast.heading', null, '피벗 대비') : t('scopes.parade.contrastHistory', { channel: target.toUpperCase() }, '{channel} 피벗 대비'),
+            gesture,
+          });
+          const sgn = shownA > 0 ? '+' : '';
+          st.pivotIndicator = {
+            y: pt.ly,
+            ch: isParade ? target : null,
+            p: activeP,
+            label: `${isParade ? target.toUpperCase() + ' ' : ''}p ${activeP.toFixed(2)} · ${sgn}${Number(shownA.toFixed(3))}`,
+            expires: performance.now() + 900,
+          };
+          this.syncPivotContrastUI();
+          for (const plot of this.plots) if (['master', 'r', 'g', 'b'].includes(plot.key)) this.drawPlot(plot);
+          redrawThis();
+        }, { passive: false });
+      } else {
+        // Vectorscope interactions: click/create/select, drag dH/dS, focused wheel dL, right-click delete, dblclick reset
+        const hitPin = (px, py, geom) => {
+          if (Math.hypot(px - geom.cx, py - geom.cy) > geom.radius) return null;
+          const nodes = this.controller.getSettings()?.vectorNodes || [];
+          const activeId = this.activeVectorNodeId;
+          let bestSrc = null, bestSrcDist = 12;
+          let bestDst = null, bestDstDist = 12;
+          for (const pin of nodes) {
+            const sp = this.vectorToScreen(pin.h, pin.s, geom);
+            if (Math.hypot(sp.x - geom.cx, sp.y - geom.cy) <= geom.radius + 6) {
+              const dSrc = Math.hypot(px - sp.x, py - sp.y);
+              if (dSrc <= bestSrcDist) { bestSrcDist = dSrc; bestSrc = pin; }
+            }
+            if (pin.id === activeId && (Math.abs(pin.dH || 0) > 1e-6 || Math.abs(pin.dS || 0) > 1e-6)) {
+              const dest = this.vectorDestination(pin);
+              const dp = this.vectorToScreen(dest.h, dest.s, geom);
+              if (Math.hypot(dp.x - geom.cx, dp.y - geom.cy) <= geom.radius + 6) {
+                const dDst = Math.hypot(px - dp.x, py - dp.y);
+                if (dDst <= bestDstDist) { bestDstDist = dDst; bestDst = pin; }
+              }
+            }
+          }
+          if (bestSrc && bestDst) {
+            if (Math.abs(bestSrcDist - bestDstDist) <= 1e-6) return bestSrc;
+            return bestSrcDist < bestDstDist ? bestSrc : bestDst;
+          }
+          return bestSrc || bestDst;
+        };
+        const getGeom = (r = canvas.getBoundingClientRect()) => {
+          const scale = card.dataset.scale || 'hybrid';
+          const magnification = card.dataset.zoom2x === 'true' ? 2 : 1;
+          if (st.lastVectorGeom && Math.abs(st.lastVectorGeom.w - r.width) < 0.5 && Math.abs(st.lastVectorGeom.h - r.height) < 0.5 && st.lastVectorGeom.scale === scale && st.lastVectorGeom.magnification === magnification) {
+            return { ...st.lastVectorGeom, left: r.left, top: r.top };
+          }
+          return { cx: r.width / 2, cy: r.height / 2, radius: Math.max(1, Math.min(r.width / 2 - 36, r.height / 2 - 24)), magnification, scale, dpr: canvas.ownerDocument.defaultView.devicePixelRatio || 1, w: r.width, h: r.height, left: r.left, top: r.top };
+        };
+        canvas.addEventListener('contextmenu', event => {
+          if (this.hasActiveScopeDrag() || !this.controller.isScene?.() || !this.controller.hasSelection()) return;
+          const rect = canvas.getBoundingClientRect();
+          const pin = hitPin(event.clientX - rect.left, event.clientY - rect.top, getGeom(rect));
+          if (!pin) return;
+          event.preventDefault();
+          event.stopPropagation();
+          this.deleteActiveVectorPin(pin.id);
+        });
+        canvas.addEventListener('dblclick', event => {
+          if (this.hasActiveScopeDrag() || !this.controller.isScene?.() || !this.controller.hasSelection()) return;
+          const rect = canvas.getBoundingClientRect();
+          const pin = hitPin(event.clientX - rect.left, event.clientY - rect.top, getGeom(rect));
+          if (!pin) return;
+          event.preventDefault();
+          this.activeVectorNodeId = pin.id;
+          this.resetActiveVectorPin();
+        });
+        canvas.addEventListener('pointerdown', event => {
+          if (event.button !== 0) return;
+          canvas.focus({ preventScroll: true });
+          canvas.dataset.wheelActive = 'true';
+          if (!this.controller.isScene?.() || !this.controller.hasSelection() || st.drag || this.hasActiveScopeDrag()) return;
+          const rect = canvas.getBoundingClientRect();
+          const geom = getGeom(rect);
+          const px = event.clientX - rect.left, py = event.clientY - rect.top;
+          const vec = this.screenToVector(px, py, geom);
+          const minS = 4 / 29, maxS = 1 - 1 / 1024;
+          const beforeNodes = structuredClone(this.controller.getSettings()?.vectorNodes || []);
+          const beforeActiveId = this.activeVectorNodeId;
+          let pin = hitPin(px, py, geom);
+          let created = false;
+          const gesture = {};
+          this.flushWheelGesture();
+          this.controller.numericGestureBoundary?.();
+          if (!pin) {
+            if (!vec.inside || vec.xS < minS) {
+              this.activeVectorNodeId = null;
+              redrawThis();
+              return;
+            }
+            if (beforeNodes.length >= (root.SceneColor?.oklab?.maxVectorNodes || 16)) {
+              V5Workshop.toast(t('scopes.vector.maxPins', null, '벡터스코프 핀은 최대 16개까지 추가할 수 있습니다.'));
+              return;
+            }
+            pin = {
+              id: `vpin-${++this.vectorPinSerial}-${Date.now().toString(36)}`,
+              h: vec.h,
+              s: Math.max(minS, Math.min(maxS, vec.xS)),
+              beta: 1 / 12,
+              gamma: 0.22,
+              dH: 0,
+              dS: 0,
+              dL: 0,
+              enabled: true,
+            };
+            created = true;
+            this.activeVectorNodeId = pin.id;
+            this.controller.edit(s => {
+              s.vectorNodes = [...beforeNodes, structuredClone(pin)];
+            }, { label: t('scopes.vector.pinAddHistory', null, '벡터스코프 핀 추가'), gesture });
+          } else {
+            this.activeVectorNodeId = pin.id;
+          }
+          event.preventDefault();
+          canvas.setPointerCapture(event.pointerId);
+          this.controller.analysisInput?.(canvas, event.pointerId);
+          const owner = this.controller.getEditingKey?.();
+          const pinId = pin.id;
+          const logit2 = x => Math.log2(x / (1 - x));
+          const eps = 1 / 1024;
+          let lastGeom = geom;
+          let prevClientX = event.clientX, prevClientY = event.clientY;
+          let prevH = vec.h, prevLogitS = logit2(Math.max(eps, Math.min(1 - eps, vec.xS)));
+          let inDeadZone = vec.xS < 0.04;
+          let curDH = pin.dH || 0, curDS = pin.dS || 0;
+          let finished = false, mutated = created;
+          let dragRevision = ++this.scopeEditRevision;
+          st.drag = { kind: 'vector-pin', pinId, pointerId: event.pointerId };
+          this.activeScopeDrag = st.drag;
+          redrawThis();
+          const onMove = moveEvent => {
+            if (finished || moveEvent.pointerId !== event.pointerId) return;
+            if ((this.controller.getEditingKey?.() ?? null) !== owner) { finish(moveEvent, true); return; }
+            const r = canvas.getBoundingClientRect();
+            const curGeom = getGeom(r);
+            if (curGeom.left !== lastGeom.left || curGeom.top !== lastGeom.top || curGeom.cx !== lastGeom.cx || curGeom.cy !== lastGeom.cy || curGeom.radius !== lastGeom.radius || curGeom.magnification !== lastGeom.magnification || curGeom.scale !== lastGeom.scale) {
+              const rebasedPrev = this.screenToVector(prevClientX - curGeom.left, prevClientY - curGeom.top, curGeom);
+              prevH = rebasedPrev.h;
+              prevLogitS = logit2(Math.max(eps, Math.min(1 - eps, rebasedPrev.xS)));
+              inDeadZone = rebasedPrev.xS < 0.04;
+              lastGeom = curGeom;
+            }
+            const cur = this.screenToVector(moveEvent.clientX - curGeom.left, moveEvent.clientY - curGeom.top, curGeom);
+            prevClientX = moveEvent.clientX;
+            prevClientY = moveEvent.clientY;
+            const sens = moveEvent.shiftKey ? v5Prefs.shiftSensitivity : 1;
+            const curLogitS = logit2(Math.max(eps, Math.min(1 - eps, cur.xS)));
+            const dSDelta = (curLogitS - prevLogitS) * sens;
+            prevLogitS = curLogitS;
+            let dHDelta = 0;
+            if (cur.xS < 0.04) {
+              inDeadZone = true;
+            } else {
+              if (!inDeadZone) {
+                let stepH = cur.h - prevH;
+                if (stepH > 0.5) stepH -= 1;
+                if (stepH < -0.5) stepH += 1;
+                dHDelta = stepH * sens;
+              }
+              inDeadZone = false;
+              prevH = cur.h;
+            }
+            const nextDH = Math.max(-0.25, Math.min(0.25, curDH + dHDelta));
+            const nextDS = Math.max(-1, Math.min(1, curDS + dSDelta));
+            if (nextDH === curDH && nextDS === curDS) return;
+            curDH = nextDH; curDS = nextDS;
+            mutated = true;
+            dragRevision = ++this.scopeEditRevision;
+            this.controller.edit(s => {
+              const target = s.vectorNodes?.find(n => n.id === pinId);
+              if (target) { target.dH = curDH; target.dS = curDS; }
+            }, { label: t('scopes.vector.pinEditHistory', null, '벡터스코프 핀 조정'), gesture });
+            redrawThis();
+          };
+          const onKey = keyEvent => {
+            if (keyEvent.key === 'Escape' && !finished) { keyEvent.preventDefault(); keyEvent.stopPropagation(); finish(keyEvent, true); }
+          };
+          const finish = (endEvent, cancel = false) => {
+            if (finished) return;
+            if (endEvent?.pointerId !== undefined && endEvent.pointerId !== event.pointerId) return;
+            finished = true;
+            st.cancelDrag = null;
+            editingGestures.delete(cancelFn);
+            canvas.removeEventListener('pointermove', onMove);
+            canvas.removeEventListener('pointerup', onEnd);
+            canvas.removeEventListener('pointercancel', onCancel);
+            canvas.removeEventListener('lostpointercapture', onEnd);
+            doc.removeEventListener('keydown', onKey, true);
+            if (canvas.hasPointerCapture?.(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+            if (cancel && mutated && (this.controller.getEditingKey?.() ?? null) === owner && this.scopeEditRevision === dragRevision) {
+              dragRevision = ++this.scopeEditRevision;
+              this.controller.edit(s => { s.vectorNodes = structuredClone(beforeNodes); }, { gesture });
+              if (created) this.activeVectorNodeId = beforeActiveId && beforeNodes.some(n => n.id === beforeActiveId) ? beforeActiveId : null;
+            }
+            if (this.activeScopeDrag === st.drag) this.activeScopeDrag = null;
+            st.drag = null;
+            this.controller.analysisCommit?.(canvas, event.pointerId);
+            this.controller.numericGestureBoundary?.();
+            redrawThis();
+          };
+          const onEnd = e => {
+            if (e?.pointerId !== undefined && e.pointerId !== event.pointerId) return;
+            if (e?.type === 'pointerup' && (this.controller.getEditingKey?.() ?? null) === owner) onMove(e);
+            finish(e, false);
+          };
+          const onCancel = e => finish(e, true), cancelFn = () => finish(null, true);
+          st.cancelDrag = cancelFn;
+          editingGestures.add(cancelFn);
+          canvas.addEventListener('pointermove', onMove);
+          canvas.addEventListener('pointerup', onEnd);
+          canvas.addEventListener('pointercancel', onCancel);
+          canvas.addEventListener('lostpointercapture', onEnd);
+          doc.addEventListener('keydown', onKey, true);
+        });
+        canvas.addEventListener('wheel', event => {
+          if (canvas !== doc.activeElement || event.ctrlKey || event.metaKey || event.altKey) return;
+          const delta = event.deltaY;
+          if (!delta) return;
+          if (this.hasActiveScopeDrag() || !this.controller.isScene?.() || !this.controller.hasSelection()) return;
+          const pin = this.getActiveVectorPin();
+          if (!pin) return;
+          const rect = canvas.getBoundingClientRect();
+          const vec = this.screenToVector(event.clientX - rect.left, event.clientY - rect.top, getGeom());
+          if (!vec.inside) return;
+          event.preventDefault();
+          event.stopPropagation();
+          // Locked convention: Scroll Up (deltaY < 0) = Lightness UP, Scroll Down (deltaY > 0) = Lightness DOWN
+          const step = -Math.sign(delta) * (event.shiftKey ? 0.0375 : 0.15);
+          const nextDL = Number(Math.max(-3, Math.min(3, (pin.dL || 0) + step)).toFixed(4));
+          if (nextDL === (pin.dL || 0)) return;
+          const gesture = this.wheelGestureFor('vector-dL', pin.id);
+          this.scopeEditRevision++;
+          this.controller.edit(s => {
+            const target = s.vectorNodes?.find(n => n.id === pin.id);
+            if (target) target.dL = nextDL;
+          }, { label: t('scopes.vector.pinLightnessHistory', null, '벡터스코프 핀 명도'), gesture });
+          redrawThis();
+        }, { passive: false });
       }
     }
     curveDomain(key){return this.controller.getSceneCurveDomain?.(key)||root.SceneCurveAxis.domain(key);}
@@ -1793,21 +3369,58 @@
           curveView?.addEventListener('scroll',resetBounds,{capture:true,passive:true});
           curveCleanup=()=>{if(boundsRaf){curveView?.cancelAnimationFrame(boundsRaf);boundsRaf=0;}curveView?.removeEventListener('resize',resetBounds);curveView?.removeEventListener('scroll',resetBounds,{capture:true});};
           const initialBounds=readBounds(true);
+          let initialPointY=0.5;
           this.controller.edit(settings=>{settings.curves ||= {};if(axis)axis.upgrade(settings.curves);const points=settings.curves[key] ||= defaultPoints(),bounds=initialBounds,at=curvePosition(event,bounds);
             selected=points.findIndex(p=>root.SceneCurveAxis.inside(p,domain)&&Math.hypot((p.x-at.x)/span*bounds.width,(axis?axis.project((p.y-.5)*360)-position(event,bounds).y:(p.y-at.y)/span)*bounds.height)<12);
             if(selected<0&&points.length<32){const right=points.findIndex(p=>p.x>at.x);if(right<1||points[right].x-points[right-1].x<.004)return;
               // A hidden monotone neighbour may leave no editable y in this view.
               const low=key==='luma'?Math.max(domain.min,points[right-1].y):domain.min,high=key==='luma'?Math.min(domain.max,points[right].y):domain.max;if(low>high)return;
-              const x=clamp(at.x,points[right-1].x+.002,points[right].x-.002),y=key==='luma'?clamp(at.y,low,high):at.y;points.splice(right,0,{x,y});selected=right;}
+              const x=clamp(at.x,points[right-1].x+.002,points[right].x-.002);
+              let y=key==='luma'?clamp(at.y,low,high):at.y;
+              if(advancedCurve){
+                const existingCurve=root.SceneColor.oklab.curve(points,key);
+                const curveY=root.SceneColor.oklab.sample(existingCurve,x);
+                if(Math.abs(curveY-0.5)<(root.DragSnapHelper?.DEFAULTS?.neutralCurveEps??0.004))y=0.5;
+              }
+              points.splice(right,0,{x,y});selected=right;}
+            if(selected>=0)initialPointY=points[selected].y;
           },{curveOnly:true});plot.activePoint=selected;plot.dragging=true;this.drawPlot(plot);
+          const calcPlotHeightPx=b=>Math.max(1,b.height*(plot.height-2*plot.pad)/plot.height);
+          let plotHeightPx=calcPlotHeightPx(initialBounds);
+          const initProjY=axis?axis.project((initialPointY-.5)*360):initialPointY;
+          const curveSnap=(advancedCurve&&selected>=0&&root.DragSnapHelper)?root.DragSnapHelper.createZeroSnap({initialU:(initProjY-0.5)*plotHeightPx,minU:-0.5*plotHeightPx,maxU:0.5*plotHeightPx,timestamp:event.timeStamp}):null;
           const downX=event.clientX,downY=event.clientY;
           let lastAppliedX=downX,lastAppliedY=downY,moved=false;
-          const applyMove=(move,force=false)=>{if(!supported()||this.controller.getEditingKey?.()!==owner||this.curveDomain(key).key!==domain.key||selected<0)return;const bounds=readBounds(force),at=curvePosition(move,bounds);this.controller.edit(settings=>{const points=settings.curves[key],point=points?.[selected];if(!point)return;point.x=selected===0?0:selected===points.length-1?1:clamp(at.x,points[selected-1].x+.002,points[selected+1].x-.002);if(axis){
-              const dy=(previousY-move.clientY)/Math.max(1,bounds.height-2*plot.pad);
-              previousY=move.clientY;
-              at.y=clamp(.5+axis.drag((point.y-.5)*360,dy)/360,0,1);
+          const applyMove=(move,force=false)=>{if(!supported()||this.controller.getEditingKey?.()!==owner||this.curveDomain(key).key!==domain.key||selected<0)return;const bounds=readBounds(force),at=curvePosition(move,bounds);this.controller.edit(settings=>{const points=settings.curves[key],point=points?.[selected];if(!point)return;point.x=selected===0?0:selected===points.length-1?1:clamp(at.x,points[selected-1].x+.002,points[selected+1].x-.002);
+            if(curveSnap){
+              const nextH=calcPlotHeightPx(bounds);
+              if(nextH!==plotHeightPx){curveSnap.rebaseBounds(-0.5*nextH,0.5*nextH,nextH/plotHeightPx);plotHeightPx=nextH;}
+              const samples=typeof move.getCoalescedEvents==='function'?move.getCoalescedEvents():null;
+              const list=samples&&samples.length?samples:[move];
+              let res=null;
+              for(let i=0;i<list.length;i++){
+                const ev=list[i];
+                const sens=ev.shiftKey?v5Prefs.shiftSensitivity:1;
+                const rawDy=-(ev.clientY-previousY)*sens;
+                previousY=ev.clientY;
+                const curDeg=axis?axis.degrees(clamp(0.5+curveSnap.u/plotHeightPx,0,1)):0;
+                const effDy=axis?rawDy/(1+0.35*Math.abs(curDeg)/180):rawDy;
+                res=curveSnap.step(effDy,ev.timeStamp);
+              }
+              if(res){
+                if(res.snapped||res.atZero)point.y=0.5;
+                else if(axis)point.y=clamp(0.5+axis.degrees(clamp(0.5+res.u/plotHeightPx,0,1))/360,0,1);
+                else point.y=clamp(0.5+res.u/plotHeightPx,0,1);
+              }
+            }else{
+              if(axis){
+                const dy=(previousY-move.clientY)/calcPlotHeightPx(bounds);
+                previousY=move.clientY;
+                at.y=clamp(.5+axis.drag((point.y-.5)*360,dy)/360,0,1);
+              }
+              point.y=key==='luma'?clamp(at.y,points[selected-1]?.y??0,points[selected+1]?.y??1):at.y;
             }
-            point.y=key==='luma'?clamp(at.y,points[selected-1]?.y??0,points[selected+1]?.y??1):at.y;if(advancedCurve&&key[0]==='h'&&(selected===0||selected===points.length-1))points[selected===0?points.length-1:0].y=point.y;},{curveOnly:true});lastAppliedX=move.clientX;lastAppliedY=move.clientY;this.drawPlot(plot,true);};
+            if(advancedCurve&&key[0]==='h'&&(selected===0||selected===points.length-1))points[selected===0?points.length-1:0].y=point.y;},{curveOnly:true});lastAppliedX=move.clientX;lastAppliedY=move.clientY;this.drawPlot(plot,true);};
           applyFinalCurve=endEvent=>{
             if(endEvent?.type==='pointerup'&&typeof endEvent.clientX==='number'){
               const releaseDiffers=endEvent.clientX!==downX||endEvent.clientY!==downY;
@@ -1988,16 +3601,41 @@
       plot.clipId ||= `curve-clip-${this.plotSerial=(this.plotSerial||0)+1}`;
       const boundaryHandle=boundary&&(showBoundary||plot.dragging)?`<circle style="display:${showBoundary?'inline':'none'}" data-axis-boundary="true" cx="${width-pad}" cy="${height-pad-project(boundary.y)*(height-2*pad)}" r="${plot.wide?4:3}" fill="#252525" stroke="#ddd" stroke-width="1"><title>${escapeUI(t('curves.boundary.title', null, '표시 경계 · 끌어서 제어점 추가'))}</title></circle>`:'';
       const outside=domain.tone&&sceneHistogram&&(sceneHistogram.below||sceneHistogram.above)?t('curves.domain.outside', { below: sceneHistogram.below, above: sceneHistogram.above }, ' · 범위 밖 ↓{below} ↑{above}'):'';
-      const hueTicks=axis?[180,0,-180].map(deg=>{
-        const y=Math.round(height-pad-axis.project(deg)*(height-2*pad))+.5;
-        return `<g class="hue-tick" pointer-events="none"><path d="M${pad+5} ${y}h4" stroke="#fff" stroke-width="1"/><text x="${pad+11}" y="${y+(deg<0?-3:deg>0?10:-4)}" font-size="10" fill="white" stroke="#222" stroke-width="2" paint-order="stroke">${deg>0?'+':''}${deg}°</text></g>`;
-      }).join(''):'';
+      const hueTicks='';
+      const skinGuideMarkup = (advancedCurve && ['hh', 'hs', 'hl'].includes(key)) ? (() => {
+        const innerW = width - 2 * pad, innerH = height - 2 * pad;
+        const x44 = pad + (44 / 360) * innerW, x54 = pad + (54 / 360) * innerW, x49 = pad + (49 / 360) * innerW;
+        return `<rect class="curve-skin-band" pointer-events="none" x="${x44.toFixed(2)}" y="${pad}" width="${(x54 - x44).toFixed(2)}" height="${innerH}" fill="rgba(218, 172, 134, 0.14)"/>` +
+          `<line class="curve-skin-guide" data-skin-hue="49" pointer-events="none" x1="${x49.toFixed(2)}" x2="${x49.toFixed(2)}" y1="${pad}" y2="${height - pad}" stroke="#d4a67e" stroke-opacity="0.76" stroke-width="1" stroke-dasharray="3 3"/>`;
+      })() : '';
+      const neutralLineMarkup = advancedCurve ? (() => {
+        const yMid = Math.round(height - pad - 0.5 * (height - 2 * pad)) + 0.5;
+        return `<line class="curve-neutral-line" pointer-events="none" x1="${pad}" x2="${width - pad}" y1="${yMid}" y2="${yMid}" stroke="#d8dde6" stroke-opacity="0.34" stroke-width="1" shape-rendering="crispEdges"/>`;
+      })() : '';
+      const curSettings = this.controller.getSettings();
+      const activeWarps = scene && !advancedCurve && ['master', 'r', 'g', 'b'].includes(key) ? (curSettings.curveWarps || []) : [];
+      const activePrefix = scene && !advancedCurve && ['master', 'r', 'g', 'b'].includes(key) ? (curSettings.curveWarpPrefix || null) : null;
+      const hasChannelPrefix = key === 'master'
+        ? (this.hasWarpPrefix(activePrefix) && !this.warpPrefixHasRgbSplit(activePrefix))
+        : Boolean(activePrefix?.[key]);
+      const hasChannelWarp = hasChannelPrefix || activeWarps.some(w => w && w.enabled !== false && (w.target === 'shared' || w.target === key || (key === 'master' && w.target === 'shared')));
+      const warpOverlayMarkup = hasChannelWarp ? (() => {
+        const strength = Math.max(0, Math.min(2, (curSettings.effectStrength ?? 100) / 100));
+        const wPath = Array.from({ length: 129 }, (_, i) => {
+          const u = unproject(i / 128);
+          const y = root.SceneCurves.evalWarpChannel(activeWarps, key === 'master' ? 'shared' : key, Math.max(0, Math.min(1, sampler(u))), strength, activePrefix);
+          return `${i ? 'L' : 'M'}${pad + (i / 128) * (width - pad * 2)},${height - pad - project(y) * (height - pad * 2)}`;
+        }).join('');
+        return `<path class="curve-warp-overlay" ${domain.tone?`clip-path="url(#${plot.clipId})"`:''} d="${wPath}" fill="none" stroke="#9ec5ff" stroke-opacity="0.75" stroke-width="1.2" stroke-dasharray="3 2" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
+      })() : '';
+      const advancedTitle = advancedCurve ? (key[0]==='h'?t('curves.hue.label', null, 'Oklab hue · 0–360°'):key==='ls'?'Oklab xL · 18% ≈ .5':t('curves.chroma.label', null, 'Oklab xS · chroma selection')) : '';
       const axisLabels=domain.tone?`<text x="${width-pad}" y="${height-1}" text-anchor="end" fill="#aaa" font-size="9">${escapeUI(t('curves.input.label', { maximum: Number(domain.linearMaximum.toPrecision(4)) }, '입력 {maximum}'))}</text><text x="${pad}" y="${height-1}" fill="#aaa" font-size="9">${escapeUI(t('curves.output.label', null, '0 · 출력 ↑'))}</text>`:'';
       const histogramState=svg.dataset.histogramState||'',retained=histogramState.endsWith('-retained');
       const histogramStatus=(histogramState.startsWith('pending-')||histogramState.startsWith('error-')||histogramState.startsWith('aborted-'))
         ? `<text class="curve-histogram-status" pointer-events="none" x="${pad}" y="${pad+21}" fill="#ddd" font-size="9">${histogramState.startsWith('pending-')?escapeUI(t('curves.histogram.pending', null, '계산 중')):histogramState.startsWith('aborted-')?escapeUI(t('curves.histogram.cancelled', null, '계산 취소')):escapeUI(t('curves.histogram.failed', null, '계산 실패'))}${retained?escapeUI(t('curves.histogram.previous', null, ' · 이전 분포 표시')):''}</text>`:'';
-      svg.innerHTML = (domain.tone?`<title>${escapeUI(t('curves.domain.title', { count: points.length-visible.length }, '선형 DWG 값을 DI 간격으로 표시합니다. 커브 입력과 출력은 같은 범위이며 배경 높이는 표본 밀도입니다. 표시 영역 밖 제어점 {count}개를 유지합니다. 보기 → HDR 설정에서 범위를 확인할 수 있습니다.'))}</title>`:'')+`<defs><clipPath id="${plot.clipId}"><rect x="${pad}" y="${pad}" width="${width-2*pad}" height="${height-2*pad}"/></clipPath></defs>`+curveBackground + distribution + (scene&&!axis?`<text x="${pad}" y="${pad+9}" fill="#aaa" font-size="9">${advancedCurve?(key[0]==='h'?escapeUI(t('curves.hue.label', null, 'Oklab hue · 0–360°')):key==='ls'?'Oklab xL · 18% ≈ .5':escapeUI(t('curves.chroma.label', null, 'Oklab xS · chroma selection'))):escapeUI(root.SceneCurveAxis.label(key,domain)+outside)}</text>`:'') +
+      svg.innerHTML = (domain.tone?`<title>${escapeUI(t('curves.domain.title', { count: points.length-visible.length }, '선형 DWG 값을 DI 간격으로 표시합니다. 커브 입력과 출력은 같은 범위이며 배경 높이는 표본 밀도입니다. 표시 영역 밖 제어점 {count}개를 유지합니다. 보기 → HDR 설정에서 범위를 확인할 수 있습니다.'))}</title>`:(advancedTitle?`<title>${escapeUI(advancedTitle)}</title>`:''))+`<defs><clipPath id="${plot.clipId}"><rect x="${pad}" y="${pad}" width="${width-2*pad}" height="${height-2*pad}"/></clipPath></defs>`+curveBackground + distribution + skinGuideMarkup + neutralLineMarkup + (scene&&!advancedCurve?`<text x="${pad}" y="${pad+9}" fill="#aaa" font-size="9">${escapeUI(root.SceneCurveAxis.label(key,domain)+outside)}</text>`:'') +
         (axis?[]:[1, 2, 3]).map(i => `<path d="M${pad + i / 4 * (width - 2 * pad)} ${pad}V${height - pad}M${pad} ${pad + i / 4 * (height - 2 * pad)}H${width - pad}" fill="none" stroke="${curveBackground ? '#aaa' : '#383838'}" stroke-opacity="${curveBackground ? .24 : 1}" stroke-width=".6"/>`).join('') +
+        warpOverlayMarkup +
         `<path class="curve-line" ${domain.tone?`clip-path="url(#${plot.clipId})"`:''} d="${path}" fill="none" stroke="${colors[key] || '#ddd'}" stroke-width="${plot.wide ? 1.8 : 1.4}" vector-effect="non-scaling-stroke"/>` +
         visible.map(({point,index}) => `<circle data-point="${index}" cx="${pad + project(point.x) * (width - 2 * pad)}" cy="${height - pad - projectY(point.y) * (height - 2 * pad)}" r="${plot.wide ? 4 : 3}" fill="#ddd" stroke="#222" stroke-width="1" vector-effect="non-scaling-stroke"/>`).join('') + boundaryHandle+hueTicks+axisLabels+domainBar+histogramStatus;
       plot.geometry={layout,histogram:sceneHistogram,line:svg.querySelector('.curve-line'),
@@ -2411,7 +4049,7 @@ const V5Workshop=(()=>{
       const delta=entry.after.steps.length-entry.before.steps.length;
       return entry.snapshot?t('controls.history.snapshot', null, '스냅샷 적용'):delta>0?t('controls.history.add', null, '작업 추가'):delta<0?t('controls.history.remove', null, '작업 삭제·합치기'):t('controls.history.change', null, '작업 구성 변경');
     }
-    const names={brightness:t('controls.history.brightness', null, '밝기'),wheels:t('controls.history.wheels', null, '컬러 휠'),wheelRange:t('controls.history.wheelRange', null, '밝기 범위'),curves:t('controls.history.curves', null, '커브'),masks:t('controls.history.masks', null, '마스킹'),
+    const names={brightness:t('controls.history.brightness', null, '밝기'),wheels:t('controls.history.wheels', null, '컬러 휠'),wheelRange:t('controls.history.wheelRange', null, '밝기 범위'),curves:t('controls.history.curves', null, '커브'),curveWarps:t('controls.history.curveWarps', null, '피벗 대비'),curveWarpPrefix:t('controls.history.curveWarpPrefix', null, '피벗 대비 기저'),vectorNodes:t('controls.history.vectorNodes', null, '벡터스코프 핀'),masks:t('controls.history.masks', null, '마스킹'),
       colorMixer:t('controls.history.mixer', null, '색상 혼합'),rawProfile:t('controls.history.profile', null, 'RAW 프로필'),profileMix:t('controls.history.profileMix', null, '프로필 강도'),effectStrength:t('controls.history.strength', null, '효과 강도'),
       lutMix:t('controls.history.lut', null, 'LUT 혼합'),maskScope:t('controls.history.scope', null, '마스크 범위'),effects:t('controls.history.effects', null, '효과')};
     const {path,after}=entry.patches[0],key=path[0];
@@ -2657,6 +4295,7 @@ const V5Workshop=(()=>{
     if(undoSettings()&&entry?.patches)redos.push({entry,edits,previous:settingsHistory.peekUndo()});
   }
   function redo(){
+    colorUI.cancelEditingGestures();
     const item=redos.at(-1);
     if(!item||item.previous!==settingsHistory.peekUndo()||!settingsHistory.valid(item.entry)){
       if(settingsHistory.peekSourceRedo()){

@@ -212,7 +212,7 @@
       this.hostBudgetBytes=Math.min(hostBudgetBytes,1536*MiB);
       this.surfaceSizes=new Map();this.retirements=new Set();this.uses=new Set();this.hostLeases=new Map();
       this.memoryStats={peakGpuBytes:0,peakHostBytes:0,evictions:0,budgetRejections:0};
-      this.deviceGeneration=++deviceSerial;this.forceF32=forceF32;this.probeOptions={forceFailure:forceOklabProbeFailure,timeoutMs:Number.isFinite(oklabProbeTimeoutMs)&&oklabProbeTimeoutMs>0?oklabProbeTimeoutMs:2000};this.onLost=onLost;this.slots=new Map();this.surfaces=new Map();this.buffers=new Set();this.retiredBytes=0;this.sequence=0;this.stats={uploads:0,uploadBytes:0,readbackBytes:0,submissions:0,cardDispatches:0,maxDispatchesPerSubmit:0,bindGroupHits:0,bindGroupCreates:0,stagingPoolHits:0,neutralPassesSkipped:0,prefixHits:0,prefixFills:0,prefixReusedCards:0,prefixCopyBytes:0,shaderCompiles:0,deviceCreations:0,curveUploads:0,curveUploadBytes:0,colorUploads:0,colorUploadBytes:0,probeRuns:0,probeMs:0,probeDispatches:0,probeUploadBytes:0,probeReadbackBytes:0};this.identityCurves=new Float32Array(1280);
+      this.deviceGeneration=++deviceSerial;this.forceF32=forceF32;this.probeOptions={forceFailure:forceOklabProbeFailure,timeoutMs:Number.isFinite(oklabProbeTimeoutMs)&&oklabProbeTimeoutMs>0?oklabProbeTimeoutMs:2000};this.onLost=onLost;this.slots=new Map();this.surfaces=new Map();this.buffers=new Set();this.retiredBytes=0;this.sequence=0;this.stats={uploads:0,uploadBytes:0,readbackBytes:0,submissions:0,cardDispatches:0,maxDispatchesPerSubmit:0,bindGroupHits:0,bindGroupCreates:0,stagingPoolHits:0,neutralPassesSkipped:0,prefixHits:0,prefixFills:0,prefixReusedCards:0,prefixCopyBytes:0,shaderCompiles:0,deviceCreations:0,curveUploads:0,curveUploadBytes:0,colorUploads:0,colorUploadBytes:0,probeRuns:0,probeMs:0,probeDispatches:0,probeUploadBytes:0,probeReadbackBytes:0};this.identityCurves=new Float32Array(2564);
       this.resourceSerial=0;this.bufferIds=new WeakMap();this.pipelineIds=new WeakMap();
       this.bindGroups=new Map();this.bufferBindGroups=new Map();
       this.readStagingPool=[];
@@ -555,7 +555,7 @@
         for(let i=0;i<tone.coefficients.length;i++)f.set(tone.coefficients[i],8+i*4);
       }
       if(balance)for(let i=0;i<balance.matrix.length;i++)f.set(balance.matrix[i],44+i*4);
-      if(oklab){f[56]=overlayBand;f[57]=probeMode;f[58]=oklab.flags??511;}
+      if(oklab){f[56]=overlayBand;f[57]=probeMode;f[58]=oklab.flags??1023;}
       this.device.queue.writeBuffer(buffer,0,this.paramScratch,0,bytes);
     }
     checkBufferLimits(storageBytes){
@@ -618,8 +618,8 @@
       for(const [i,step] of policy.steps.entries()){
         if(forwardIdentity(step))continue;
         if(!state?.params[i])gpu+=288;
-        if((step.curves||step.oklab)&&!state?.curveBuffers[i])gpu+=5120;
-        if(step.oklab&&!state?.colorBuffers[i])gpu+=6896;
+        if((step.curves||step.oklab)&&!state?.curveBuffers[i])gpu+=10256;
+        if(step.oklab&&!state?.colorBuffers[i])gpu+=7424;
         if(step.frameOp==='detail-log')continue;
         const grid=step.post||step.frameOp==='crop'?size:frame,n=bytes(grid,step.output);
         const key=step.output+':'+n,count=(counts.get(key)||0)+1;
@@ -982,8 +982,8 @@
           rf[0]=contrast;rf[1]=roll;rf[2]=vibrance;
           this.device.queue.writeBuffer(state.params[i],8,rf);
         }
-        if(step.curves||step.oklab){state.curveBuffers[i] ||= state.allocate(5120,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);if(state.curveKeys[i]!== (step.curves||this.identityCurves)){this.device.queue.writeBuffer(state.curveBuffers[i],0,step.curves?.packed||this.identityCurves);state.curveKeys[i]=step.curves||this.identityCurves;this.stats.curveUploads++;this.stats.curveUploadBytes+=5120;}}
-        if(step.oklab){state.colorBuffers[i] ||= state.allocate(6896,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);if(state.colorKeys[i]!==step.oklab){this.device.queue.writeBuffer(state.colorBuffers[i],0,step.oklab.packed);state.colorKeys[i]=step.oklab;this.stats.colorUploads++;this.stats.colorUploadBytes+=step.oklab.packed.byteLength;}}
+        if(step.curves||step.oklab){state.curveBuffers[i] ||= state.allocate(10256,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);if(state.curveKeys[i]!== (step.curves||this.identityCurves)){this.device.queue.writeBuffer(state.curveBuffers[i],0,step.curves?.packed||this.identityCurves);state.curveKeys[i]=step.curves||this.identityCurves;this.stats.curveUploads++;this.stats.curveUploadBytes+=10256;}}
+        if(step.oklab){state.colorBuffers[i] ||= state.allocate(7424,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);if(state.colorKeys[i]!==step.oklab){this.device.queue.writeBuffer(state.colorBuffers[i],0,step.oklab.packed);state.colorKeys[i]=step.oklab;this.stats.colorUploads++;this.stats.colorUploadBytes+=step.oklab.packed.byteLength;}}
         this.pass(encoder,output,target,state.params[i],step,pixels,state.curveBuffers[i],state.colorBuffers[i],state.residual);this.stats.cardDispatches++;dispatchesInBatch++;output=target;
       }
       // Matrix bounds can be extremely loose for hue curves. When they do

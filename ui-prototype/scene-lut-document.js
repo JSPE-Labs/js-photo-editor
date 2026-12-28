@@ -37,8 +37,11 @@
     const s=S.effectiveSettings(settings);
     // A mixer band with zero blend is inactive.
     const mixer=Object.fromEntries(Object.entries(s.colorMixer||{}).filter(([,band])=>band.blend!==0));
+    const oklabInput={...s,colorMixer:mixer};
+    const scaleSym=Symbol.for('jspe.scene.effectScale');
+    if(s[scaleSym])Object.defineProperty(oklabInput,scaleSym,{value:s[scaleSym]});
     return !!(s.exposure||s.lut&&(s.lutMix??1)>0||s.rawProfile&&(s.profileMix??1)>0||
-      S.tone.validate(s)||S.balance.validate(s)||S.curves.validate(s)||S.oklab.validate({...s,colorMixer:mixer})||S.wheels.validate(s));
+      S.tone.validate(s)||S.balance.validate(s)||S.curves.validate(s)||S.oklab.validate(oklabInput)||S.wheels.validate(s));
   }
   function collectGradingCards(orderedSteps,nameOf){
     const cards=[],steps=[];
