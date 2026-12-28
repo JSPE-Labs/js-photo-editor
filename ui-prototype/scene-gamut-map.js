@@ -25,7 +25,18 @@
     const i00=p.inverse[0][0],i01=p.inverse[0][1],i02=p.inverse[0][2];
     const i10=p.inverse[1][0],i11=p.inverse[1][1],i12=p.inverse[1][2];
     const i20=p.inverse[2][0],i21=p.inverse[2][1],i22=p.inverse[2][2];
-    const {toLabInto,fromLabInto}=S.oklab.createLabTransforms();
+    const {toLabInto,fromLabInto}=typeof S.oklab?.createLabTransforms==='function'
+      ? S.oklab.createLabTransforms()
+      : {
+          toLabInto(r,g,b,out,offset=0){
+            const v=S.oklab.toLab([r,g,b]);
+            out[offset]=v[0];out[offset+1]=v[1];out[offset+2]=v[2];
+          },
+          fromLabInto(L,a,b,out,offset=0){
+            const v=S.oklab.fromLab([L,a,b]);
+            out[offset]=v[0];out[offset+1]=v[1];out[offset+2]=v[2];
+          },
+        };
     const lab=new Float32Array(3),other=new Float32Array(3),dwg=new Float32Array(3);
     function errorOf(cL,cA,cB,c0,c1,c2){
       const w0=i00*c0+i01*c1+i02*c2,w1=i10*c0+i11*c1+i12*c2,w2=i20*c0+i21*c1+i22*c2;

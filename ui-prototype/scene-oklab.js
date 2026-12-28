@@ -289,7 +289,8 @@
       const raw=new Float32Array(8);
       const wheelOnly=!p.active&&selectionBand<0, mixer=selectionBand>=0||!!(p.flags&64);
       const hasC0=!!(p.flags&1),hasC1=!!(p.flags&2),hasC2=!!(p.flags&4),hasC3=!!(p.flags&8),hasC4=!!(p.flags&16),hasC5=!!(p.flags&32);
-      const c0=p.curves[0],c1=p.curves[1],c2=p.curves[2],c3=p.curves[3],c4=p.curves[4],c5=p.curves[5];
+      const curves=p.curves;
+      const c0=hasC0?curves[0]:null,c1=hasC1?curves[1]:null,c2=hasC2?curves[2]:null,c3=hasC3?curves[3]:null,c4=hasC4?curves[4]:null,c5=hasC5?curves[5]:null;
       function apply(r,g,b,out,offset=0){
         toLabInto(r,g,b,lab,0);
         let L=lab[0],a=lab[1],bLab=lab[2];const wheelX=fraction(Math.abs(L),grey);

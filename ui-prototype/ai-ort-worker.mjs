@@ -16,17 +16,93 @@ const LOW_RAM_WASM_SESSION_BUDGET_BYTES = 384 * 1024 * 1024;
 let ort = null;
 let currentBackend = null;
 let webgpuDevice = null;
+let webgpuDeviceGeneration = 0;
 let webgpuAdapterInfo = null;
 let webgpuLimits = null;
 let webgpuLostReason = null;
 let disposed = false;
 let workerGeneration = 0;
+let disposeSerial = 0;
+let activeInitCancellation = null;
+let lifecycleQueue = Promise.resolve();
+
+function cancelActiveInit() {
+  if (!activeInitCancellation) return;
+  const cancel = activeInitCancellation;
+  activeInitCancellation = null;
+  cancel.reject();
+}
+
+function enqueueLifecycle(task) {
+  const run = lifecycleQueue.then(task, task);
+  lifecycleQueue = run.catch(() => {});
+  return run;
+}
+
+function equalBytes(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameModelIdentity(inflight, modelBytes, ext, backend) {
+  if (inflight.backend !== backend) return false;
+  if (!equalBytes(inflight.modelBytes, modelBytes)) return false;
+  const inflightExt = inflight.externalData;
+  if (!inflightExt || inflightExt.length !== ext.length) return false;
+  for (let i = 0; i < ext.length; i++) {
+    if (inflightExt[i].path !== ext[i].path || !equalBytes(inflightExt[i].data, ext[i].data)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hashBytes(u8) {
+  let h1 = 0x811c9dc5 >>> 0;
+  let h2 = 0x9e3779b1 >>> 0;
+  const len = u8.byteLength;
+  const alignedLen = len & ~3;
+  if (alignedLen > 0 && (u8.byteOffset & 3) === 0) {
+    const u32 = new Uint32Array(u8.buffer, u8.byteOffset, alignedLen >>> 2);
+    for (let i = 0; i < u32.length; i++) {
+      const v = u32[i];
+      h1 = Math.imul(h1 ^ v, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (v + i), 0x85ebca6b) >>> 0;
+    }
+  } else {
+    for (let i = 0; i < alignedLen; i += 4) {
+      const v = (u8[i] | (u8[i + 1] << 8) | (u8[i + 2] << 16) | (u8[i + 3] << 24)) >>> 0;
+      h1 = Math.imul(h1 ^ v, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (v + (i >>> 2)), 0x85ebca6b) >>> 0;
+    }
+  }
+  for (let i = alignedLen; i < len; i++) {
+    const b = u8[i];
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b) >>> 0;
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 0x85ebca6b) >>> 0;
+  h2 = Math.imul(h2 ^ (h2 >>> 13), 0xc2b2ae35) >>> 0;
+  return `${len}:${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+function buildModelIdentityKey(modelBytes, ext, backend) {
+  const parts = [String(backend || ''), hashBytes(modelBytes)];
+  for (const item of ext) {
+    parts.push(`${item.path}=${hashBytes(item.data)}`);
+  }
+  return parts.join('|');
+}
 
 // Bounded VRAM-aware LRU session registry:
 // modelId -> { modelId, session, backend, bytes, lastUsed, pinCount, pendingReadbacks, retiring, releasePromise }
 const sessions = new Map();
 // Concurrent create-session deduplication + byte reservation:
-// modelId -> { generation, reservedBytes, promise }
+// modelId -> { generation, identityKey, backend, modelBytes, externalData, reservedBytes, promise }
 const inFlightCreations = new Map();
 // Active inference run promises for bounded dispose drain before webgpuDevice.destroy():
 const activeRuns = new Set();
@@ -101,16 +177,22 @@ async function initWebGpuDevice({
   adapterTimeoutMs = DEFAULT_ADAPTER_TIMEOUT_MS,
   deviceTimeoutMs = DEFAULT_DEVICE_TIMEOUT_MS,
   generation = workerGeneration,
+  cancelPromise = null,
 } = {}) {
   if (!globalThis.navigator?.gpu?.requestAdapter) {
     throw Object.assign(new Error('WebGPU unavailable in AI worker'), { code: 'AI_WEBGPU_UNAVAILABLE' });
   }
-  const adapter = await withTimeout(
+  const raceCancel = p => {
+    if (!cancelPromise) return p;
+    p.catch(() => {});
+    return Promise.race([p, cancelPromise]);
+  };
+  const adapter = await raceCancel(withTimeout(
     globalThis.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }),
     adapterTimeoutMs,
     'WebGPU requestAdapter timed out in AI worker',
     'AI_WEBGPU_TIMEOUT'
-  );
+  ));
   if (disposed || generation !== workerGeneration) {
     throw Object.assign(new Error('AI worker disposed during WebGPU init'), { code: 'AI_WORKER_DISPOSED' });
   }
@@ -131,12 +213,12 @@ async function initWebGpuDevice({
       }
     }, () => {});
     try {
-      return await withTimeout(
+      return await raceCancel(withTimeout(
         rawPromise,
         deviceTimeoutMs,
         'WebGPU requestDevice timed out in AI worker',
         'AI_WEBGPU_TIMEOUT'
-      );
+      ));
     } catch (err) {
       if (err?.code === 'AI_WEBGPU_TIMEOUT') timedOut = true;
       throw err;
@@ -150,7 +232,7 @@ async function initWebGpuDevice({
       ...(requiredLimits ? { requiredLimits } : {}),
     });
   } catch (err) {
-    if (err?.code === 'AI_WEBGPU_TIMEOUT') throw err;
+    if (err?.code === 'AI_WEBGPU_TIMEOUT' || err?.code === 'AI_WORKER_DISPOSED') throw err;
     // Retry with minimal feature request if strict limit negotiation is rejected by driver.
     device = await requestDeviceBounded(requiredFeatures.length ? { requiredFeatures } : undefined);
   }
@@ -159,6 +241,7 @@ async function initWebGpuDevice({
     throw Object.assign(new Error('AI worker disposed during WebGPU init'), { code: 'AI_WORKER_DISPOSED' });
   }
   webgpuDevice = device;
+  webgpuDeviceGeneration = generation;
   webgpuLostReason = null;
   webgpuAdapterInfo = adapter.info ? {
     vendor: adapter.info.vendor || '',
@@ -232,6 +315,7 @@ async function finalizeRetiringEntry(entry, releaseTimeoutMs = DEFAULT_RELEASE_T
     return { released: true, deferred: false, releaseError: null };
   }
   const sessionToRelease = entry.session;
+  let keepMemoized = false;
   const runRelease = (async () => {
     let rawRelease;
     try {
@@ -244,11 +328,16 @@ async function finalizeRetiringEntry(entry, releaseTimeoutMs = DEFAULT_RELEASE_T
     rawRelease.then(() => {
       if (timedOut) {
         entry.session = null;
+        if (entry.releasePromise === runRelease) entry.releasePromise = null;
         if (retiringSessions.delete(entry)) {
           retiringSessionBytes = Math.max(0, retiringSessionBytes - entry.bytes);
         }
       }
-    }, () => {});
+    }, () => {
+      if (timedOut && entry.releasePromise === runRelease) {
+        entry.releasePromise = null;
+      }
+    });
     try {
       await withTimeout(
         rawRelease,
@@ -262,12 +351,20 @@ async function finalizeRetiringEntry(entry, releaseTimeoutMs = DEFAULT_RELEASE_T
       }
       return { released: true, deferred: false, releaseError: null };
     } catch (err) {
-      if (err?.code === 'AI_SESSION_RELEASE_TIMEOUT') timedOut = true;
+      if (err?.code === 'AI_SESSION_RELEASE_TIMEOUT') {
+        timedOut = true;
+        keepMemoized = true;
+      }
       // Keep entry in retiringSessions so its unrecovered bytes stay accounted!
       return { released: false, deferred: false, releaseError: serializeError(err) };
     }
   })();
   entry.releasePromise = runRelease;
+  runRelease.finally(() => {
+    if (!keepMemoized && entry.releasePromise === runRelease) {
+      entry.releasePromise = null;
+    }
+  });
   return runRelease;
 }
 
@@ -325,71 +422,103 @@ export function getSessionStats() {
 export async function handleMessage(msg) {
   const { type } = msg;
   if (type === 'init') {
-    const gen = ++workerGeneration;
-    disposed = false;
-    const {
-      ortModuleUrl,
-      ortModule,
-      wasmMjsUrl,
-      wasmBinary,
-      backend = 'wasm',
-      numThreads = 1,
-      adapterTimeoutMs = DEFAULT_ADAPTER_TIMEOUT_MS,
-      deviceTimeoutMs = DEFAULT_DEVICE_TIMEOUT_MS,
-      sessionBudgetBytes,
-      maxSessions: requestedMaxSessions,
-      deviceMemory,
-    } = msg;
-    let mod = ortModule;
-    if (!mod) {
-      const localUrl = new URL(ortModuleUrl, globalThis.location?.href);
-      if (globalThis.location?.origin && localUrl.origin !== globalThis.location.origin) {
-        throw Object.assign(new Error('Expected same-origin ORT module'), { code: 'AI_INVALID_ORT' });
+    const initDisposeSerial = disposeSerial;
+    return enqueueLifecycle(async () => {
+      if (initDisposeSerial !== disposeSerial) {
+        throw Object.assign(new Error('AI worker disposed before init'), { code: 'AI_WORKER_DISPOSED' });
       }
-      mod = await import(localUrl.href);
-    }
-    if (disposed || gen !== workerGeneration) {
-      throw Object.assign(new Error('AI worker disposed during init'), { code: 'AI_WORKER_DISPOSED' });
-    }
-    if (!mod?.InferenceSession?.create || !mod?.Tensor) {
-      throw Object.assign(new Error('Invalid ONNX Runtime module'), { code: 'AI_INVALID_ORT' });
-    }
-    ort = mod;
-    currentBackend = backend;
-    maxSessionBytes = Number.isFinite(sessionBudgetBytes) && sessionBudgetBytes > 0
-      ? Math.max(1, Math.floor(sessionBudgetBytes))
-      : resolveDefaultSessionBudget(backend, deviceMemory);
-    maxSessions = Number.isSafeInteger(requestedMaxSessions) && requestedMaxSessions >= 1
-      ? requestedMaxSessions
-      : DEFAULT_MAX_SESSIONS;
-    if (ort.env?.wasm) {
-      if (wasmBinary && wasmBinary.byteLength > 0) {
-        ort.env.wasm.wasmBinary = wasmBinary instanceof Uint8Array
-          ? wasmBinary
-          : new Uint8Array(wasmBinary.buffer ?? wasmBinary, wasmBinary.byteOffset ?? 0, wasmBinary.byteLength);
+      const gen = ++workerGeneration;
+      disposed = false;
+      let rejectCancel;
+      const cancelPromise = new Promise((_, reject) => { rejectCancel = reject; });
+      cancelPromise.catch(() => {});
+      const cancellation = {
+        promise: cancelPromise,
+        reject() {
+          rejectCancel(Object.assign(new Error('AI worker disposed during init'), { code: 'AI_WORKER_DISPOSED' }));
+        },
+      };
+      activeInitCancellation = cancellation;
+      try {
+        const {
+          ortModuleUrl,
+          ortModule,
+          wasmMjsUrl,
+          wasmBinary,
+          backend = 'wasm',
+          numThreads = 1,
+          adapterTimeoutMs = DEFAULT_ADAPTER_TIMEOUT_MS,
+          deviceTimeoutMs = DEFAULT_DEVICE_TIMEOUT_MS,
+          sessionBudgetBytes,
+          maxSessions: requestedMaxSessions,
+          deviceMemory,
+        } = msg;
+        let mod = ortModule;
+        if (!mod) {
+          const localUrl = new URL(ortModuleUrl, globalThis.location?.href);
+          if (globalThis.location?.origin && localUrl.origin !== globalThis.location.origin) {
+            throw Object.assign(new Error('Expected same-origin ORT module'), { code: 'AI_INVALID_ORT' });
+          }
+          const importPromise = import(localUrl.href);
+          importPromise.catch(() => {});
+          mod = await Promise.race([importPromise, cancellation.promise]);
+        }
+        if (disposed || gen !== workerGeneration || initDisposeSerial !== disposeSerial) {
+          throw Object.assign(new Error('AI worker disposed during init'), { code: 'AI_WORKER_DISPOSED' });
+        }
+        if (!mod?.InferenceSession?.create || !mod?.Tensor) {
+          throw Object.assign(new Error('Invalid ONNX Runtime module'), { code: 'AI_INVALID_ORT' });
+        }
+        ort = mod;
+        currentBackend = backend;
+        maxSessionBytes = Number.isFinite(sessionBudgetBytes) && sessionBudgetBytes > 0
+          ? Math.max(1, Math.floor(sessionBudgetBytes))
+          : resolveDefaultSessionBudget(backend, deviceMemory);
+        maxSessions = Number.isSafeInteger(requestedMaxSessions) && requestedMaxSessions >= 1
+          ? requestedMaxSessions
+          : DEFAULT_MAX_SESSIONS;
+        if (ort.env?.wasm) {
+          if (wasmBinary && wasmBinary.byteLength > 0) {
+            ort.env.wasm.wasmBinary = wasmBinary instanceof Uint8Array
+              ? wasmBinary
+              : new Uint8Array(wasmBinary.buffer ?? wasmBinary, wasmBinary.byteOffset ?? 0, wasmBinary.byteLength);
+          }
+          ort.env.wasm.wasmPaths = { mjs: wasmMjsUrl };
+          ort.env.wasm.numThreads = Math.max(1, Number(numThreads) || 1);
+          ort.env.wasm.proxy = false;
+        }
+        if (ort.env?.webgpu) {
+          ort.env.webgpu.powerPreference = 'high-performance';
+        }
+        let gpuInfo = null;
+        if (backend === 'webgpu') {
+          gpuInfo = await initWebGpuDevice({
+            adapterTimeoutMs,
+            deviceTimeoutMs,
+            generation: gen,
+            cancelPromise: cancellation.promise,
+          });
+        }
+        if (disposed || gen !== workerGeneration || initDisposeSerial !== disposeSerial) {
+          throw Object.assign(new Error('AI worker disposed during init'), { code: 'AI_WORKER_DISPOSED' });
+        }
+        return {
+          result: {
+            backend,
+            numThreads: ort.env?.wasm?.numThreads || 1,
+            shaderF16: Boolean(gpuInfo?.shaderF16),
+            adapterInfo: gpuInfo?.adapterInfo || null,
+            limits: gpuInfo?.limits || null,
+            maxSessionBytes,
+            maxSessions,
+          },
+        };
+      } finally {
+        if (activeInitCancellation === cancellation) {
+          activeInitCancellation = null;
+        }
       }
-      ort.env.wasm.wasmPaths = { mjs: wasmMjsUrl };
-      ort.env.wasm.numThreads = Math.max(1, Number(numThreads) || 1);
-      ort.env.wasm.proxy = false;
-    }
-    if (ort.env?.webgpu) {
-      ort.env.webgpu.powerPreference = 'high-performance';
-    }
-    let gpuInfo = null;
-    if (backend === 'webgpu') {
-      gpuInfo = await initWebGpuDevice({ adapterTimeoutMs, deviceTimeoutMs, generation: gen });
-    }
-    return {
-      result: {
-        backend,
-        numThreads: ort.env?.wasm?.numThreads || 1,
-        shaderF16: Boolean(gpuInfo?.shaderF16),
-        adapterInfo: gpuInfo?.adapterInfo || null,
-        limits: gpuInfo?.limits || null,
-        maxSessionBytes,
-        maxSessions,
-      },
-    };
+    });
   }
 
   if (type === 'create-session') {
@@ -406,12 +535,6 @@ export async function handleMessage(msg) {
     if (backend === 'webgpu' && webgpuLostReason) {
       throw Object.assign(new Error(`WebGPU device lost: ${webgpuLostReason}`), { code: 'AI_DEVICE_LOST' });
     }
-    // Deduplicate concurrent create-session requests for the same modelId so the
-    // first session is NEVER leaked and totalSessionBytes is NEVER double-added.
-    const inflight = inFlightCreations.get(modelId);
-    if (inflight && inflight.generation === workerGeneration) {
-      return inflight.promise;
-    }
 
     const myGen = workerGeneration;
     const modelBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -419,11 +542,33 @@ export async function handleMessage(msg) {
       path: item.path,
       data: item.data instanceof Uint8Array ? item.data : new Uint8Array(item.data),
     }));
+    const identityKey = buildModelIdentityKey(modelBytes, ext, backend);
     const rawBytes = modelBytes.byteLength + ext.reduce((sum, item) => sum + item.data.byteLength, 0);
     // Clamp estimatedBytes >= 1 so fractional/tiny values can never bypass budget accounting.
     const sessionBytes = Number.isFinite(estimatedBytes) && estimatedBytes > 0
       ? Math.max(1, Math.ceil(estimatedBytes))
       : Math.max(1, rawBytes * 2);
+
+    // Deduplicate concurrent create-session requests ONLY when full immutable model
+    // identity matches (hash pre-filter + exact byte-for-byte equality on modelBytes,
+    // externalData paths/bytes, and backend); serialize conflicting same-ID replacements.
+    while (inFlightCreations.has(modelId)) {
+      const inflight = inFlightCreations.get(modelId);
+      if (
+        inflight.generation === workerGeneration &&
+        inflight.identityKey === identityKey &&
+        sameModelIdentity(inflight, modelBytes, ext, backend)
+      ) {
+        return inflight.promise;
+      }
+      await inflight.promise.catch(() => {});
+      if (disposed || myGen !== workerGeneration) {
+        throw Object.assign(new Error('AI worker disposed during session creation'), { code: 'AI_WORKER_DISPOSED' });
+      }
+      if (backend === 'webgpu' && webgpuLostReason) {
+        throw Object.assign(new Error(`WebGPU device lost: ${webgpuLostReason}`), { code: 'AI_DEVICE_LOST' });
+      }
+    }
 
     if (sessionBytes > maxSessionBytes) {
       throw Object.assign(
@@ -506,6 +651,7 @@ export async function handleMessage(msg) {
         modelId,
         session,
         backend,
+        generation: myGen,
         bytes: sessionBytes,
         lastUsed: ++lruSerial,
         pinCount: 0,
@@ -529,7 +675,15 @@ export async function handleMessage(msg) {
       };
     })();
 
-    const reservation = { generation: myGen, reservedBytes: sessionBytes, promise: createTask };
+    const reservation = {
+      generation: myGen,
+      identityKey,
+      backend,
+      modelBytes,
+      externalData: ext,
+      reservedBytes: sessionBytes,
+      promise: createTask,
+    };
     inFlightCreations.set(modelId, reservation);
     try {
       return await createTask;
@@ -618,7 +772,7 @@ export async function handleMessage(msg) {
                   activeRuns.delete(deferredTracker);
                   resolveDeferred();
                 }
-              });
+              }).catch(() => {});
             }
             throw err;
           }
@@ -680,54 +834,73 @@ export async function handleMessage(msg) {
   if (type === 'dispose') {
     const drainTimeoutMs = msg.drainTimeoutMs ?? DEFAULT_DISPOSE_DRAIN_TIMEOUT_MS;
     const releaseTimeoutMs = msg.releaseTimeoutMs ?? DEFAULT_RELEASE_TIMEOUT_MS;
-    // Immediately reject new admissions and invalidate in-flight creations/inits.
+    // Immediately reject new admissions, invalidate queued/active inits, and abort any pending init import/GPU await.
+    disposeSerial++;
     disposed = true;
-    workerGeneration++;
-    // Wait with bounded timeout for active pinned runs and in-flight creations to drain
-    // BEFORE releasing sessions and BEFORE calling webgpuDevice.destroy().
-    const pendingDrain = [
-      ...[...activeRuns].map(r => r.done),
-      ...[...inFlightCreations.values()].map(c => c.promise.catch(() => {})),
-    ];
-    let drained = true;
-    if (pendingDrain.length > 0) {
-      try {
-        await withTimeout(
-          Promise.allSettled(pendingDrain),
-          drainTimeoutMs,
-          'AI worker dispose drain timed out',
-          'AI_DISPOSE_TIMEOUT'
-        );
-      } catch {
-        drained = false;
+    const disposeGen = ++workerGeneration;
+    cancelActiveInit();
+    return enqueueLifecycle(async () => {
+      // Loop-drain activeRuns (including any deferredTracker added mid-timeout) AND
+      // inFlightCreations until both are empty under one shared deadline.
+      const deadline = Date.now() + drainTimeoutMs;
+      let drained = true;
+      while (activeRuns.size > 0 || inFlightCreations.size > 0) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          drained = false;
+          break;
+        }
+        const pendingDrain = [
+          ...[...activeRuns].map(r => r.done),
+          ...[...inFlightCreations.values()].map(c => c.promise.catch(() => {})),
+        ];
+        try {
+          await withTimeout(
+            Promise.allSettled(pendingDrain),
+            remaining,
+            'AI worker dispose drain timed out',
+            'AI_DISPOSE_TIMEOUT'
+          );
+        } catch {
+          drained = false;
+          break;
+        }
       }
-    }
-    const releaseErrors = [];
-    let deferredCount = 0;
-    for (const entry of [...sessions.values()]) {
-      const res = await releaseSessionEntry(entry, { releaseTimeoutMs });
-      if (res.deferred) deferredCount++;
-      if (res.releaseError) releaseErrors.push({ modelId: entry.modelId, error: res.releaseError });
-    }
-    for (const entry of [...retiringSessions]) {
-      if (entry.pinCount === 0 && (entry.pendingReadbacks || 0) === 0 && entry.session) {
-        const res = await finalizeRetiringEntry(entry, releaseTimeoutMs);
-        if (res.releaseError) releaseErrors.push({ modelId: entry.modelId, error: res.releaseError });
+      const releaseErrors = [];
+      let deferredCount = 0;
+      // Only release sessions and GPU device owned by <= disposeGen (never touch a newer generation!).
+      if (disposed && workerGeneration >= disposeGen) {
+        for (const entry of [...sessions.values()]) {
+          if ((entry.generation ?? 0) > disposeGen) continue;
+          const res = await releaseSessionEntry(entry, { releaseTimeoutMs });
+          if (res.deferred) deferredCount++;
+          if (res.releaseError) releaseErrors.push({ modelId: entry.modelId, error: res.releaseError });
+        }
+        for (const entry of [...retiringSessions]) {
+          if ((entry.generation ?? 0) > disposeGen) continue;
+          if (entry.pinCount === 0 && (entry.pendingReadbacks || 0) === 0 && entry.session) {
+            const res = await finalizeRetiringEntry(entry, releaseTimeoutMs);
+            if (res.releaseError) releaseErrors.push({ modelId: entry.modelId, error: res.releaseError });
+          }
+        }
+        if (webgpuDevice && webgpuDeviceGeneration <= disposeGen) {
+          const dev = webgpuDevice;
+          webgpuDevice = null;
+          webgpuDeviceGeneration = 0;
+          webgpuLostReason = null;
+          try { dev.destroy?.(); } catch { /* best-effort */ }
+        }
       }
-    }
-    const dev = webgpuDevice;
-    webgpuDevice = null;
-    webgpuLostReason = null;
-    try { dev?.destroy?.(); } catch { /* best-effort */ }
-    return {
-      result: {
-        disposed: true,
-        drained,
-        deferredCount,
-        releaseErrors,
-        leakedBytes: retiringSessionBytes,
-      },
-    };
+      return {
+        result: {
+          disposed: true,
+          drained,
+          deferredCount,
+          releaseErrors,
+          leakedBytes: retiringSessionBytes,
+        },
+      };
+    });
   }
 
   throw Object.assign(new Error(`Unknown AI worker message: ${type}`), { code: 'AI_UNKNOWN_OP' });

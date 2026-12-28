@@ -94,10 +94,11 @@
       element.focus({preventScroll:true});
       element.setPointerCapture(event.pointerId);
       const move = begin(event);
+      const onMove = moveEvent => { if (moveEvent?.pointerId !== undefined && moveEvent.pointerId !== event.pointerId) return; move(moveEvent); };
       let finished = false;
-      const finish = endEvent => { if (finished) return; finished = true; editingGestures.delete(finish); element.removeEventListener('pointermove', move); element.removeEventListener('pointerup', finish); element.removeEventListener('pointercancel', finish); element.removeEventListener('lostpointercapture', finish); if(element.hasPointerCapture(event.pointerId))element.releasePointerCapture(event.pointerId); end?.(endEvent); };
+      const finish = endEvent => { if (finished) return; if (endEvent?.pointerId !== undefined && endEvent.pointerId !== event.pointerId) return; finished = true; editingGestures.delete(finish); element.removeEventListener('pointermove', onMove); element.removeEventListener('pointerup', finish); element.removeEventListener('pointercancel', finish); element.removeEventListener('lostpointercapture', finish); if(element.hasPointerCapture(event.pointerId))element.releasePointerCapture(event.pointerId); end?.(endEvent, event.pointerId); };
       editingGestures.add(finish);
-      element.addEventListener('pointermove', move); element.addEventListener('pointerup', finish); element.addEventListener('pointercancel', finish);
+      element.addEventListener('pointermove', onMove); element.addEventListener('pointerup', finish); element.addEventListener('pointercancel', finish);
       element.addEventListener('lostpointercapture',finish);
       move(event);
     });
@@ -314,15 +315,25 @@
       let {bounds,thumb,width}=measureTrack();
       rangeGestures.set(input,gestureState);
       let position=sliderPosition(Number(input.value),min,max,exposure),lastX=event.clientX;
+      let lastCommittedValue=input.value,hadCommit=false;
       const clicked=Math.max(0,Math.min(1,(event.clientX-bounds.left-thumb/2)/width));
-      if(!event.shiftKey && Math.abs(clicked-position)*width>thumb){position=clicked;set(input,sliderValue(position,min,max,exposure));}
+      if(!event.shiftKey && Math.abs(clicked-position)*width>thumb){
+        position=clicked;
+        set(input,sliderValue(position,min,max,exposure));
+        lastCommittedValue=input.value;
+        hadCommit=true;
+      }
       input.setPointerCapture(event.pointerId);
       let moveRaf=0,moveDirty=false,finished=false;
       const ownerMatches=()=>gestureState.ownerToken===null || (controller.getEditingKey?.() ?? null)===gestureState.ownerToken;
-      const cancelMove=()=>{
+      const cancelMove=(validOwner)=>{
         if(moveRaf){view.cancelAnimationFrame(moveRaf);moveRaf=0;}
         moveDirty=false;
         gestureState.pendingValue=null;
+        if(validOwner && input.value!==lastCommittedValue){
+          input.value=lastCommittedValue;
+          refreshSlider(input,gestureState);
+        }
       };
       const flushMove=()=>{
         if(moveRaf){view.cancelAnimationFrame(moveRaf);moveRaf=0;}
@@ -332,6 +343,8 @@
         gestureState.pendingValue=null;
         if(pending===null || !ownerMatches())return;
         input.value=pending;
+        lastCommittedValue=pending;
+        hadCommit=true;
         input.dispatchEvent(new Event('input',{bubbles:true}));
       };
       const applyPointerDelta=at=>{
@@ -360,7 +373,7 @@
         }
         const shouldFlush=validOwner && !!endEvent && (endEvent.type==='pointerup' || endEvent.type==='lostpointercapture' || endEvent.type==='keyboard-flush');
         if(shouldFlush)flushMove();
-        else cancelMove();
+        else cancelMove(validOwner);
         resizeObs?.disconnect();
         view?.removeEventListener('resize',markLayoutDirty);
         editingGestures.delete(finish);
@@ -369,7 +382,7 @@
         input.removeEventListener('pointermove',move);input.removeEventListener('pointerup',finish);input.removeEventListener('pointercancel',finish);
         input.removeEventListener('lostpointercapture',finish);
         if(input.hasPointerCapture?.(gestureState.pointerId))input.releasePointerCapture(gestureState.pointerId);
-        if(validOwner)input.dispatchEvent(new Event('change',{bubbles:true}));
+        if(validOwner && (shouldFlush || hadCommit))input.dispatchEvent(new Event('change',{bubbles:true}));
       };
       gestureState.finish=finish;
       finishers.add(finish);
@@ -403,7 +416,7 @@
       this.channel = 'master'; this.advanced = 'hh'; this.activeWheel = 'global';
       this.colorMixView = 'color'; this.colorMixBand = 'red'; this.colorMixElement = 'hue'; this.colorMixPreview = false;
       this.bottomTool = 'curves'; this.wheelLocation = 'right'; this.scopes = [{ type: 'waveform', mode: 'combined', scale: 'hybrid', units: 'percent' }]; this.skinGuide = true;
-      this.frame = null; this.maskSerial = 0;
+      this.frame = null; this.maskSerial = 0; this.activeBrushPointerId = null;
       this.showMaskOverlay = true;
       this.bins = Object.fromEntries(['white', 'r', 'g', 'b', 'h', 's', 'l'].map(key => [key, new Uint32Array(256)]));
       this.plots = [];
@@ -927,35 +940,18 @@
       new ResizeObserver(() => this.drawMainMask()).observe(image);
       layer.addEventListener('pointerdown', event => {
         const brush=this.currentMask();
-        if(event.button===0&&brush?.kind==='brush'&&this.maskHost?.isConnected&&this.canEditMasks()){
+        if(event.button===0&&brush?.kind==='brush'&&this.maskHost?.isConnected&&this.canEditMasks()){if(this.activeBrushPointerId!=null)return;this.activeBrushPointerId=event.pointerId;try{
           event.preventDefault();event.stopPropagation();layer.setAttribute('tabindex','-1');layer.focus({preventScroll:true});layer.setPointerCapture(event.pointerId);
-          const view=layer.ownerDocument.defaultView;
-          let cachedRect=null,rectFrameValid=false,rectRaf=0;
-          const resetRect=()=>{rectFrameValid=false;cachedRect=null;this._activeMaskRect=null;};
-          const readRect=(force=false)=>{
-            if(force||!rectFrameValid||!cachedRect||!(cachedRect.width>0&&cachedRect.height>0)){
-              cachedRect=layer.getBoundingClientRect();
-              this._activeMaskRect=cachedRect;
-              rectFrameValid=true;
-              if(!rectRaf&&view?.requestAnimationFrame){
-                rectRaf=view.requestAnimationFrame(()=>{rectRaf=0;rectFrameValid=false;this._activeMaskRect=null;});
-              }
-            }
-            return cachedRect;
-          };
-          readRect(true);
-          view?.addEventListener('resize',resetRect,{passive:true});
-          view?.addEventListener('scroll',resetRect,{capture:true,passive:true});
-          const coordinates=this.maskCoordinates(),position=(at,force=false)=>{const r=readRect(force),p=coordinates.fromOutput({x:(at.clientX-r.left)/Math.max(1,r.width),y:(at.clientY-r.top)/Math.max(1,r.height)});return {x:Math.max(0,Math.min(1,p.x)),y:Math.max(0,Math.min(1,p.y))};};
-          const points=[position(event,true)],stroke={id:this.newMaskId(),points,size:brush.size,feather:brush.feather,opacity:brush.flow};
+          const coordinates=this.maskCoordinates(),position=at=>{const r=layer.getBoundingClientRect();this._activeMaskRect=r;const p=coordinates.fromOutput({x:(at.clientX-r.left)/Math.max(1,r.width),y:(at.clientY-r.top)/Math.max(1,r.height)});return {x:Math.max(0,Math.min(1,p.x)),y:Math.max(0,Math.min(1,p.y))};};
+          const points=[position(event)],stroke={id:this.newMaskId(),points,size:brush.size,feather:brush.feather,opacity:brush.flow};
           const total=(brush.strokes || []).reduce((n,item)=>n+item.points.length,0);
-          if(total>=4096||(brush.strokes || []).length>=128){if(rectRaf)view?.cancelAnimationFrame(rectRaf);view?.removeEventListener('resize',resetRect);view?.removeEventListener('scroll',resetRect,{capture:true});this._activeMaskRect=null;layer.releasePointerCapture(event.pointerId);this.maskHost.querySelector('.mask-message').textContent=t('controls.brush.limit', null, '마스크당 128획·4096점을 넘을 수 없습니다.');return;}
+          if(total>=4096||(brush.strokes || []).length>=128){if(this.activeBrushPointerId===event.pointerId)this.activeBrushPointerId=null;this._activeMaskRect=null;if(layer.hasPointerCapture(event.pointerId))layer.releasePointerCapture(event.pointerId);this.maskHost.querySelector('.mask-message').textContent=t('controls.brush.limit', null, '마스크당 128획·4096점을 넘을 수 없습니다.');return;}
           let finished=false;
-          const draw=(at,force=false)=>{const point=position(at,force),last=points.at(-1);if(points.length>=512||total+points.length>=4096||Math.hypot(point.x-last.x,point.y-last.y)<.001)return;points.push(point);this.drawBrushDraft=stroke;this.maskDraftPaint ||= requestAnimationFrame(()=>{this.maskDraftPaint=0;if(this.drawBrushDraft)this.drawMainMask();});};
+          const draw=at=>{if(at?.pointerId!==undefined&&at.pointerId!==event.pointerId)return;const point=position(at),last=points.at(-1);if(points.length>=512||total+points.length>=4096||Math.hypot(point.x-last.x,point.y-last.y)<.001)return;points.push(point);this.drawBrushDraft=stroke;this.maskDraftPaint ||= requestAnimationFrame(()=>{this.maskDraftPaint=0;if(this.drawBrushDraft)this.drawMainMask();});};
           // Commit one vector stroke per gesture, never clone a source frame per move.
           this.drawBrushDraft=stroke;this.drawMainMask();
-          const finish=endEvent=>{if(finished)return;finished=true;if(endEvent?.type==='pointerup'&&typeof endEvent.clientX==='number')draw(endEvent,true);if(rectRaf){view?.cancelAnimationFrame(rectRaf);rectRaf=0;}view?.removeEventListener('resize',resetRect);view?.removeEventListener('scroll',resetRect,{capture:true});this._activeMaskRect=null;layer.removeEventListener('pointermove',draw);for(const type of ['pointerup','pointercancel','lostpointercapture'])layer.removeEventListener(type,finish);editingGestures.delete(finish);this.drawBrushDraft=null;if(layer.hasPointerCapture(event.pointerId))layer.releasePointerCapture(event.pointerId);this.editMask(mask=>{(mask.strokes ||= []).push(stroke);mask.revision=(mask.revision||0)+1;});this.drawMainMask();};
-          editingGestures.add(finish);layer.addEventListener('pointermove',draw);for(const type of ['pointerup','pointercancel','lostpointercapture'])layer.addEventListener(type,finish);return;
+          const finish=endEvent=>{if(finished)return;if(endEvent?.pointerId!==undefined&&endEvent.pointerId!==event.pointerId)return;finished=true;if(endEvent?.type==='pointerup'&&typeof endEvent.clientX==='number')draw(endEvent);if(this.activeBrushPointerId===event.pointerId)this.activeBrushPointerId=null;this._activeMaskRect=null;layer.removeEventListener('pointermove',draw);for(const type of ['pointerup','pointercancel','lostpointercapture'])layer.removeEventListener(type,finish);editingGestures.delete(finish);if(this.drawBrushDraft===stroke)this.drawBrushDraft=null;if(layer.hasPointerCapture(event.pointerId))layer.releasePointerCapture(event.pointerId);this.editMask(mask=>{(mask.strokes ||= []).push(stroke);mask.revision=(mask.revision||0)+1;});this.drawMainMask();};
+          editingGestures.add(finish);layer.addEventListener('pointermove',draw);for(const type of ['pointerup','pointercancel','lostpointercapture'])layer.addEventListener(type,finish);return;}catch(err){if(this.activeBrushPointerId===event.pointerId)this.activeBrushPointerId=null;this._activeMaskRect=null;if(layer.hasPointerCapture(event.pointerId))layer.releasePointerCapture(event.pointerId);throw err;}
         }
         const target = event.target.hasAttribute('data-pin-hit')?layer.querySelector('[data-handle=pin]'):event.target.closest('[data-handle]');
         if (event.button !== 0 || !target || !this.canEditMasks()) return;
@@ -1766,7 +1762,7 @@
     createPlot(host, key, histogram, wide) {
       const svg = document.createElementNS(NS, 'svg');
       svg.classList.add('editable-curve'); svg.setAttribute('viewBox', `0 0 ${wide ? 1000 : 200} ${wide ? 120 : 200}`); svg.setAttribute('preserveAspectRatio', wide ? 'none' : 'xMidYMid meet'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', wide ? t('curves.advancedPlot.aria', { key }, '고급 커브 {key}') : t('curves.tonePlot.aria', { key }, '톤 커브 {key}'));
-      const plot = { svg, key, histogram, wide, width: wide ? 1000 : 200, height: wide ? 120 : 200, pad: wide ? 12 : 8 };
+      const plot = { svg, key, histogram, wide, width: wide ? 1000 : 200, height: wide ? 120 : 200, pad: wide ? 12 : 8, activePointerId: null };
       host.append(svg); this.plots.push(plot); this.observeChart(svg); this.drawPlot(plot);
       const position = (event,bounds=svg.getBoundingClientRect()) => { return { x: Math.max(0, Math.min(1, ((event.clientX - bounds.left) / bounds.width * plot.width - plot.pad) / (plot.width - 2 * plot.pad))), y: Math.max(0, Math.min(1, 1 - ((event.clientY - bounds.top) / bounds.height * plot.height - plot.pad) / (plot.height - 2 * plot.pad))) }; };
       if(this.controller.isScene?.()){
@@ -1775,7 +1771,7 @@
         svg.dataset.sceneCurveKey=key;svg.setAttribute('aria-label',wide?t('curves.bottomScene.aria', { key }, '하단 scene 커브 {key}'):t('curves.scene.aria', { key }, 'scene 커브 {key}'));svg.setAttribute('aria-description',advancedCurve?t('curves.advanced.description', null, 'Oklab 선택 좌표 · 점 간격 0.002 이상 · 최대32점 · Hue 양끝은 연결됩니다.'):t('curves.scene.description', null, '선형 DWG 입력·출력 · 표시 영역을 바꿔도 DI 편집값은 유지됩니다. · 최대32점 · 밝기 커브는 비감소'));
         const reset=document.createElement('button');reset.type='button';reset.textContent=t('curves.reset.label', null, '기본값');reset.dataset.sceneCurveControl='true';reset.setAttribute('aria-label',t('curves.reset.aria', { key }, '{key} 커브 기본값'));reset.disabled=!supported();reset.addEventListener('click',()=>{if(!supported())return;this.controller.edit(s=>{s.curves ||= {};s.curves[key]=defaultPoints();if(key==='hh')s.curves.hhRange=180;});this.refreshCharts();});reset.className='curve-reset ui-reset';const resetHost=wide?(document.body.dataset.mobileWorkspace==='true'?host.parentElement.querySelector('.advanced-curve-heading'):this.workspacePane?.querySelector('.secondary-tabs')):host.closest('.standard-curves')?.querySelector('h3');(resetHost||host).querySelector('.curve-reset')?.remove();(resetHost||host).append(reset);
         let curveCleanup=null,applyFinalCurve=null;
-        bindPointer(svg,supported,event=>{
+        bindPointer(svg,()=>supported()&&plot.activePointerId==null,event=>{if(plot.activePointerId!=null)return ()=>{};plot.activePointerId=event.pointerId;
           const axis=key==='hh'&&root.SceneColor.oklab.hueAxis;
           let previousY=event.clientY;
           let selected=-1;const owner=this.controller.getEditingKey?.(),domain=this.curveDomain(key),span=domain.max-domain.min;
@@ -1804,18 +1800,31 @@
               const low=key==='luma'?Math.max(domain.min,points[right-1].y):domain.min,high=key==='luma'?Math.min(domain.max,points[right].y):domain.max;if(low>high)return;
               const x=clamp(at.x,points[right-1].x+.002,points[right].x-.002),y=key==='luma'?clamp(at.y,low,high):at.y;points.splice(right,0,{x,y});selected=right;}
           },{curveOnly:true});plot.activePoint=selected;plot.dragging=true;this.drawPlot(plot);
+          const downX=event.clientX,downY=event.clientY;
+          let lastAppliedX=downX,lastAppliedY=downY,moved=false;
           const applyMove=(move,force=false)=>{if(!supported()||this.controller.getEditingKey?.()!==owner||this.curveDomain(key).key!==domain.key||selected<0)return;const bounds=readBounds(force),at=curvePosition(move,bounds);this.controller.edit(settings=>{const points=settings.curves[key],point=points?.[selected];if(!point)return;point.x=selected===0?0:selected===points.length-1?1:clamp(at.x,points[selected-1].x+.002,points[selected+1].x-.002);if(axis){
               const dy=(previousY-move.clientY)/Math.max(1,bounds.height-2*plot.pad);
               previousY=move.clientY;
               at.y=clamp(.5+axis.drag((point.y-.5)*360,dy)/360,0,1);
             }
-            point.y=key==='luma'?clamp(at.y,points[selected-1]?.y??0,points[selected+1]?.y??1):at.y;if(advancedCurve&&key[0]==='h'&&(selected===0||selected===points.length-1))points[selected===0?points.length-1:0].y=point.y;},{curveOnly:true});this.drawPlot(plot,true);};
-          applyFinalCurve=endEvent=>{if(endEvent?.type==='pointerup'&&typeof endEvent.clientX==='number')applyMove(endEvent,true);};
-          return move=>applyMove(move,false);
-        },endEvent=>{applyFinalCurve?.(endEvent);applyFinalCurve=null;curveCleanup?.();curveCleanup=null;plot.dragging=false;if(svg.isConnected)this.drawPlot(plot);});
+            point.y=key==='luma'?clamp(at.y,points[selected-1]?.y??0,points[selected+1]?.y??1):at.y;if(advancedCurve&&key[0]==='h'&&(selected===0||selected===points.length-1))points[selected===0?points.length-1:0].y=point.y;},{curveOnly:true});lastAppliedX=move.clientX;lastAppliedY=move.clientY;this.drawPlot(plot,true);};
+          applyFinalCurve=endEvent=>{
+            if(endEvent?.type==='pointerup'&&typeof endEvent.clientX==='number'){
+              const releaseDiffers=endEvent.clientX!==downX||endEvent.clientY!==downY;
+              const movedFromLast=endEvent.clientX!==lastAppliedX||endEvent.clientY!==lastAppliedY;
+              if((moved&&movedFromLast)||(!moved&&releaseDiffers))applyMove(endEvent,true);
+            }
+          };
+          return move=>{
+            if(move===event||move?.type==='pointerdown')return;
+            if(!moved&&move.clientX===downX&&move.clientY===downY)return;
+            moved=true;
+            applyMove(move,false);
+          };
+        },(endEvent,pointerId)=>{if(plot.activePointerId!==pointerId)return;applyFinalCurve?.(endEvent);applyFinalCurve=null;curveCleanup?.();curveCleanup=null;plot.dragging=false;plot.activePointerId=null;if(svg.isConnected)this.drawPlot(plot);});
         svg.addEventListener('contextmenu',event=>{event.preventDefault();if(!supported())return;const circle=event.target.closest('circle[data-point]'),index=Number(circle?.dataset.point),points=this.controller.getSettings().curves?.[key];if(!circle||!points||index===0||index===points.length-1)return;this.controller.edit(s=>{if(key==="hh")root.SceneColor.oklab.hueAxis.upgrade(s.curves);s.curves[key].splice(index,1);});this.refreshCharts();});return;
       }
-      bindPointer(svg, () => this.controller.hasSelection(), event => {
+      bindPointer(svg, () => this.controller.hasSelection() && plot.activePointerId == null, event => { if (plot.activePointerId != null) return () => {}; plot.activePointerId = event.pointerId;
         let point = null;
         this.controller.edit(settings => {
           const points = settings.curves[key] ||= E.defaultCurve(key), at = position(event), bounds = svg.getBoundingClientRect();
@@ -1833,7 +1842,7 @@
           });
           this.drawPlot(plot);
         };
-      });
+      }, (_endEvent, pointerId) => { if (plot.activePointerId === pointerId) plot.activePointerId = null; });
       svg.addEventListener('contextmenu', event => {
         event.preventDefault();
         const circle = event.target.closest('circle[data-point]');

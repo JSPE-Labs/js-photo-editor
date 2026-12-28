@@ -166,6 +166,32 @@ export class SceneRawDeveloper {
     this.device=null;this.adapter=null;this.disposed=false;this.pipelineCache=new Map();this.shaderCache=new Map();this.entryCache=new Map();this.fitReduceCache=null;this.busy=false;
     this.forceCpu=Boolean(forceCpu);this.preferCpu=Boolean(forceCpu);this.fallbackReason=this.forceCpu?'force-cpu':null;
     this.lost=false;this.error=null;
+    this._lossListeners=new Set();this._lossHookedDevice=null;
+  }
+  _ensureDeviceLossHook(device){
+    if(!device||this._lossHookedDevice===device)return;
+    this._lossHookedDevice=device;
+    const notify=()=>{
+      if(this._lossHookedDevice!==device)return;
+      for(const cb of [...this._lossListeners]){
+        try{cb();}catch{}
+      }
+    };
+    device.lost?.then?.(notify,notify);
+  }
+  evictIdlePoolToBudget(maxTotalBytes){
+    while(this.poolBytes>maxTotalBytes){
+      let victimIdx=-1,oldestSeq=Infinity;
+      for(let i=0;i<this.pool.length;i++){
+        const entry=this.pool[i];
+        if(entry.inUse)continue;
+        if((entry.lastUsed??0)<oldestSeq){oldestSeq=entry.lastUsed??0;victimIdx=i;}
+      }
+      if(victimIdx<0)break;
+      const [victim]=this.pool.splice(victimIdx,1);
+      try{victim.buffer.destroy();}catch{}
+      this.poolBytes-=victim.size;
+    }
   }
   destroyPool(){
     for(const entry of this.pool){try{entry.buffer.destroy();}catch{}}
@@ -179,13 +205,15 @@ export class SceneRawDeveloper {
     this.entryCache.clear();
     this.fitReduceCache=null;
     this.deviceEpoch++;
+    this._lossListeners.clear();
+    this._lossHookedDevice=null;
     try{this.device?.destroy?.();}catch{}
     this.device=null;this.adapter=null;this.lost=false;this.error=null;
     this.preferCpu=true;
     this.fallbackReason=formatGpuFallbackReason(reason);
   }
   raceDeviceOp(promise,{device=null,epoch=null,timeoutMs=GPU_INIT_TIMEOUT_MS,cancelled=()=>false,message='Scene GPU operation timed out',code='SCENE_GPU_TIMEOUT'}={}){
-    let timer,poll,settled=false;
+    let timer,poll,settled=false,onLoss=null;
     const abortErr=()=>Object.assign(Error('Scene RAW cancelled'),{name:'AbortError',code:'ABORTED'});
     const lostErr=()=>this.error||Object.assign(Error('Scene GPU lost'),{code:'SCENE_GPU_LOST'});
     const ms=Math.max(1,Number.isFinite(timeoutMs)?timeoutMs:GPU_INIT_TIMEOUT_MS);
@@ -198,13 +226,18 @@ export class SceneRawDeveloper {
         if(cancelled()||this.disposed)fail(abortErr());
         else if(device&&(this.device!==device||this.deviceEpoch!==epoch||this.lost||this.error))fail(lostErr());
       },50);
-      device?.lost?.then?.(()=>fail(lostErr()),()=>fail(lostErr()));
+      if(device){
+        this._ensureDeviceLossHook(device);
+        onLoss=()=>fail(lostErr());
+        this._lossListeners.add(onLoss);
+      }
     });
     Promise.resolve(promise).catch(()=>{});
     return Promise.race([promise,guard]).finally(()=>{
       settled=true;
       clearTimeout(timer);
       clearInterval(poll);
+      if(onLoss)this._lossListeners.delete(onLoss);
     });
   }
   async ensureEntryPipelines(kind,entries,check=()=>{},{timeoutMs=GPU_INIT_TIMEOUT_MS,cancelled=()=>false}={}){
@@ -345,7 +378,7 @@ export class SceneRawDeveloper {
     return this.fitReduceCache;
   }
   buffer(size,usage){const b=this.device.createBuffer({size:Math.ceil(size/4)*4,usage});this.resources.push(b);return b;}
-  leaseBuffer(size,usage,runLeases,maxSize=Infinity){
+  leaseBuffer(size,usage,runLeases,maxSize=Infinity,totalBudget=Infinity){
     const need=alignBuf(size);
     const maxAcceptable=Math.min(maxSize,Math.max(need*2,need+262144));
     let bestIdx=-1,bestSize=Infinity;
@@ -360,7 +393,13 @@ export class SceneRawDeveloper {
       entry.inUse=true;
       entry.lastUsed=++this.poolUseSeq;
       runLeases.push(entry);
+      if(Number.isFinite(totalBudget)&&this.poolBytes>totalBudget){
+        this.evictIdlePoolToBudget(totalBudget);
+      }
       return entry.buffer;
+    }
+    if(Number.isFinite(totalBudget)&&this.poolBytes+need>totalBudget){
+      this.evictIdlePoolToBudget(Math.max(0,totalBudget-need));
     }
     const buf=this.device.createBuffer({size:need,usage});
     const entry={buffer:buf,size:need,usage,inUse:true,lastUsed:++this.poolUseSeq};
@@ -701,10 +740,11 @@ export class SceneRawDeveloper {
             }
 
             let budgetSlack=normalized?Math.max(0,normalized.budget.gpuBytes-exactTotal):Infinity;
+            const totalBudget=normalized?normalized.budget.gpuBytes:Infinity;
             const leaseBudgeted=(sz,usg)=>{
               const need=alignBuf(sz);
               const maxAllowed=normalized?(need+budgetSlack):Infinity;
-              const buf=this.leaseBuffer(need,usg,runLeases,maxAllowed);
+              const buf=this.leaseBuffer(need,usg,runLeases,maxAllowed,totalBudget);
               if(normalized){
                 const actual=runLeases[runLeases.length-1].size;
                 budgetSlack=Math.max(0,budgetSlack-(actual-need));
@@ -716,6 +756,9 @@ export class SceneRawDeveloper {
             const out=leaseBudgeted(outputBytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST);
             const uniform=leaseBudgeted(uniformBytes,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);
             const staging=Array.from({length:stages},()=>leaseBudgeted(outputBytes,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ));
+            if(normalized&&this.poolBytes>normalized.budget.gpuBytes){
+              this.evictIdlePoolToBudget(normalized.budget.gpuBytes);
+            }
             const group=d.createBindGroup({layout:this.layout,entries:[raw,green,out,uniform].map((buffer,binding)=>({binding,resource:{buffer}}))});
 
             const params=new ArrayBuffer(uniformBytes),u=new Uint32Array(params),f=new Float32Array(params);
@@ -908,11 +951,12 @@ export class SceneRawDeveloper {
         }
         const usage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST;
         let compatSlack=normalized?Math.max(0,normalized.budget.gpuBytes-compatExactTotal):Infinity;
+        const compatTotalBudget=normalized?normalized.budget.gpuBytes:Infinity;
         const alloc=(sz,usg)=>{
           if(!hasFast)return this.buffer(sz,usg);
           const need=alignBuf(sz);
           const maxAllowed=normalized?(need+compatSlack):Infinity;
-          const buf=this.leaseBuffer(need,usg,runLeases,maxAllowed);
+          const buf=this.leaseBuffer(need,usg,runLeases,maxAllowed,compatTotalBudget);
           if(normalized){
             const actual=runLeases[runLeases.length-1].size;
             compatSlack=Math.max(0,compatSlack-(actual-need));
@@ -923,6 +967,9 @@ export class SceneRawDeveloper {
         const out=alloc(outputBytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|(packedFit?GPUBufferUsage.COPY_DST:0));
         const uniform=alloc(uniformBytes,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);
         const staging=Array.from({length:stages},()=>alloc(outputBytes,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ));
+        if(normalized&&this.poolBytes>normalized.budget.gpuBytes){
+          this.evictIdlePoolToBudget(normalized.budget.gpuBytes);
+        }
         const group=d.createBindGroup({layout:this.layout,entries:[raw,green,out,uniform].map((buffer,binding)=>({binding,resource:{buffer}}))});
         const params=new ArrayBuffer(uniformBytes),u=new Uint32Array(params),f=new Float32Array(params);
         for(let i=0;i<3;i++)f.set(profile.cameraToDWG[i],8+i*4);
@@ -1065,7 +1112,7 @@ export class SceneRawDeveloper {
   }
   releaseBuffers(){for(const b of this.resources){try{b.destroy();}catch{}}this.resources=[];}
   clear(){if(this.busy)throw Object.assign(Error('Cannot clear an active lease'),{code:'SCENE_BUSY'});this.releaseBuffers();this.destroyPool();}
-  dispose(){this.disposed=true;this.releaseBuffers();this.destroyPool();this.pipelineCache.clear();this.shaderCache.clear();this.entryCache.clear();this.fitReduceCache=null;this.deviceEpoch++;try{this.device?.destroy?.();}catch{}this.device=null;}
+  dispose(){this.disposed=true;this.releaseBuffers();this.destroyPool();this.pipelineCache.clear();this.shaderCache.clear();this.entryCache.clear();this.fitReduceCache=null;this.deviceEpoch++;this._lossListeners.clear();this._lossHookedDevice=null;try{this.device?.destroy?.();}catch{}this.device=null;}
 }
 
 // Invert copyStripe on half-open display intervals, then align *sensor*

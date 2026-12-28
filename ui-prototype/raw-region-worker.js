@@ -6,6 +6,7 @@ let running = null;
 let initializing = false;
 let initializingToken = null;
 let lifecycleGen = 0;
+let invalidationGen = 0;
 let disposing = false;
 let warming = null;
 let warmedDeveloper = null;
@@ -21,16 +22,16 @@ async function warmMosaic(){
     try { warmedDeveloper.dispose?.(); } catch {}
     warmedDeveloper = null;
   }
-  const myGen = lifecycleGen;
+  const myInvalidationGen = invalidationGen;
   // The GPU module statically imports the ordered color dependencies.
   const {SceneRawDeveloper}=await import('./scene-raw-gpu.js');
-  if (!globalThis.navigator?.gpu || disposing || myGen !== lifecycleGen) {
+  if (!globalThis.navigator?.gpu || disposing || myInvalidationGen !== invalidationGen) {
     return null;
   }
   const developer=new SceneRawDeveloper({forceCpu:false});
   try{
     await developer.initialize();
-    if (disposing || myGen !== lifecycleGen || !isHealthyWarmGpuDeveloper(developer)) {
+    if (disposing || myInvalidationGen !== invalidationGen || !isHealthyWarmGpuDeveloper(developer)) {
       try { developer.dispose?.(); } catch {}
       return null;
     }
@@ -94,7 +95,7 @@ self.onmessage = async ({data:message}) => {
   if(message.type==='warm-mosaic'&&!source&&!initializing&&!disposing){
     if(!isHealthyWarmGpuDeveloper(warmedDeveloper)){
       if(warmedDeveloper){try{warmedDeveloper.dispose?.();}catch{} warmedDeveloper=null;}
-      warming??=warmMosaic().finally(()=>{warming=null;});
+      warming??=warmMosaic().catch(()=>null).finally(()=>{warming=null;});
     }
     return;
   }
@@ -113,8 +114,9 @@ self.onmessage = async ({data:message}) => {
       fail(message, Object.assign(Error('Source token does not match retained or initializing source'), {code:'STALE_SOURCE'}));
       return;
     }
-    // Bump lifecycleGen so any in-flight async init() is invalidated before it can install source.
+    // Bump lifecycleGen and invalidationGen so any in-flight async init() or warmMosaic() is invalidated.
     lifecycleGen++;
+    invalidationGen++;
     if(source){
       if(source.ownedDeveloper && source.developer && source.developer !== warmedDeveloper){
         try{source.developer.dispose?.();}catch{/* best-effort */}
@@ -138,6 +140,7 @@ self.onmessage = async ({data:message}) => {
   if(message.type==='dispose') {
     disposing=true;
     lifecycleGen++;
+    invalidationGen++;
     const activeTask=running;
     if(activeTask){
       activeTask.cancelled=true;

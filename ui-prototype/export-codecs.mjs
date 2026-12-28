@@ -179,7 +179,11 @@ export function png(pixels,width,height,bits,effort,metadata,icc,limitOptions){
 const lzwTable=new Int32Array(512*256);
 let lzwGen=0;
 export function tiffLzw(bytes,effort=6){
-  if(bytes&&typeof bytes.length!=='number')bytes=Uint8Array.from(bytes);
+  if(bytes&&!(bytes instanceof Uint8Array||Array.isArray(bytes)||ArrayBuffer.isView(bytes))&&typeof bytes[Symbol.iterator]==='function'){
+    bytes=Uint8Array.from(bytes);
+  }else if(bytes&&typeof bytes.length!=='number'){
+    bytes=Uint8Array.from(bytes);
+  }
   const len=bytes?.length??0;
   const eff=Number.isFinite(effort)?Math.max(0,effort):0;
   const cap=Math.min(508,258+Math.min(250,32+Math.round(eff*21)));
@@ -281,7 +285,7 @@ export function jpegOptions(options,width=0,height=0){
 }
 export function webpOptions(options){return {quality:options.lossless?options.effort*10:options.quality,lossless:options.lossless?1:0,method:Math.round(options.effort*.6),exact:1};}
 export function isAllocationFailure(err){
-  return err instanceof RangeError || /\boom\b|out of memory|(?:cannot|could not) allocate|memory access|allocation failed/i.test(String(err?.message||err||''));
+  return err instanceof RangeError || /\boom\b|out of memory|(?:cannot|could not|failed to) allocate|std::bad_alloc|malloc failed|memory access|allocation failed/i.test(String(err?.message||err||''));
 }
 const WASM_RETAIN_INPUT_BYTES=64*1024*1024;
 const WASM_RETAIN_HEAP_BYTES=96*1024*1024;

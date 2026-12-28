@@ -31,12 +31,14 @@ function computeFitDims(srcW,srcH,resize){
   return {scale,width:Math.max(1,Math.round(srcW*scale)),height:Math.max(1,Math.round(srcH*scale))};
 }
 
-// An explicit bounding box scales the entire raster before the existing
-// normalized edit chain. Unresized exports still use native dimensions.
-export function fitRaster(source,resize,options={}){
-  if(resize===undefined)return source;
-  const {scale,width:w,height:h}=computeFitDims(source.width,source.height,resize);
-  if(scale===1)return source;
+function shouldReleaseBitmapEagerly(srcW,srcH,dstW,dstH,runtimeBudgetBytes){
+  const budgetBytes=Number.isFinite(runtimeBudgetBytes)&&runtimeBudgetBytes>0
+    ?runtimeBudgetBytes:defaultRuntimeExportBudgetBytes();
+  return srcW*srcH*4+dstW*dstH*4>Math.floor(budgetBytes*0.5);
+}
+
+function scaleRasterExact(source,w,h,options={}){
+  if(w===source.width&&h===source.height)return source;
   if(options.allowMaterialize!==false&&typeof source.materializeScale==='function'){
     const materialized=source.materializeScale(w,h,{
       runtimeBudgetBytes:options.runtimeBudgetBytes,
@@ -49,6 +51,15 @@ export function fitRaster(source,resize,options={}){
   return {...source,width:w,height:h,dispose:()=>source.dispose?.(),readRegion(region,columns,rows,readOptions){
     return source.readRegion(scaled(region),columns,rows,readOptions?.contentRegion?{...readOptions,contentRegion:scaled(readOptions.contentRegion)}:readOptions);
   }};
+}
+
+// An explicit bounding box scales the entire raster before the existing
+// normalized edit chain. Unresized exports still use native dimensions.
+export function fitRaster(source,resize,options={}){
+  if(resize===undefined)return source;
+  const {scale,width:w,height:h}=computeFitDims(source.width,source.height,resize);
+  if(scale===1)return source;
+  return scaleRasterExact(source,w,h,options);
 }
 
 // Compute the target from the edited crop. Enforce real codec & runtime
@@ -77,14 +88,14 @@ export function planOutput(source,settings,request){
     if(scale<1){
       const minSrcW=Math.min(source.width,Math.max(1,Math.ceil(source.width*(target[0]/width))));
       const minSrcH=Math.min(source.height,Math.max(1,Math.ceil(source.height*(target[1]/height))));
-      const rw=Math.min(source.width,Math.max(minSrcW,Math.round(source.width*scale)));
-      const rh=Math.min(source.height,Math.max(minSrcH,Math.round(source.height*scale)));
+      const rw=Math.min(source.width,Math.max(minSrcW,Math.ceil(source.width*scale)));
+      const rh=Math.min(source.height,Math.max(minSrcH,Math.ceil(source.height*scale)));
       let cand=computeFitDims(source.width,source.height,{width:rw,height:rh});
       let dims=ViewportPreview.dimensions(cand.width,cand.height,settings).at(-1);
       // Verify the reduced post-crop dimensions actually satisfy exportLimitsFor.
       if(!exportLimitsFor({...spec,width:dims.width,height:dims.height}).ok){
-        const exactW=Math.min(source.width,Math.max(1,Math.round(source.width*(target[0]/width))));
-        const exactH=Math.min(source.height,Math.max(1,Math.round(source.height*(target[1]/height))));
+        const exactW=Math.min(source.width,Math.max(1,Math.ceil(source.width*(target[0]/width))));
+        const exactH=Math.min(source.height,Math.max(1,Math.ceil(source.height*(target[1]/height))));
         const exact=computeFitDims(source.width,source.height,{width:exactW,height:exactH});
         const exactDims=ViewportPreview.dimensions(exact.width,exact.height,settings).at(-1);
         if(exportLimitsFor({...spec,width:exactDims.width,height:exactDims.height}).ok){
@@ -104,10 +115,11 @@ export function planOutput(source,settings,request){
         }
       }
       const allowMat=!hasGeometricTransform(settings);
-      source=fitRaster(source,{width:cand.width,height:cand.height},{
+      const eagerRelease=allowMat&&shouldReleaseBitmapEagerly(source.width,source.height,cand.width,cand.height,request.runtimeBudgetBytes);
+      source=scaleRasterExact(source,cand.width,cand.height,{
         runtimeBudgetBytes:request.runtimeBudgetBytes,
         allowMaterialize:allowMat,
-        exclusive:allowMat,
+        exclusive:eagerRelease,
       });
     }
   }
@@ -282,7 +294,9 @@ if(typeof self!=='undefined')self.onmessage=async({data})=>{
     else {
       source=await jpegSource(descriptor,color.mode!=='sdr'||color.gamut!=='srgb',request.resize);
       const allowMat=!hasGeometricTransform(settings);
-      source=fitRaster(source,request.resize,{runtimeBudgetBytes:request.runtimeBudgetBytes,allowMaterialize:allowMat,exclusive:allowMat&&!request.resizeEnabled});
+      const fitDims=request.resize?computeFitDims(source.width,source.height,request.resize):{width:source.width,height:source.height};
+      const eagerRelease=allowMat&&!request.resizeEnabled&&shouldReleaseBitmapEagerly(source.width,source.height,fitDims.width,fitDims.height,request.runtimeBudgetBytes);
+      source=fitRaster(source,request.resize,{runtimeBudgetBytes:request.runtimeBudgetBytes,allowMaterialize:allowMat,exclusive:eagerRelease});
     }
     await SceneOptics.resolve(settings,descriptor.file,source.metadata);
     verifyLegacyNRSource(descriptor,source,processingModel);

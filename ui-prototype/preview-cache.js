@@ -1,5 +1,16 @@
 (function(root, factory) {
-  const api = root.PhotoPreviewCache || root.PreviewCache || factory({onClear:()=>root.demoAssets?.clear()});
+  const isValidCacheApi = value => Boolean(
+    value && typeof value === 'object' &&
+    typeof value.PersistentCache === 'function' &&
+    typeof value.PresentationCache === 'function' &&
+    value.PresentationCache.prototype?.supportsEntryRefAccounting === true &&
+    typeof value.lookupFit === 'function' &&
+    typeof value.saveFit === 'function'
+  );
+  const existing = isValidCacheApi(root.PhotoPreviewCache)
+    ? root.PhotoPreviewCache
+    : (isValidCacheApi(root.PreviewCache) ? root.PreviewCache : null);
+  const api = existing || factory({onClear:()=>root.demoAssets?.clear()});
   root.PhotoPreviewCache = api;
   root.PreviewCache = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -681,22 +692,25 @@
       }
       return this.bytes + neededBytes <= this.maxBytes && this.size < this.maxEntries;
     }
-    adjustEntryBytes(key, deltaBytes) {
+    adjustEntryBytes(keyOrEntry, deltaBytes) {
       if (!Number.isFinite(deltaBytes) || deltaBytes === 0) return false;
       const delta = Math.floor(deltaBytes);
+      const isEntryRef = typeof keyOrEntry === 'object' && keyOrEntry !== null;
+      if (isEntryRef && keyOrEntry.disposed) return false;
+      const key = isEntryRef ? keyOrEntry.key : keyOrEntry;
       let entry = this.probation.get(key);
-      if (entry) {
+      if (entry && (!isEntryRef || entry === keyOrEntry)) {
         const next = Math.max(0, entry.bytes + delta);
         this.probationBytes = Math.max(0, this.probationBytes + (next - entry.bytes));
         entry.bytes = next;
-      } else if ((entry = this.protected.get(key))) {
+      } else if ((entry = this.protected.get(key)) && (!isEntryRef || entry === keyOrEntry)) {
         const next = Math.max(0, entry.bytes + delta);
         this.protectedBytes = Math.max(0, this.protectedBytes + (next - entry.bytes));
         entry.bytes = next;
         this._demoteProtectedIfNeeded();
       } else {
         for (const retired of this.retiredPinned) {
-          if (retired.key === key) {
+          if (isEntryRef ? retired === keyOrEntry : retired.key === key) {
             const next = Math.max(0, retired.bytes + delta);
             this.retiredPinnedBytes = Math.max(0, this.retiredPinnedBytes + (next - retired.bytes));
             retired.bytes = next;
@@ -709,7 +723,7 @@
       if (this.bytes > this.maxBytes) {
         const evictOther = map => {
           for (const candidate of map.values()) {
-            if (candidate.key === key || candidate.pinCount > 0) continue;
+            if (candidate === entry || candidate.pinCount > 0) continue;
             this._remove(candidate.key, true);
             this.evictions++;
             return true;
@@ -719,6 +733,11 @@
         while (this.bytes > this.maxBytes && (evictOther(this.probation) || evictOther(this.protected))) {
           /* evict until within budget */
         }
+      }
+      // If this entry itself still exceeds maxBytes after evicting others, evict/retire it cleanly.
+      if (this.bytes > this.maxBytes) {
+        this._remove(entry.key, true);
+        this.evictions++;
       }
       return true;
     }
@@ -804,6 +823,7 @@
       }
       this.probation.set(key, entry);
       this.probationBytes += bytes;
+      try { payload.onAdmit?.(entry); } catch { /* ignore */ }
       return true;
     }
     invalidateSource(sourceKey) {
@@ -862,6 +882,7 @@
       };
     }
   }
+  PresentationCache.prototype.supportsEntryRefAccounting = true;
 
   class Cache {
     constructor(engine, budget = 96 * 1024 * 1024) {
@@ -1109,12 +1130,57 @@
   let nextPrefixRev=0,prefixRevFloor=0;
   const prefixRevisions=new Map();
   const pendingInvalidations=new Set();
+  const pendingClears=new Set();
   const pendingWritesByKey=new Map();
   let nextSaveSeq=0;
   const latestSaveSeq=new Map();
   const presentationCache=new PresentationCache({maxBytes:presentationBudgetBytes,deviceMemory});
   function prefixesOverlap(a,b){
     return a.startsWith(b)||b.startsWith(a);
+  }
+  function readDurablePrefixEpoch(usage,prefix){
+    let maxEpoch=usage.prefixEpochFloor||0;
+    const map=usage.prefixEpochs;
+    if(map&&typeof map==='object'){
+      for(const [invPrefix,invEpoch] of Object.entries(map)){
+        if(prefixesOverlap(prefix,invPrefix)&&invEpoch>maxEpoch)maxEpoch=invEpoch;
+      }
+    }
+    return maxEpoch;
+  }
+  function bumpDurablePrefixEpoch(usage,prefix){
+    const seq=(usage.prefixEpochSeq||0)+1;
+    usage.prefixEpochSeq=seq;
+    const map=usage.prefixEpochs&&typeof usage.prefixEpochs==='object'
+      ?usage.prefixEpochs:(usage.prefixEpochs={});
+    delete map[prefix];
+    map[prefix]=seq;
+    const keys=Object.keys(map);
+    while(keys.length>MAX_PREFIX_REVISIONS){
+      const oldestKey=keys.shift();
+      const oldestVal=map[oldestKey];
+      delete map[oldestKey];
+      if(oldestVal>(usage.prefixEpochFloor||0))usage.prefixEpochFloor=oldestVal;
+    }
+    return seq;
+  }
+  function readFitClearEpoch(usage){
+    return usage.fitClearEpoch!==undefined?usage.fitClearEpoch:(usage.fitEpoch||0);
+  }
+  function isDurableLeaseValid(store,lease){
+    if(!lease)return true;
+    if(store.type!=='indexeddb'||lease.revision!==revision||!isLeasePrefixValid(lease))return false;
+    if(typeof lease.durablePrefixEpoch!=='number'||!Number.isFinite(lease.durablePrefixEpoch))return false;
+    const currentFitClearEpoch=readFitClearEpoch(store.usage);
+    const leaseClearEpoch=lease.fitClearEpoch!==undefined?lease.fitClearEpoch:(lease.fitEpoch??lease.epoch);
+    if(leaseClearEpoch!==currentFitClearEpoch)return false;
+    if(lease.prefix&&readDurablePrefixEpoch(store.usage,lease.prefix)>lease.durablePrefixEpoch)return false;
+    return true;
+  }
+  async function waitPendingClears(){
+    while(pendingClears.size){
+      await Promise.allSettled([...pendingClears]);
+    }
   }
   function maxInvalidationRevFor(prefix){
     let maxRev=prefixRevFloor;
@@ -1206,7 +1272,7 @@
     });
     return before-usage.totalBytes;
   }
-  const stats=()=>writeQueue.then(()=>runRead(({usage:{serial,fitEpoch,...stats},type})=>({...structuredClone(stats),storageType:type}),['usage']));
+  const stats=()=>writeQueue.then(()=>runRead(({usage:{serial,fitEpoch,fitClearEpoch,prefixEpochs,prefixEpochSeq,prefixEpochFloor,...stats},type})=>({...structuredClone(stats),storageType:type}),['usage']));
   async function setMaxBytes(bytes){
     fits.clear();
     const {limit,removed}=await runWrite(async store=>{
@@ -1218,17 +1284,30 @@
     if(removed)publish({bucket:'preview'});
     return limit;
   }
-  const clearEntries=bucket=>runWrite(store=>{
-    if(!bucket||bucket==='preview')store.usage.fitEpoch=(store.usage.fitEpoch||0)+1;
-    if(bucket===undefined){
-      const {totalBytes,maxBytes}=store.usage;
-      store.clear();
-      Object.assign(store.usage,emptyUsage(),{maxBytes});
-      return totalBytes;
-    }
-    validBucket(bucket);
-    return evict(store,true,bucket);
-  });
+  const clearEntries=bucket=>{
+    const op=runWrite(store=>{
+      const prevFitEpoch=store.usage.fitEpoch||0;
+      const prevFitClearEpoch=readFitClearEpoch(store.usage);
+      if(!bucket||bucket==='preview'){
+        store.usage.fitEpoch=prevFitEpoch+1;
+        store.usage.fitClearEpoch=prevFitClearEpoch+1;
+      }
+      if(bucket===undefined){
+        const {totalBytes,maxBytes}=store.usage;
+        store.clear();
+        delete store.usage.prefixEpochs;
+        delete store.usage.prefixEpochSeq;
+        delete store.usage.prefixEpochFloor;
+        Object.assign(store.usage,emptyUsage(),{maxBytes,fitEpoch:prevFitEpoch+1,fitClearEpoch:prevFitClearEpoch+1});
+        return totalBytes;
+      }
+      validBucket(bucket);
+      return evict(store,true,bucket);
+    });
+    pendingClears.add(op);
+    op.finally(()=>{pendingClears.delete(op);}).catch(()=>{});
+    return op;
+  };
   async function clear(bucket) {
     evictGen++;
     pendingTouches.clear();
@@ -1244,10 +1323,7 @@
   async function put(key,payload,{bucket='preview',bytes,lease,token,saveSeq}={}){
     let changed=false;
     const op=runWrite(async store=>{
-      const currentFitEpoch=store.usage.fitEpoch||0;
-      const leaseEpoch=lease?(lease.fitEpoch??lease.epoch):undefined;
-      if(lease&&(store.type!=='indexeddb'||lease.revision!==revision||leaseEpoch!==currentFitEpoch||
-        !isLeasePrefixValid(lease)))return false;
+      if(lease&&!isDurableLeaseValid(store,lease))return false;
       if(saveSeq!==undefined&&latestSaveSeq.get(key)!==saveSeq)return false;
       validBucket(bucket);
       if(typeof key!=='string'||!key||payload===undefined)throw new TypeError('Cache key and payload required');
@@ -1257,7 +1333,7 @@
       if(bytes>usage.maxBytes||store.type==='memory'&&bucket==='rawDecode'&&bytes>16*1024*1024)return false;
       const previous=await store.info(key);
       if(token?.valid===false||(saveSeq!==undefined&&latestSaveSeq.get(key)!==saveSeq)||
-        lease&&(lease.revision!==revision||leaseEpoch!==(store.usage.fitEpoch||0)||!isLeasePrefixValid(lease)))return false;
+        (lease&&!isDurableLeaseValid(store,lease)))return false;
       const info={key,bucket,bytes,serial:++usage.serial,writeSerial:usage.serial};
       if(previous)evictGen++;
       forgetFit(key);
@@ -1283,9 +1359,11 @@
   }
   const get=async key=>{
     if(typeof key!=='string'||!key)return undefined;
-    // Preserve same-key read-after-write ordering without blocking unrelated reads behind writeQueue.
+    // Preserve ordering behind queued clears and same-key writes without blocking unrelated reads behind saveFit.
+    await waitPendingClears();
     await waitPendingWritesForKey(key);
     if(key.startsWith('scene-fit-v1|'))await waitPendingInvalidations(key);
+    if(pendingClears.size)await waitPendingClears();
     const hit=await runRead(async store=>{
       const entry=await store.info(key);
       if(!entry)return undefined;
@@ -1306,9 +1384,13 @@
     if(typeof prefix!=='string'||!prefix.startsWith('scene-fit-v1|')||!prefix.endsWith('|'))throw new TypeError('Invalid Fit prefix');
     invalidate({prefix});
     const op=runWrite(async store=>{
-      // Persist durable fitEpoch bump inside the same IDB readwrite transaction so
-      // cross-tab pre-invalidation leases can NEVER resurrect deleted Fits.
+      // Keep incrementing legacy usage.fitEpoch on prefix invalidation so mixed-version tabs
+      // running older builds are fenced in IndexedDB, while initializing separate fitClearEpoch
+      // and bumping durable per-prefix generation so unrelated new-version concurrent saveFit
+      // leases remain valid.
+      if(store.usage.fitClearEpoch===undefined)store.usage.fitClearEpoch=store.usage.fitEpoch||0;
       store.usage.fitEpoch=(store.usage.fitEpoch||0)+1;
+      bumpDurablePrefixEpoch(store.usage,prefix);
       for(let entry; (entry=await store.first(prefix)); ){
         pendingTouches.delete(entry.key);
         store.remove(entry.key);
@@ -1357,7 +1439,9 @@
         if(entry.revision===revision&&isLeasePrefixValid(entry)&&validFit(entry.header,entry.data)){
           fits.set(prefix,entry);
           const epoch=entry.fitEpoch??entry.epoch??0;
-          return {lease:{prefix,epoch,fitEpoch:epoch,revision:start,prefixRevision:entry.prefixRevision},header:structuredClone(entry.header),data:entry.data,hash:entry.hash};
+          const fitClearEpoch=entry.fitClearEpoch??epoch;
+          const durablePrefixEpoch=entry.durablePrefixEpoch??0;
+          return {lease:{prefix,epoch,fitEpoch:epoch,fitClearEpoch,durablePrefixEpoch,revision:start,prefixRevision:entry.prefixRevision},header:structuredClone(entry.header),data:entry.data,hash:entry.hash};
         }
       }
       // Concurrent readonly IDB lookup (never blocks behind unrelated background saveFit writes
@@ -1365,7 +1449,9 @@
       const record=await runRead(async store=>{
         if(store.type!=='indexeddb'||start!==revision)return;
         const epoch=store.usage.fitEpoch||0;
-        const lease={prefix,epoch,fitEpoch:epoch,revision:start,prefixRevision:nextPrefixRev};
+        const fitClearEpoch=readFitClearEpoch(store.usage);
+        const durablePrefixEpoch=readDurablePrefixEpoch(store.usage,prefix);
+        const lease={prefix,epoch,fitEpoch:epoch,fitClearEpoch,durablePrefixEpoch,revision:start,prefixRevision:nextPrefixRev};
         const info=await store.first(prefix);
         if(!info)return {lease};
         return {lease,key:info.key,writeSerial:info.writeSerial,value:await store.read(info.key)};
@@ -1386,7 +1472,8 @@
           // hasn't arrived. A recency touch only changes serial.
           const checking=evictGen;
           const current=await runRead(async store=>{
-            if(store.type!=='indexeddb'||(store.usage.fitEpoch||0)!==lease.epoch)return false;
+            if(store.type!=='indexeddb'||readFitClearEpoch(store.usage)!==lease.fitClearEpoch)return false;
+            if(readDurablePrefixEpoch(store.usage,prefix)>(lease.durablePrefixEpoch??0))return false;
             const info=await store.info(key);
             return !!info&&info.writeSerial===writeSerial;
           },['usage','entries']);

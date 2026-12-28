@@ -297,9 +297,11 @@
       }finally{hit.release();}
     }
     const copy=display(frame,p);
+    let admittedEntry=null;
     const packedCache={
       onBytesChanged(delta){
-        store.adjustEntryBytes?.(keyObj.key,delta);
+        if(!admittedEntry||admittedEntry.disposed)return;
+        store.adjustEntryBytes?.(admittedEntry,delta);
       },
     };
     store.admit(keyObj,{
@@ -308,6 +310,7 @@
       displayCopy:copy,
       metadata:{packedCache},
       bytes:copy.data.byteLength,
+      onAdmit(entry){admittedEntry=entry;},
     });
     return {copy,packedCache,tier:'computed',key:keyObj.key};
   }

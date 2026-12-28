@@ -240,7 +240,7 @@
     return Boolean(prepared?.neutral);
   }
   function createCpuRange(prepared,inputStorage,profileResidual){
-    const {gain,tone,balance,curves,oklab,lut,lutMix,selectionBand,profile}=prepared,kernel=oklab?O.createCpuKernel(oklab,{selectionBand}):null;
+    const {gain,tone,balance,curves,oklab,lut,lutMix,selectionBand}=prepared,hasProfile=Boolean(prepared.profile),kernel=oklab?O.createCpuKernel(oklab,{selectionBand}):null;
     const lutScratch=lut?[0,0,0]:null,isHalf=inputStorage==='f16',applyGain=gain!==1;
     const bm=balance?.matrix;
     const bm00=bm?bm[0][0]:0,bm01=bm?bm[0][1]:0,bm02=bm?bm[0][2]:0;
@@ -259,8 +259,8 @@
           r=nr;g=ng;b=nb;
         }
         if(applyGain){r=f32(r*gain);g=f32(g*gain);b=f32(b*gain);}
-        if(profile){
-          [r,g,b]=profile(r,g,b);
+        if(hasProfile){
+          [r,g,b]=prepared.profile(r,g,b);
           if(profileResidual){
             profileResidual[i]=r-f32(r);profileResidual[i+1]=g-f32(g);profileResidual[i+2]=b-f32(b);
           }

@@ -3023,6 +3023,11 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       if(window.requestIdleCallback)window.requestIdleCallback(run,{timeout:3000});
       else setTimeout(run,3000);
     }
+    function scheduleRawNROnceForFit(fit,current){
+      if(!fit||fit.rawNrScheduled)return;
+      fit.rawNrScheduled=true;
+      scheduleRawNR(current);
+    }
     async function warmRawNR(){
       const sample=selectedSample,mixed=globalThis.PhotoMixedNR;
       if(!mixed?.autoLoadDefaultModel||rawNRProviderPreference==='native'||defaultNRModel&&!defaultNRModel.error||
@@ -3738,11 +3743,12 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         const isLatest=()=>version===previewVersion&&selectedSample===sample&&officialFit===fit&&!rawExportLock;
         analyzeSceneFit(fit.result,isLatest).then(analysis=>{
           if(!analysis||!isLatest())return;
-          commitSceneAnalysis(analysis,stamp,version);
+          if(commitSceneAnalysis(analysis,stamp,version))scheduleRawNROnceForFit(fit,isLatest);
         }).catch(error=>{
           if(!isLatest())return;
           liveImage.dataset.analysisError=String(error?.message||error);
           if(colorUI.frame?.skipped)colorUI.frame.analysisFailed=true;
+          scheduleRawNROnceForFit(fit,isLatest);
         });
       },
       setScalar: (key, value, options = {}) => {
@@ -4780,6 +4786,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     async function analyzeSceneFit(result,isLatest){
       const requests=colorUI.analysisPlan(result.canvases[0].width);
       if(!requests.length){
+        ++analysisRequestId;
         activeAnalysisPlanKey=null;activeAnalysisPromise=null;
         return {width:result.canvases[0].width,height:result.canvases[0].height,data:new Uint8ClampedArray(0),prepared:{hist:{},scopes:{}},skipped:true,stamp:result.stamp};
       }
@@ -4873,7 +4880,8 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       navigatorImage.parentElement.style.setProperty('--navigator-aspect',result.canvases[0].width/result.canvases[0].height);
       setDataset(liveImage,{imageVersion:String(version),renderVersion:String(version),processingModel:SceneWork.model,renderBackend:result.backend,processingBackend:result.backend,presentationBackend:result.presentationBackend,sceneMetrics:JSON.stringify(scenePreview.metrics()),sceneGpuMs:String(result.job?.gpuCompleteMs??0),sceneQueueMs:String(result.job?.queueCompleteMs??0),sceneFallback:result.fallback||''});
       for(const el of [liveImage,...result.canvases])colorUI.tagFrame(el,stamp);
-      officialFit={version,source,canvas:result.canvases[0],settings,job:result.job,result};
+      const committedFit={version,source,canvas:result.canvases[0],settings,job:result.job,result,rawNrScheduled:false};
+      officialFit=committedFit;
       applyZoom();liveImage.setAttribute('aria-busy','false');syncWBPicker();scenePreview.mark(version,'dom-commit');
       tracePresentation(version,'fit',current);
       panelWindows.requestFrame(()=>{if(current()){scenePreview.mark(version,'paint-opportunity');scenePreview.warmDetail(result);liveImage.dataset.sceneInputToPresentMs=String(performance.now()-inputAt);liveImage.dataset.scenePresentVersion=String(version);workExecutionErrors.delete(sample.dataset.photoKey);refreshWorkStatus();}});
@@ -4885,8 +4893,8 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
         scenePreview.mark(version,'analysis-start','analysis',{waitMs:performance.now()-analysisQueued});try{
           const analysis=await analyzeSceneFit(result,current);
           if(!analysis||!current()||!commitSceneAnalysis(analysis,stamp,version))return;scenePreview.mark(version,'dom-commit','analysis');
-          scheduleRawNR(current);
-        }catch(error){if(current())liveImage.dataset.analysisError=error.message;liveProgress.end(operation,error);}finally{liveProgress.end(operation);}
+          scheduleRawNROnceForFit(committedFit,current);
+        }catch(error){if(current()){liveImage.dataset.analysisError=String(error?.message||error);scheduleRawNROnceForFit(committedFit,current);}liveProgress.end(operation,error);}finally{liveProgress.end(operation);}
       });
     }
     function allPhotoSpaceMasks(masks){

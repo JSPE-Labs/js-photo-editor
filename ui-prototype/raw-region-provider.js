@@ -520,13 +520,15 @@
       }else if(active?.retire&&error.code!=='SOURCE_LOST'){
         // Return cancellation immediately, but keep the cross-window lock until
         // the worker acknowledges its last mapped stripe or times out.
+        const retirement={retire:active.retire};
+        active.retire=null;
         const finish=()=>{
           if(finished)return;
           finished=true;
           clearTimeout(timer);
           active.executionRetired=true;
           try{sampler.terminate();}catch{}
-          safeRetire(active);
+          safeRetire(retirement);
         };
         let finished=false;
         const timer=setTimeout(finish,this.cancelRetireTimeoutMs);

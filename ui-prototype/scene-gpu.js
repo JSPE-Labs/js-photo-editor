@@ -558,35 +558,41 @@
       if(oklab){f[56]=overlayBand;f[57]=probeMode;f[58]=oklab.flags??511;}
       this.device.queue.writeBuffer(buffer,0,this.paramScratch,0,bytes);
     }
+    checkBufferLimits(storageBytes){
+      if(!(storageBytes>0))return;
+      const limits=this.device?.limits||{};
+      const bytes=aligned(storageBytes);
+      const maxBuf=limits.maxBufferSize||256*MiB;
+      const maxStorage=limits.maxStorageBufferBindingSize||128*MiB;
+      if(bytes>maxBuf||bytes>maxStorage)throw budgetError(t('scene.gpu.deviceBinding.error', null, 'device binding'));
+    }
     checkComputeLimits(pixelCount,storageBytes=0){
       const limits=this.device?.limits||{};
       const maxWg=limits.maxComputeWorkgroupsPerDimension||65535;
       const wg=Math.ceil(pixelCount/256);
       if(wg>maxWg)throw budgetError(t('scene.gpu.deviceBinding.error', null, 'device binding'));
-      if(storageBytes>0){
-        const bytes=aligned(storageBytes);
-        const maxBuf=limits.maxBufferSize||256*MiB;
-        const maxStorage=limits.maxStorageBufferBindingSize||128*MiB;
-        if(bytes>maxBuf||bytes>maxStorage)throw budgetError(t('scene.gpu.deviceBinding.error', null, 'device binding'));
-      }
+      this.checkBufferLimits(storageBytes);
       return wg;
     }
     validatePlanLimits(frame,size,policy,hybrid){
       const framePixels=frame.width*frame.height,sizePixels=size.width*size.height;
-      this.checkComputeLimits(framePixels,framePixels*(policy.inputStorage==='f16'?8:16));
-      if(frame.colorContract.storage!==policy.inputStorage)this.checkComputeLimits(framePixels,frame.data.byteLength);
+      const needsInputConvert=frame.colorContract.storage!==policy.inputStorage;
+      const activeSteps=policy.steps.filter(step=>!forwardIdentity(step));
+      const inputBytes=framePixels*(policy.inputStorage==='f16'?8:16);
+      this.checkBufferLimits(inputBytes);
+      if(needsInputConvert)this.checkComputeLimits(framePixels,frame.data.byteLength);
       if(hybrid?.spatial?.length)this.checkComputeLimits(framePixels,framePixels*16);
       for(const key of ['original','alpha','residual','indices']){
-        if(hybrid?.[key])this.checkComputeLimits(1,hybrid[key].byteLength);
+        if(hybrid?.[key])this.checkBufferLimits(hybrid[key].byteLength);
       }
-      for(const step of policy.steps){
-        if(forwardIdentity(step))continue;
+      for(const step of activeSteps){
         const grid=step.post||step.frameOp==='crop'?size:frame;
         const pixels=grid.width*grid.height;
         const bytes=step.frameOp==='detail-log'?pixels*16:pixels*(step.output==='f16'?8:16);
         this.checkComputeLimits(pixels,bytes);
       }
-      this.checkComputeLimits(sizePixels,sizePixels*(policy.outputStorage==='f16'?8:16));
+      const outputBytes=sizePixels*(policy.outputStorage==='f16'?8:16);
+      this.checkBufferLimits(outputBytes);
     }
     pass(encoder,input,output,uniform,policy,count,coefficients,color,residual){const wg=this.checkComputeLimits(count);const pipeline=this.compute.get(this.computeKey(policy)),pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,this.group(pipeline,policy.oklab?[input,output,uniform,coefficients,color,...(policy.residual?[residual]:[])]:policy.curves?[input,output,uniform,coefficients]:[input,output,uniform]));pass.dispatchWorkgroups(wg);pass.end();}
     // Estimate additional allocations, including conversion, all distinct
