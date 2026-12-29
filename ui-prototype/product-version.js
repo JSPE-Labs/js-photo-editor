@@ -4076,6 +4076,44 @@
         "recordSha256": "9b50aef12271496f88b7684b2bf515f500fd9392ea0902ad24695b3e91900aab"
       }
     }
+  },
+  {
+    "version": "0.43.1",
+    "date": "2026-12-29",
+    "suffix": "B",
+    "integrationId": "scope-polish-fast-hist-v0431",
+    "baseCommit": "afa4e9be3f6870cec816b1c7ec034c02ab30871c",
+    "bump": "patch",
+    "components": {
+      "ui": {
+        "version": "0.20.1",
+        "recordSha256": "07c71919b637fbc5f354405c80468b12d65bf9f7acdaadc233b247e08385d80a"
+      },
+      "edit": {
+        "version": "0.14.1",
+        "recordSha256": "e9154a6d21fa3c914fe49ede704156a14a0bfafe828462c8a7a272a985e63e93"
+      },
+      "image": {
+        "version": "0.29.1",
+        "recordSha256": "55deb42cbb735501b6f5a7aec808748345bbd793200a1f5cc7a8109677e48292"
+      },
+      "render": {
+        "version": "0.19.1",
+        "recordSha256": "3b063701414a25cbd7930168d5e9a18ddffe48a8670cf2a34be1253062c7441c"
+      },
+      "io": {
+        "version": "0.24.3",
+        "recordSha256": "3a7fbdfb3719574e713dd8c6077aad40fe266fdb51bd99bff04cd7ed7b3607ef"
+      },
+      "web": {
+        "version": "0.15.1",
+        "recordSha256": "5c8bdd9a3a54e5df2768f819f5870b21c102266059b37efdb1532f2d78ff6ddb"
+      },
+      "windows": {
+        "version": "0.18.1",
+        "recordSha256": "ce88025fbc2aa426bb7f8d077ee7d167fb47ee600878174d9746b29379c34f8d"
+      }
+    }
   }
 ].map(Object.freeze));
   const current = releases.at(-1) || null;

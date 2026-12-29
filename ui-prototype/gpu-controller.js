@@ -48,8 +48,7 @@ class GpuController {
       e.canvas.dataset.boundaryMode='endpoint-density';
       e.canvas.dataset.boundaryPresentation='value-axis';e.canvas.dataset.plotTop='12';e.canvas.dataset.plotBottom=String(layout.bottom);delete e.canvas.dataset.boundaryTop;
       Object.assign(e.canvas.dataset,{renderBackend:'webgpu',sourceBitDepth:sourceLevels.bitDepth===null?'':String(sourceLevels.bitDepth),analysisBitDepth:'8',axisUnit:card.dataset.units||'percent',axisMaximum:String(ticks.at(-1).value)});
-      e.canvas.title=card.dataset.units==='data'?(sourceLevels.bitDepth?t('engine.gpu.depth.title', { bits: sourceLevels.bitDepth }, '원본 {bits}bit 범위로 환산 · 집계 8bit · 센서 원시값 아님'):t('engine.gpu.unknownDepth.title', null, '원본 비트 심도 미확인 · 집계 범위 0–255 표시')):'';
-      e.canvas.title+=t('engine.gpu.density.title', null, ' 0/100 위치의 밝기는 해당 분석 빈의 표본 밀도입니다. 센서 원본 클리핑 판정이 아닙니다.');
+      e.canvas.removeAttribute('title');
       e.canvas.setAttribute('aria-label',t('engine.gpu.waveform.aria', null, '이미지 가로 위치별 RGB와 밝기'));
       const dpr=card.ownerDocument.defaultView.devicePixelRatio||1,sx=Math.ceil(rect.width*dpr)/Math.max(1,rect.width),columns=Math.max(1,Math.min(base.width,2048,Math.max(Math.min(base.width,512),Math.round((rect.width-8)*sx)-Math.round(42*sx))));
       result.push({canvas:e.canvas,width:Math.ceil(rect.width*dpr),height:Math.ceil(rect.height*dpr),cssWidth:w,cssHeight:h,columns,scale,mode});

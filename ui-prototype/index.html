@@ -1350,6 +1350,8 @@
   <script src="/scene-analysis.js"></script>
   <script src="/scene-presentation.js"></script>
   <script src="/scene-gpu.js"></script>
+  <script src="/preview-analysis.js"></script>
+  <script src="/scene-gpu-analysis.js"></script>
   <script src="/scene-preview.js"></script>
   <script src="/preview-renderer.js"></script>
   <script src="/frame-cache.js"></script>
@@ -2038,10 +2040,17 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     },retainedHostBytes:()=>retainedRaw?.metrics?.retainedBytes||0,forceF32:new URL(location.href).searchParams.has('sceneF32'),forceCpu:new URL(location.href).searchParams.has('sceneCpu')});
     let sceneRegion = null;
     let analysisRequestId = 0, activeAnalysisPlanKey = null, activeAnalysisPromise = null, pendingAnalysisRefresh = false;
-    function releaseScenePreview(){window.jspeExecutionCoordinator.cancelPreviews();analysisRequestId++;activeAnalysisPlanKey=null;activeAnalysisPromise=null;officialFit=null;syncWBPicker();previewProjection=null;curveAnalysis.release();scenePreview.rawFits?.release(rawExportLock);clearSpatialDraft();sceneRegion?.aborter.abort();sceneRegion=null;scenePreview.release();for(const key of baseFrames.keys())if(key.startsWith('scene:'))baseFrames.delete(key);}
+    // M-14, M-15, M-16: Bounded scene base cache (max 2 entries), authoritative source epoch, and Phase 2 scheduler state.
+    const SCENE_BASE_CACHE_MAX=2;
+    const sceneBaseByPhoto=new Map();
+    const activeForegroundCurveKeys=new Map();
+    const activeForegroundCurveAxes=new Map();
+    const activePhase2CurvePromises=new Map();
+    let sceneSourceEpoch=0,phase2CurveTimer=0,phase2CurveIdleId=0,phase2CurveAborter=null;
+    function releaseScenePreview(){window.jspeExecutionCoordinator.cancelPreviews();analysisRequestId++;activeAnalysisPlanKey=null;activeAnalysisPromise=null;officialFit=null;syncWBPicker();previewProjection=null;cancelPhase2CurveWarm();clearSceneBaseCache();curveAnalysis.release();scenePreview.rawFits?.release(rawExportLock);clearSpatialDraft();sceneRegion?.aborter.abort();sceneRegion=null;scenePreview.release();for(const key of baseFrames.keys())if(key.startsWith('scene:'))baseFrames.delete(key);}
     settingsHistory.bindDocument(document);
     const previewRenderer = window.PreviewRenderer ? new window.PreviewRenderer(ColorEngine) : null;
-    window.addEventListener('pagehide', event => { if (!event.persisted) { cancelWorkProfile();cancelPhotoNR();cancelSourceWhiteBalance();presetStore?.close();curveAnalysis.release();scenePreview.dispose();sceneRegion?.aborter.abort();clearTimeout(gpuAuxTimer);clearTimeout(detailTimer);detailClient?.dispose();openingRaw?.aborter?.abort();retainedRaw?.dispose?.();rawRegionProvider?.dispose(); previewRenderer?.dispose(); gpuController?.backend.dispose(); for(const source of rawSources.values()) if(source.jpegURL) URL.revokeObjectURL(source.jpegURL); for(const source of gallerySources.values()) URL.revokeObjectURL(source.url); } });
+    window.addEventListener('pagehide', event => { if (!event.persisted) { cancelWorkProfile();cancelPhotoNR();cancelSourceWhiteBalance();cancelPhase2CurveWarm();clearSceneBaseCache();presetStore?.close();curveAnalysis.release();scenePreview.dispose();sceneRegion?.aborter.abort();clearTimeout(gpuAuxTimer);clearTimeout(detailTimer);detailClient?.dispose();openingRaw?.aborter?.abort();retainedRaw?.dispose?.();rawRegionProvider?.dispose(); previewRenderer?.dispose(); gpuController?.backend.dispose(); for(const source of rawSources.values()) if(source.jpegURL) URL.revokeObjectURL(source.jpegURL); for(const source of gallerySources.values()) URL.revokeObjectURL(source.url); } });
     const displayPreferenceKey = 'rea-display-preferences-v1';
     function storedPreviewRatio(value){
       if(value==null)return 1/3;
@@ -2500,6 +2509,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       if(!source||source.id!==handle.id||source.generation!==handle.generation)return;
       const grid=fitGrid(source.width,source.height);
       baseFrames.delete('scene:'+JSON.stringify([previousKey,grid.width,grid.height]));
+      clearSceneBaseCache(handle.id);
       const cache=fitEntries.get(source),prefix=cache?.lease?.prefix;
       if(cache?.token)cache.token.valid=false;
       if(prefix){
@@ -3601,6 +3611,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     let analysisGesture = null;
     function analysisInput(target,pointerId,rangeGesture) {
       if (!selectedSample) return;
+      cancelPhase2CurveWarm();
       analysisGesture ||= {};
       clearTimeout(analysisGesture.timer);
       analysisGesture.target = target;
@@ -3639,6 +3650,215 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     }
     const rawDeltaSelected=()=>!!selectedSample&&currentWork().steps.find(n=>n.id===currentWork().activeId)?.type===RawDeltaWork.type;
     const curveAnalysis=new SceneCurveAnalysis(),sceneCurveInputCache=curveAnalysis.inputs,sceneCurveHistogramCache=curveAnalysis.histograms;
+    function currentSceneSourceToken(photoId){
+      const src=retainedRaw&&retainedRaw.id===photoId?retainedRaw:null;
+      return `${sceneSourceEpoch}:${rawGeneration}:${src?`${src.generation??''}:${src.sourceKey??''}`:'pending'}`;
+    }
+    function getCachedSceneBase(photoId){
+      const entry=sceneBaseByPhoto.get(photoId);
+      if(!entry)return null;
+      const token=currentSceneSourceToken(photoId);
+      if(entry.sourceToken!==token||!entry.base||!retainedRaw||retainedRaw.id!==photoId||entry.base.sourceKey!==retainedRaw.sourceKey){
+        sceneBaseByPhoto.delete(photoId);
+        return null;
+      }
+      sceneBaseByPhoto.delete(photoId);
+      sceneBaseByPhoto.set(photoId,entry);
+      return entry.base;
+    }
+    function setCachedSceneBase(photoId,base,expectedToken=null){
+      if(!photoId||!base)return;
+      if(!retainedRaw||retainedRaw.id!==photoId||!base.sourceKey||base.sourceKey!==retainedRaw.sourceKey)return;
+      const sourceToken=currentSceneSourceToken(photoId);
+      if(expectedToken!=null&&sourceToken!==expectedToken)return;
+      const frameKey=SceneWork.frameKey(base);
+      sceneBaseByPhoto.delete(photoId);
+      while(sceneBaseByPhoto.size>=SCENE_BASE_CACHE_MAX){
+        sceneBaseByPhoto.delete(sceneBaseByPhoto.keys().next().value);
+      }
+      sceneBaseByPhoto.set(photoId,{base,sourceToken,frameKey});
+    }
+    function clearSceneBaseCache(photoId=null){
+      sceneSourceEpoch++;
+      if(photoId==null)sceneBaseByPhoto.clear();
+      else sceneBaseByPhoto.delete(photoId);
+    }
+    function curveAxisReservationKey(photoId,inputKey,key,domain,resolution){
+      const canon=curveAnalysis.canonicalAxisKey(key);
+      const domKey=domain.tone?domain.key:`unit:${canon}`;
+      return JSON.stringify([photoId,inputKey,canon,domKey,domain.min,domain.max,resolution]);
+    }
+    function curveFlightKey(base,inputKey,key,domain,resolution){
+      const canon=curveAnalysis.canonicalAxisKey(key);
+      const domKey=domain.tone?domain.key:`unit:${canon}`;
+      return JSON.stringify([SceneWork.frameKey(base),inputKey,canon,domKey,domain.min,domain.max,resolution]);
+    }
+    function trackForegroundKey(map,k){
+      map.set(k,(map.get(k)||0)+1);
+      return ()=>{
+        const next=(map.get(k)||1)-1;
+        if(next<=0)map.delete(k);
+        else map.set(k,next);
+      };
+    }
+    function isForegroundCurveActive(photoId,base,inputKey,key,domain,resolution){
+      if(activeForegroundCurveAxes.has(curveAxisReservationKey(photoId,inputKey,key,domain,resolution)))return true;
+      if(base&&activeForegroundCurveKeys.has(curveFlightKey(base,inputKey,key,domain,resolution)))return true;
+      return false;
+    }
+    function cancelPhase2CurveWarm(){
+      if(phase2CurveTimer){clearTimeout(phase2CurveTimer);phase2CurveTimer=0;}
+      if(phase2CurveIdleId&&typeof cancelIdleCallback==='function'){cancelIdleCallback(phase2CurveIdleId);phase2CurveIdleId=0;}
+      if(phase2CurveAborter){phase2CurveAborter.abort();phase2CurveAborter=null;}
+    }
+    function buildSceneCurveInput(work,key){
+      const stage=SceneColor.oklab.keys.includes(key)?'oklab':key==='master'?'master':key==='luma'?'luma':'channels';
+      const target=work.steps.find(step=>step.id===work.activeId);
+      if(!target)return null;
+      const defaults=ColorEngine.createSettings();
+      const settings={...target.settings,curves:{...target.settings.curves},saturation:0,vibrance:0,colorMixer:defaults.colorMixer,wheels:defaults.wheels,masks:[],maskScope:false,crop:null,texture:0,clarity:0,dehaze:0};
+      delete settings.effects;delete settings.filmStock;delete settings.filmGrain;delete settings.filmOpacity;
+      // vectorNodes run AFTER all tone and Oklab curves -> strip for ALL stages.
+      delete settings.vectorNodes;delete settings.oklabModel;delete settings.wheelModel;
+      // curveWarps & curveWarpPrefix run AFTER master, r/g/b, luma (before Oklab) -> strip for tone stages.
+      if(stage!=='oklab'){delete settings.curveWarps;delete settings.curveWarpPrefix;delete settings.curveModel;}
+      for(const curve of SceneColor.oklab.keys)delete settings.curves[curve];
+      if(stage==='master')for(const curve of SceneCurves.keys)delete settings.curves[curve];
+      else if(stage==='channels')for(const curve of ['r','g','b','luma'])delete settings.curves[curve];
+      else if(stage==='luma')delete settings.curves.luma;
+      if(!SceneCurves.prepare(settings))for(const curve of SceneCurves.keys)delete settings.curves[curve];
+      // Validate the intact film card, then take its input before applying the stock.
+      const chain=target.type==='film-simulation'
+        ?SceneWork.chain(work).filter(setting=>setting!==target.settings)
+        :SceneWork.chain({...work,steps:work.steps.map(step=>step===target?{...step,settings}:step)});
+      const inputKey=JSON.stringify(chain);
+      return {stage,target,chain,inputKey};
+    }
+    function peekSceneCurveHistogram(key,resolution){
+      if(!selectedSample||!isSceneWork(currentWork())||rawDeltaSelected())return null;
+      const photoId=selectedSample.dataset.photoKey,base=getCachedSceneBase(photoId);
+      if(!base)return null;
+      const work=currentWork(),built=buildSceneCurveInput(work,key);
+      if(!built)return null;
+      const axisDomain=SceneCurveAxis.domain(key,curveViewPreferences);
+      const res=Math.max(2,Math.min(2048,Math.ceil(resolution)));
+      const cached=curveAnalysis.peek(base,{key,domain:axisDomain,resolution:res,inputKey:built.inputKey});
+      if(!cached)return null;
+      const stage=built.stage;
+      const signature=SceneWork.frameKey(base)+'|'+base.width+'x'+base.height+'|'+stage+'|'+axisDomain.key+'|'+built.inputKey;
+      return {...cached,domain:axisDomain,sourceId:photoId,space:'scene-linear-dwg-input',axis:stage==='oklab'?(key[0]==='h'?'oklab-h':key[0]==='l'?'oklab-xL':'oklab-xS'):'di-'+key,signature};
+    }
+    // Phase 2: Silent, low-priority, interruptible background pre-warm for hidden curve axes.
+    // Never invokes liveProgress.track() or displays any busy indicator.
+    function schedulePhase2CurveWarm(sample,work,base,resolution,version,viewRevision,sourceToken){
+      cancelPhase2CurveWarm();
+      if(!sample||!base||!isSceneWork(work)||rawDeltaSelected())return;
+      const stepId=work.activeId,photoId=sample.dataset.photoKey;
+      const runPhase2=()=>{
+        const stillValid=()=>!analysisGesture&&selectedSample===sample&&currentWork()===work&&work.activeId===stepId&&previewVersion===version&&curveViewRevision===viewRevision&&currentSceneSourceToken(photoId)===sourceToken&&!rawDeltaSelected()&&!rawExportLock;
+        if(!stillValid())return;
+        const aborter=phase2CurveAborter=new AbortController();
+        const signal=aborter.signal;
+        const valid=()=>!signal.aborted&&stillValid();
+        (async()=>{
+          const res=Math.max(2,Math.min(2048,Math.ceil(resolution)));
+          const canonicalKeys=['master','r','g','b','luma','hl','ls','ss'];
+          const groups=new Map();
+          for(const k of canonicalKeys){
+            if(!valid())return;
+            const built=buildSceneCurveInput(work,k);
+            if(!built)continue;
+            const domain=SceneCurveAxis.domain(k,curveViewPreferences);
+            if(curveAnalysis.peek(base,{key:k,domain,resolution:res,inputKey:built.inputKey}))continue;
+            if(isForegroundCurveActive(photoId,base,built.inputKey,k,domain,res))continue;
+            if(activePhase2CurvePromises.has(curveFlightKey(base,built.inputKey,k,domain,res)))continue;
+            let g=groups.get(built.inputKey);
+            if(!g){g={built,specs:[]};groups.set(built.inputKey,g);}
+            g.specs.push({key:k,domain,resolution:res});
+          }
+          if(!groups.size||!valid())return;
+          for(const {built,specs} of groups.values()){
+            if(!valid())return;
+            const chain=built.chain;
+            try{await resolveOptics(photoId,chain);}catch{return;}
+            if(!valid())return;
+            const liveSpecs=specs.filter(sp=>!curveAnalysis.peek(base,{key:sp.key,domain:sp.domain,resolution:res,inputKey:built.inputKey})&&!isForegroundCurveActive(photoId,base,built.inputKey,sp.key,sp.domain,res)&&!activePhase2CurvePromises.has(curveFlightKey(base,built.inputKey,sp.key,sp.domain,res)));
+            if(!liveSpecs.length)continue;
+            const neutral=base.colorContract.storage==='f32'&&chain.every(neutralCurveInput);
+            const prefix=scenePreview.curvePrefix(base,chain);
+            const indices=prefix?.indices&&neutralCurveInput({...prefix.chain[0],crop:null})&&
+              scenePreview.gpu.fits(0,prefix.indices.byteLength+prefix.base.data.byteLength)?prefix.indices:undefined;
+            let remaining=liveSpecs;
+            if(!indices&&scenePreview.canUseGpu()&&scenePreview.gpu.computeCurveHistograms){
+              // P1-2: Track Phase 2 in-flight GPU curve promises keyed by exact curveFlightKey so a matching
+              // foreground request can adopt this GPU pass instead of cancelling or duplicating it.
+              const batch={adopters:new Set()};
+              const gpuCurrent=()=>valid()||[...batch.adopters].some(fn=>{try{return fn();}catch{return false;}});
+              const registeredEntries=[];
+              let gpuMap=null;
+              try{
+                const gpuPromise=scenePreview.gpu.computeCurveHistograms(
+                  prefix?.base||base,
+                  prefix?.chain||chain,
+                  liveSpecs,
+                  {current:gpuCurrent,neutral:prefix?!prefix.chain.length:neutral}
+                );
+                gpuPromise.catch(()=>{});
+                for(const sp of liveSpecs){
+                  const fKey=curveFlightKey(base,built.inputKey,sp.key,sp.domain,res);
+                  const entry={
+                    flightKey:fKey,
+                    specKey:sp.key,
+                    batch,
+                    promise:gpuPromise.then(m=>{
+                      const c=m?.get(sp.key);
+                      return c?.bins?{...c,bins:c.bins.slice()}:null;
+                    },()=>null),
+                  };
+                  activePhase2CurvePromises.set(fKey,entry);
+                  registeredEntries.push([fKey,entry]);
+                }
+                gpuMap=await gpuPromise;
+              }catch{
+                gpuMap=null;
+              }finally{
+                for(const [fKey,entry] of registeredEntries){
+                  if(activePhase2CurvePromises.get(fKey)===entry)activePhase2CurvePromises.delete(fKey);
+                }
+              }
+              if(gpuMap&&stillValid()){
+                remaining=[];
+                for(const sp of liveSpecs){
+                  const counts=gpuMap.get(sp.key);
+                  if(counts)curveAnalysis.store(base,{key:sp.key,domain:sp.domain,resolution:res,inputKey:built.inputKey},counts);
+                  else remaining.push(sp);
+                }
+              }
+              if(!valid())return;
+            }
+            for(const sp of remaining){
+              if(!valid())return;
+              if(isForegroundCurveActive(photoId,base,built.inputKey,sp.key,sp.domain,res))continue;
+              if(activePhase2CurvePromises.has(curveFlightKey(base,built.inputKey,sp.key,sp.domain,res)))continue;
+              try{
+                const counts=await curveAnalysis.request(prefix?.base||base,{
+                  key:sp.key,domain:sp.domain,resolution:res,inputKey:built.inputKey,indices,
+                  chain:prefix?.chain||chain,neutral:prefix?!prefix.chain.length:neutral
+                },signal,()=>{});
+                if(counts&&valid())curveAnalysis.store(base,{key:sp.key,domain:sp.domain,resolution:res,inputKey:built.inputKey},counts);
+              }catch(err){
+                if(err?.name==='AbortError')return;
+              }
+            }
+          }
+        })().catch(()=>{}).finally(()=>{if(phase2CurveAborter===aborter)phase2CurveAborter=null;});
+      };
+      if(typeof requestIdleCallback==='function'){
+        phase2CurveIdleId=requestIdleCallback(()=>{phase2CurveIdleId=0;runPhase2();},{timeout:250});
+      }else{
+        phase2CurveTimer=setTimeout(()=>{phase2CurveTimer=0;runPhase2();},90);
+      }
+    }
     let legacyCurveInput=null,legacyCurveInputEpoch=0;
     function acceptLegacyCurveInput(frame,sample,version){
       if(version!==previewVersion||selectedSample!==sample||isSceneWork(currentWork())||!frame?.data)return;
@@ -3661,43 +3881,164 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     }
     async function sceneCurveHistogram(key,resolution,owner){
       if(!selectedSample||!isSceneWork(currentWork())||rawDeltaSelected())return null;
-      const sample=selectedSample,work=currentWork(),stepId=work.activeId,version=previewVersion,viewRevision=curveViewRevision,axisDomain=SceneCurveAxis.domain(key,curveViewPreferences),stage=SceneColor.oklab.keys.includes(key)?'oklab':key==='master'?'master':key==='luma'?'luma':'channels';
-      const current=()=>selectedSample===sample&&currentWork()===work&&work.activeId===stepId&&previewVersion===version&&curveViewRevision===viewRevision&&!rawDeltaSelected();
-      return liveProgress.track({photoId:sample.dataset.photoKey,lane:'curve',phase:t('liveView.curve.sceneAnalysis', null, '커브 입력 분석'),version,generation:viewRevision,signal:owner},async(_,signal)=>{
-        scenePreview.mark(version,'curve-histogram-start','analysis',{curve:key,resolution});
-        const target=work.steps.find(step=>step.id===work.activeId),defaults=ColorEngine.createSettings(),settings={...target.settings,curves:{...target.settings.curves},saturation:0,vibrance:0,colorMixer:defaults.colorMixer,wheels:defaults.wheels,masks:[],maskScope:false,crop:null,texture:0,clarity:0,dehaze:0};
-        delete settings.effects;delete settings.filmStock;delete settings.filmGrain;delete settings.filmOpacity;
-        for(const curve of SceneColor.oklab.keys)delete settings.curves[curve];
-        if(stage==='master')for(const curve of SceneCurves.keys)delete settings.curves[curve];
-        else if(stage==='channels')for(const curve of ['r','g','b','luma'])delete settings.curves[curve];
-        else if(stage==='luma')delete settings.curves.luma;
-        if(!SceneCurves.prepare(settings))for(const curve of SceneCurves.keys)delete settings.curves[curve];
-        // Validate the intact film card, then take its input before applying the stock.
-        const chain=target.type==='film-simulation'
-          ?SceneWork.chain(work).filter(setting=>setting!==target.settings)
-          :SceneWork.chain({...work,steps:work.steps.map(step=>step===target?{...step,settings}:step)});
-        const base=await loadSceneBase(sample);
-        await resolveOptics(sample.dataset.photoKey,chain);
-        const guard=()=>{signal.throwIfAborted();if(!current())throw new DOMException(t('liveView.curve.superseded', null, 'Curve input superseded'),'AbortError');};
-        guard();
-        resolution=Math.max(2,Math.min(2048,Math.ceil(resolution)));
-        // Domain and plot affect binning only. Identical upstream settings
-        // (including the default RAW look) share one exact f32 evaluation.
-        const inputKey=JSON.stringify(chain),neutral=base.colorContract.storage==='f32'&&chain.every(neutralCurveInput);
-        const signature=SceneWork.frameKey(base)+'|'+base.width+'x'+base.height+'|'+stage+'|'+axisDomain.key+'|'+inputKey;
-        const mark=(name,extra)=>scenePreview.mark(version,name,'analysis',{curve:key,resolution,width:base.width,height:base.height,...extra});
-        mark('curve-input-ready',{neutral});
-        const prefix=target.type==='film-simulation'&&scenePreview.curvePrefix(base,chain);
-        const indices=prefix?.indices&&neutralCurveInput({...prefix.chain[0],crop:null})&&
-          scenePreview.gpu.fits(0,prefix.indices.byteLength+prefix.base.data.byteLength)?prefix.indices:undefined;
-        const shared=!prefix&&chain[0]?.rawProfile&&chain.slice(1).every(neutralCurveInput)
-          ?await scenePreview.rawFits?.histogram(base,chain[0],{key,domain:axisDomain,resolution},mark,signal):null;
-        guard();
-        const counts=shared||await curveAnalysis.request(prefix?.base||base,{key,domain:axisDomain,resolution,inputKey,indices,
-          chain:prefix?.chain||chain,neutral:prefix?!prefix.chain.length:neutral},signal,mark);
-        guard();
-        return {...counts,domain:axisDomain,sourceId:sample.dataset.photoKey,space:'scene-linear-dwg-input',axis:stage==='oklab'?(key[0]==='h'?'oklab-h':key[0]==='l'?'oklab-xL':'oklab-xS'):'di-'+key,signature};
-      });
+      const sample=selectedSample,photoId=sample.dataset.photoKey,work=currentWork(),stepId=work.activeId,version=previewVersion,viewRevision=curveViewRevision,axisDomain=SceneCurveAxis.domain(key,curveViewPreferences);
+      const built=buildSceneCurveInput(work,key);
+      if(!built){cancelPhase2CurveWarm();return null;}
+      const {stage,chain,inputKey}=built;
+      resolution=Math.max(2,Math.min(2048,Math.ceil(resolution)));
+      const knownBase=getCachedSceneBase(photoId);
+      if(knownBase){
+        const fastHit=curveAnalysis.peek(knownBase,{key,domain:axisDomain,resolution,inputKey});
+        if(fastHit){
+          const signature=SceneWork.frameKey(knownBase)+'|'+knownBase.width+'x'+knownBase.height+'|'+stage+'|'+axisDomain.key+'|'+inputKey;
+          scenePreview.mark(version,'curve-histogram-cache-hit','analysis',{curve:key,resolution});
+          schedulePhase2CurveWarm(sample,work,knownBase,resolution,previewVersion,viewRevision,currentSceneSourceToken(photoId));
+          return {...fastHit,domain:axisDomain,sourceId:photoId,space:'scene-linear-dwg-input',axis:stage==='oklab'?(key[0]==='h'?'oklab-h':key[0]==='l'?'oklab-xL':'oklab-xS'):'di-'+key,signature};
+        }
+      }
+      // S2-P1-04 / P1-2: Adopt an already in-flight Phase 2 GPU curve pass for this exact flight key BEFORE
+      // cancelling Phase 2, keeping the submitted GPU pass alive while stopping further Phase 2 batches.
+      const earlyFlightKey=knownBase?curveFlightKey(knownBase,inputKey,key,axisDomain,resolution):null;
+      let adoptedPhase2=earlyFlightKey?activePhase2CurvePromises.get(earlyFlightKey)||null:null;
+      let adopterAlive=true;
+      let adopterCheck=()=>adopterAlive&&!owner?.aborted&&selectedSample===sample&&currentWork()===work&&work.activeId===stepId&&curveViewRevision===viewRevision&&!rawDeltaSelected();
+      const adopterPredicate=()=>adopterCheck();
+      if(adoptedPhase2)adoptedPhase2.batch.adopters.add(adopterPredicate);
+      let releaseEarlyFlight=null;
+      try{
+        cancelPhase2CurveWarm();
+        // S2-P1-04: Register early foreground reservation BEFORE the first await (loadSceneBase) so Phase 2 never duplicates in-flight work.
+        releaseEarlyFlight=trackForegroundKey(activeForegroundCurveAxes,curveAxisReservationKey(photoId,inputKey,key,axisDomain,resolution));
+        return await liveProgress.track({photoId,lane:'curve',phase:t('liveView.curve.sceneAnalysis', null, '커브 입력 분석'),version,generation:viewRevision,signal:owner},async(_,signal)=>{
+          adopterCheck=()=>adopterAlive&&!signal.aborted&&selectedSample===sample&&currentWork()===work&&work.activeId===stepId&&curveViewRevision===viewRevision&&!rawDeltaSelected();
+          scenePreview.mark(version,'curve-histogram-start','analysis',{curve:key,resolution});
+          // S2-P1-02: Capture invalidation epoch & source token BEFORE awaiting loadSceneBase so stale loads cannot publish under a newer epoch.
+          const epochBeforeLoad=sceneSourceEpoch;
+          const tokenBeforeLoad=currentSceneSourceToken(photoId);
+          const hadRetainedBeforeLoad=Boolean(retainedRaw&&retainedRaw.id===photoId);
+          const base=await loadSceneBase(sample);
+          const liveTokenAfterLoad=currentSceneSourceToken(photoId);
+          const matchesRetained=Boolean(
+            retainedRaw&&retainedRaw.id===photoId&&
+            base?.sourceKey&&base.sourceKey===retainedRaw.sourceKey&&
+            (!base.colorContract?.sourceId||base.colorContract.sourceId===photoId)
+          );
+          const sourceConsistent=()=>{
+            if(sceneSourceEpoch!==epochBeforeLoad)return false;
+            if(currentSceneSourceToken(photoId)!==liveTokenAfterLoad)return false;
+            if(hadRetainedBeforeLoad&&liveTokenAfterLoad!==tokenBeforeLoad)return false;
+            return matchesRetained;
+          };
+          const postLoadCurrent=()=>{
+            if(selectedSample!==sample||currentWork()!==work||work.activeId!==stepId||curveViewRevision!==viewRevision||rawDeltaSelected())return false;
+            if(!sourceConsistent())return false;
+            const live=buildSceneCurveInput(work,key);
+            return !!live&&live.inputKey===inputKey;
+          };
+          adopterCheck=()=>adopterAlive&&!signal.aborted&&postLoadCurrent();
+          const guard=()=>{signal.throwIfAborted();if(!postLoadCurrent())throw new DOMException(t('liveView.curve.superseded', null, 'Curve input superseded'),'AbortError');};
+          guard();
+          setCachedSceneBase(photoId,base,liveTokenAfterLoad);
+          // Reconcile adopted Phase 2 entry against exact loaded frameKey (or pick up one started before cancel).
+          const flightKey=curveFlightKey(base,inputKey,key,axisDomain,resolution);
+          if(adoptedPhase2&&adoptedPhase2.flightKey!==flightKey){
+            adoptedPhase2.batch.adopters.delete(adopterPredicate);
+            adoptedPhase2=null;
+          }
+          if(!adoptedPhase2){
+            const latePhase2=activePhase2CurvePromises.get(flightKey)||null;
+            if(latePhase2){
+              adoptedPhase2=latePhase2;
+              adoptedPhase2.batch.adopters.add(adopterPredicate);
+            }
+          }
+          // Refine foreground reservation with exact frameKey before awaiting resolveOptics!
+          const releaseFlight=trackForegroundKey(activeForegroundCurveKeys,flightKey);
+          try{
+            await resolveOptics(photoId,chain);
+            guard();
+            // Domain and plot affect binning only. Identical upstream settings
+            // (including the default RAW look) share one exact f32 evaluation.
+            const neutral=base.colorContract.storage==='f32'&&chain.every(neutralCurveInput);
+            const signature=SceneWork.frameKey(base)+'|'+base.width+'x'+base.height+'|'+stage+'|'+axisDomain.key+'|'+inputKey;
+            const mark=(name,extra)=>scenePreview.mark(version,name,'analysis',{curve:key,resolution,width:base.width,height:base.height,...extra});
+            mark('curve-input-ready',{neutral});
+            const cachedAfterBase=curveAnalysis.peek(base,{key,domain:axisDomain,resolution,inputKey});
+            if(cachedAfterBase){
+              mark('curve-histogram-cache-hit');
+              schedulePhase2CurveWarm(sample,work,base,resolution,previewVersion,viewRevision,liveTokenAfterLoad);
+              return {...cachedAfterBase,domain:axisDomain,sourceId:photoId,space:'scene-linear-dwg-input',axis:stage==='oklab'?(key[0]==='h'?'oklab-h':key[0]==='l'?'oklab-xL':'oklab-xS'):'di-'+key,signature};
+            }
+            // Universal curvePrefix reuse for ALL cards (not just film-simulation)!
+            const prefix=scenePreview.curvePrefix(base,chain);
+            const indices=prefix?.indices&&neutralCurveInput({...prefix.chain[0],crop:null})&&
+              scenePreview.gpu.fits(0,prefix.indices.byteLength+prefix.base.data.byteLength)?prefix.indices:undefined;
+            // Phase 1 GPU Compute fast path: first adopt matching in-flight Phase 2 GPU pass if present!
+            let counts=null;
+            if(adoptedPhase2){
+              mark('curve-histogram-scan',{backend:'webgpu-phase2-adopted'});
+              try{
+                const adoptedCounts=await new Promise((resolve,reject)=>{
+                  if(signal.aborted){reject(signal.reason||new DOMException(t('liveView.curve.superseded', null, 'Curve input superseded'),'AbortError'));return;}
+                  const onAbort=()=>reject(signal.reason||new DOMException(t('liveView.curve.superseded', null, 'Curve input superseded'),'AbortError'));
+                  signal.addEventListener('abort',onAbort,{once:true});
+                  adoptedPhase2.promise.then(
+                    v=>{signal.removeEventListener('abort',onAbort);resolve(v);},
+                    e=>{signal.removeEventListener('abort',onAbort);reject(e);}
+                  );
+                });
+                guard();
+                if(adoptedCounts?.bins){
+                  counts=adoptedCounts;
+                  curveAnalysis.store(base,{key,domain:axisDomain,resolution,inputKey},counts);
+                  mark('curve-histogram-end',{sourcePixels:counts.sourcePixels,backend:'webgpu-phase2-adopted'});
+                }
+              }catch(err){
+                if(err?.name==='AbortError')throw err;
+                guard();
+              }
+            }
+            if(!counts&&!indices&&scenePreview.canUseGpu()&&scenePreview.gpu.computeCurveHistograms){
+              mark('curve-histogram-scan',{backend:'webgpu'});
+              try{
+                const gpuMap=await scenePreview.gpu.computeCurveHistograms(
+                  prefix?.base||base,
+                  prefix?.chain||chain,
+                  [{key,domain:axisDomain,resolution}],
+                  {current:()=>!signal.aborted&&postLoadCurrent(),neutral:prefix?!prefix.chain.length:neutral}
+                );
+                guard();
+                if(gpuMap?.has(key)){
+                  counts=gpuMap.get(key);
+                  curveAnalysis.store(base,{key,domain:axisDomain,resolution,inputKey},counts);
+                  mark('curve-histogram-end',{sourcePixels:counts.sourcePixels,backend:'webgpu'});
+                }
+              }catch(err){
+                // M-17: Catch recoverable GPU rejections and fall back cleanly to CPU when still current!
+                if(err?.name==='AbortError')throw err;
+                guard();
+              }
+            }
+            if(!counts){
+              const shared=!prefix&&chain[0]?.rawProfile&&chain.slice(1).every(neutralCurveInput)
+                ?await scenePreview.rawFits?.histogram(base,chain[0],{key,domain:axisDomain,resolution},mark,signal):null;
+              guard();
+              counts=shared||await curveAnalysis.request(prefix?.base||base,{key,domain:axisDomain,resolution,inputKey,indices,
+                chain:prefix?.chain||chain,neutral:prefix?!prefix.chain.length:neutral},signal,mark);
+              guard();
+              if(counts)curveAnalysis.store(base,{key,domain:axisDomain,resolution,inputKey},counts);
+            }
+            schedulePhase2CurveWarm(sample,work,base,resolution,previewVersion,viewRevision,liveTokenAfterLoad);
+            return {...counts,domain:axisDomain,sourceId:photoId,space:'scene-linear-dwg-input',axis:stage==='oklab'?(key[0]==='h'?'oklab-h':key[0]==='l'?'oklab-xL':'oklab-xS'):'di-'+key,signature};
+          }finally{
+            releaseFlight();
+          }
+        });
+      }finally{
+        adopterAlive=false;
+        if(adoptedPhase2)adoptedPhase2.batch.adopters.delete(adopterPredicate);
+        releaseEarlyFlight?.();
+      }
     }
     let rgbWheelAdmission=0;const rgbWheelDescriptions=new WeakMap();
     const colorUI = new window.AdvancedColorUI({
@@ -3713,10 +4054,23 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       canEditWheels: () => !!selectedSample&&!rawDeltaSelected(),
       resumeSceneDetail: () => queueDetailPreview(),
       getSceneCurveHistogram:sceneCurveHistogram,
+      peekSceneCurveHistogram,
       getCurveHistogram:(key,resolution,owner)=>isSceneWork(currentWork())?colorUI.controller.getSceneCurveHistogram(key,resolution,owner):legacyCurveHistogram(key,resolution,owner),
       getSceneCurveDomain:key=>SceneCurveAxis.domain(key,curveViewPreferences),
-      getCurveHistogramContext:key=>selectedSample?{photoId:selectedSample.dataset.photoKey,work:currentWork(),stepId:currentWork().activeId,curveKey:key,axisKey:SceneCurveAxis.domain(key,curveViewPreferences).key,processingModel:currentWork().processingModel}:null,
-      getCurveHistogramVersion:()=>selectedSample?selectedSample.dataset.photoKey+':'+currentWork().activeId+':'+previewVersion+':'+curveViewRevision+(isSceneWork(currentWork())?'':':'+legacyCurveInputEpoch):null,
+      getCurveHistogramContext:key=>selectedSample?{photoId:selectedSample.dataset.photoKey,work:currentWork(),stepId:currentWork().activeId,curveKey:key,axisKey:SceneCurveAxis.domain(key,curveViewPreferences).key,processingModel:currentWork().processingModel,sourceToken:isSceneWork(currentWork())?currentSceneSourceToken(selectedSample.dataset.photoKey):''}:null,
+      getCurveHistogramVersion:key=>{
+        if(!selectedSample)return null;
+        const work=currentWork(),photoId=selectedSample.dataset.photoKey;
+        if(!isSceneWork(work))return photoId+':'+work.activeId+':'+previewVersion+':'+curveViewRevision+':'+legacyCurveInputEpoch;
+        const sourceToken=currentSceneSourceToken(photoId);
+        const knownBase=getCachedSceneBase(photoId);
+        const frameId=knownBase?SceneWork.frameKey(knownBase):'';
+        if(key&&!rawDeltaSelected()){
+          const built=buildSceneCurveInput(work,key);
+          if(built)return `${photoId}:${work.activeId}:${sourceToken}:${frameId}:${curveViewRevision}:${built.stage}:${built.inputKey}`;
+        }
+        return `${photoId}:${work.activeId}:${sourceToken}:${frameId}:${previewVersion}:${curveViewRevision}`;
+      },
       renderSceneSelection: async (band,current) => {const frame=scenePreview.sourceFrame('fit'),id=selectedSample?.dataset.photoKey,version=previewVersion;if(!frame||frame.colorContract.sourceId!==id)return null;return scenePreview.selection(frame,await resolveOptics(id,structuredClone(previewSettingsChain())),SceneColor.oklab.bands.indexOf(band),()=>current()&&selectedSample?.dataset.photoKey===id&&previewVersion===version);},
       getSourceBitDepth: () => {
         const id=selectedSample?.dataset.photoKey, raw=rawSources.get(id);
@@ -4138,14 +4492,9 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       if(state==='bypassed'&&rawLut){
         button.dataset.lutDomain='extended';
         button.textContent=t('stack.lut.raw', {name:stepName(step)}, '{name} · RAW LUT 적용');
-        button.title=t('stack.lut.rawTitle', {name:stepName(step)}, '{name} · RAW LUT 적용 · LUT 입력 범위 밖의 밝기 차이도 유지합니다.');
         button.setAttribute('aria-description',t('stack.lut.rawDescription', {name:stepName(step)}, '{name} · RAW LUT 적용 · LUT 입력 범위 밖의 밝기 차이도 유지합니다.'));return;
       }
       const name=stepName(step);
-      button.title=state==='applied'?t('stack.lut.appliedTitle', {name}, '{name} · LUT 입력 도메인 제한 단계. 실제 픽셀 손실 측정이 아니며 이후 DWG 후보정으로 색역·밝기가 달라질 수 있습니다.'):
-        state==='bypassed'?t('stack.lut.bypassedTitle', {name}, '{name} · LUT 혼합 또는 효과 강도가 0이므로 LUT 변환을 적용하지 않습니다.'):
-        state==='inactive'?t('stack.lut.inactiveTitle', {name}, '{name} · 현재 적용 체인에서 사용하지 않는 LUT 단계입니다.'):
-        t('stack.lut.unavailableTitle', {name}, '{name} · LUT 제한 경로의 실행 정책을 현재 모듈에서 확인할 수 없습니다.');
       button.textContent=state==='applied'?t('stack.lut.applied', {name,count:limited}, '{name} · LUT 제한 {count}'):state==='bypassed'?t('stack.lut.bypassed', {name}, '{name} · LUT 미적용'):name;
       button.setAttribute('aria-description',state==='applied' ? t('stack.lut.appliedDescription', {name}, '{name} · LUT 입력 도메인 제한 단계. 실제 픽셀 손실 측정이 아니며 이후 DWG 후보정으로 색역·밝기가 달라질 수 있습니다.') :
         state==='bypassed' ? t('stack.lut.bypassedDescription', {name}, '{name} · LUT 혼합 또는 효과 강도가 0이므로 LUT 변환을 적용하지 않습니다.') :
@@ -4444,12 +4793,13 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       liveImage.setAttribute('aria-busy','false');liveImage.dataset.detailStatus=error.name==='AbortError'?'cancelled':'error';liveImage.dataset.detailError=error.message||String(error);
     }
     function applyCurrentSettings(edit=false) {
+      cancelPhase2CurveWarm();
       if(edit!==true)cancelAnalysisGesture();
       const gesture = selectedSample&&analysisGesture?.sample===selectedSample ? analysisGesture : null;
       const interactive=edit===true&&!!gesture&&isSceneWork(currentWork())&&!rawExportLock&&!previewOriginal&&
         !colorUI.cropEditing&&!rawDeltaSelected()&&liveImage.dataset.presentedPhoto===selectedSample.dataset.photoKey&&
         liveImage.dataset.stepId===String(currentWork().activeId)&&liveImage.dataset.previewFinalOutput===String(previewFinalOutput)&&
-        gesture.target?.matches?.('.editable-curve,.wheel-disk,input[type=range]')&&!gesture.target.closest('.nr-compare');
+        gesture.target?.matches?.('.editable-curve,.wheel-disk,input[type=range],.scope-card canvas,.persistent-histogram')&&!gesture.target.closest('.nr-compare');
       if(!interactive&&!rawExportLock)nrCompare?.update();
       const pristineId=selectedSample?.dataset.photoKey;if(pristineId&&pristineRawEligible(pristineId)&&!pristineRawFailed(pristineId)&&!rawExportLock){reopenPristineRaw(pristineId).catch(()=>{});return;}
       if (!selectedSample) { clearDetailPreview();liveImage.setAttribute('aria-busy','false');liveProgress.invalidateView(null,null);liveProgress.select(null);legacyCurveInput=null; return; }
@@ -4813,7 +5163,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       delete liveImage.dataset.analysisError;
       setDataset(liveImage,{
         analysisVersion:String(version),
-        analysisBackend:analysis.skipped?'skipped':analysis.sceneAnalysis?'scene-hdr-tools-worker':'scene-sdr-worker',
+        analysisBackend:analysis.skipped?'skipped':analysis.gpuOnly?(analysis.sceneAnalysis?'scene-hdr-gpu':'scene-sdr-gpu'):analysis.sceneAnalysis?'scene-hdr-tools-worker':'scene-sdr-worker',
         sceneMetrics:JSON.stringify(scenePreview.metrics()),
       });
       return true;
@@ -5327,10 +5677,8 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       }
       for (const range of rightContent.querySelectorAll('[data-setting]')) {
         if (basicTrackHints[range.dataset.setting]) range.title = basicTrackHints[range.dataset.setting];
-        if (range.dataset.setting === 'contrastPivot') {range.title = t('develop.pivot.title', null, '대비 기준점 · 기본 18% 그레이의 sRGB 값 0.4614');if(scene){range.min='.02';range.max='1';range.step='.0001';range.title=t('develop.pivot.sceneTitle', null, '선형 DWG 대비 기준 휘도의 sRGB 표시값 · 0.02~1 · 기본 18% 그레이');}}
-        if(scene&&['temperature','tint'].includes(range.dataset.setting))range.title=range.dataset.setting==='temperature'?t('develop.temperature.sceneTitle', null, '상대 색순응: 차갑게 ↔ 따뜻하게. 촬영 화이트 밸런스와 Kelvin 값은 바꾸지 않습니다.'):t('develop.tint.sceneTitle', null, '상대 색순응: 그린 ↔ 마젠타. 촬영 화이트 밸런스는 유지합니다.');
+        if (range.dataset.setting === 'contrastPivot' && scene) {range.min='.02';range.max='1';range.step='.0001';}
         range.disabled = !selectedSample || scene&&!supported(range.dataset.setting);
-        if(scene&&!supported(range.dataset.setting))range.title=t('develop.scene.unsupportedTitle', null, '고급 보정 작업스택은 현재 상대 색순응·기본 톤·커브·Oklab 색상·컬러 휠을 지원합니다.');
         const adjust=value=>colorUI.controller.setScalar(range.dataset.setting,value,{
           label:t('develop.numeric.history', {label:range.getAttribute('aria-label'), value:AdvancedColorUI.formatValue(value)}, '{label} {value}')
         });
@@ -6400,7 +6748,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
     function openContextActions(opener,actions,x,y,label){
       const buttons=actions.map(([name,run])=>{const button=opener.ownerDocument.createElement('button');button.type='button';button.textContent=name;button.setAttribute('role','menuitem');button.addEventListener('click',()=>{closeStackContextMenu();run();});return button;});showContextMenu(opener,buttons,x,y,label);
     }
-    const editableContext=target=>target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
+    const editableContext=target=>target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
     document.addEventListener('contextmenu',event=>{
       if(event.defaultPrevented||editableContext(event.target))return;
       const panel=event.target.closest('[data-detachable-panel]');if(!panel)return;event.preventDefault();
@@ -6639,11 +6987,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       const zoomFirst=t('liveView.info.compact', info, '{zoom} · {format} · {original}{detail}');
       metadata.textContent=compact?zoomFirst:fullMetadata;
       if(!compact&&!colorUI.cropEditing&&metadata.scrollWidth>metadata.clientWidth)metadata.textContent=zoomFirst;
-      const tooltip = {
-        metadata:`${fullMetadata}${state.text?' | '+state.text:''}${state.detail?'\n'+state.detail:''}${liveImage.dataset.sceneFallback?'\n'+liveImage.dataset.sceneFallback:''}`,
-        failure:['error','budget-exceeded'].includes(liveImage.dataset.detailStatus)?'\n'+liveImage.dataset.detailError:''
-      };
-      previewInfo.title = t('liveView.info.title', tooltip, '{metadata}\n미리보기 해상도 = 현재 표시한 영역의 렌더 픽셀 크기\n확대 100% = 원본 출력 1픽셀을 화면 backing 1픽셀로 표시 (DPR 반영){failure}');
+      previewInfo.removeAttribute('title');
       Object.assign(previewInfo.dataset, { photoKey: photo.id, originalWidth: originalWidth || '', originalHeight: originalHeight || '', format, bitDepth: bits || '', bufferWidth: width || '', bufferHeight: height || '', previewWidth: visible?.width ?? '', previewHeight: visible?.height ?? '', zoom: zoom === null ? '' : String(zoom) });
     }
     function zoomPreview(factor, point) {

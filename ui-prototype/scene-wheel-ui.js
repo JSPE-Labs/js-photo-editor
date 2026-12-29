@@ -17,7 +17,7 @@
       }context.putImageData(image,0,0);backgrounds.set(key,`url("${canvas.toDataURL()}")`);
     }
     disk.style.backgroundImage=backgrounds.get(key);disk.style.backgroundSize='100% 100%';disk.dataset.wheelSpace=key;disk.dataset.referenceL=rgb?'':'.7';disk.dataset.referenceC=rgb?'':'.2';
-    disk.title=rgb?t('scene.wheel.rgb.title', null, '선형 DWG 오프셋 · 18% 회색·단위 가중치의 색 안내'):t('scene.wheel.oklab.title', null, 'Oklab 색 방향 안내 · 실제 효과는 사진의 명도·혼합·균형에 따라 달라집니다.');
+    disk.removeAttribute('title');
   }
   function numbers(host,{get,edit,changed,label,enabled=()=>true}){
     const W=root.SceneColor.wheels,O=root.SceneColor.oklab,fields=new Map();host.classList.add('bottom-wheel-rgb','scene-wheel-rgb');
@@ -29,7 +29,7 @@
         host.dataset.wheelLocale=root.JSPEi18n?.getLocale?.()||"ko";
         host.dataset.wheelKind=kind;
         note.textContent=rgb?t('scene.wheel.rgb.label', null, '선형 DWG RGB'):'Oklab';
-        note.title=rgb?t('scene.wheel.rgbNote.title', null, 'RGB 50/50/50 = 무보정. ↺를 누르면 Oklab 휠로 초기화됩니다.'):t('scene.wheel.oklabNote.title', null, '18% 회색을 기준으로 RGB를 편집합니다. 혼합과 균형은 유지됩니다.');
+        note.removeAttribute('title');
       }
       for(const [index,input]of fields){
         if(input.disabled!==disabled)input.disabled=disabled;

@@ -595,6 +595,34 @@
       if(result.analysisToken!==undefined)return {analysisToken:result.analysisToken};
       if(result.analysis)return {frame:result.analysis};
       const preferences=result.job.effective;
+      // Fast WebGPU compute analysis path: computes persistent histogram, waveform/parade,
+      // and Oklab vectorscope directly in VRAM with tiny binned readback!
+      if(requests?.length&&this.gpu.analyzeRequestsGpu){
+        try{
+          const gpuAnalysis=await this.gpu.analyzeRequestsGpu(result.job,requests,()=>this.analysisCurrent(result,current));
+          const covered=!!gpuAnalysis&&requests.every(r=>{
+            if(!r||typeof r!=='object')return false;
+            if(r.kind==='hist'){
+              const h=gpuAnalysis.prepared?.hist?.[r.resolution];
+              return !!h&&h.r?.length===r.resolution&&h.g?.length===r.resolution&&h.b?.length===r.resolution&&h.white?.length===r.resolution;
+            }
+            if(r.kind==='wave'){
+              const sc=gpuAnalysis.prepared?.scopes?.[r.key];
+              return !!sc&&sc.width===r.columns&&sc.height===r.levels&&sc.rasterPixels instanceof Uint8ClampedArray&&sc.rasterPixels.length===r.columns*r.levels*4;
+            }
+            if(r.kind==='vector'){
+              const sc=gpuAnalysis.prepared?.scopes?.[r.key];
+              return !!sc&&sc.size===r.resolution&&sc.rasterPixels instanceof Uint8ClampedArray&&sc.rasterPixels.length===r.resolution*r.resolution*4;
+            }
+            return false;
+          });
+          if(covered&&this.analysisCurrent(result,current))return {preparedAnalysis:gpuAnalysis};
+        }catch(error){
+          if(error?.code==='SCENE_PREVIEW_BUDGET'&&this.resultOwners.has(result)){
+            return this.analysisCurrent(result,current)?{needsCpuFallback:true}:null;
+          }
+        }
+      }
       try{
         const hdr=preferences.previewRange==='extended';
         const frame=hdr?await this.gpu.analyze(result.job,true,requests):await this.gpu.analyze(result.job,false,requests);
@@ -608,6 +636,11 @@
     async finishAnalysis(input,result,requests,current=()=>true){
       const valid=()=>this.analysisCurrent(result,current);
       if(!input||!valid())return null;
+      if(input.preparedAnalysis){
+        const analysis=input.preparedAnalysis;
+        if(result.stamp)analysis.stamp=result.stamp;
+        return analysis;
+      }
       const {version,stamp}=result,owner=this.resultOwners.get(result);
       if(!input.needsCpuFallback){
         const {frame,sceneFrame}=input,transfer=[];

@@ -955,14 +955,32 @@
     return entry;
   }
   Object.defineProperty(hslClassifier, 'cacheSize', { get: () => hslClassifierCache.size });
-  function histogram(frame, resolution = 256) {
-    return histograms(frame, [resolution])[0];
+  function histogram(frame, resolution = 256, options = null) {
+    return histograms(frame, [resolution], options)[0];
   }
-  function histograms(frame, resolutions) {
-    if(frame.sceneAnalysis)return globalThis.SceneAnalysis.histograms(frame,resolutions);
+  // Exact integer weighted SDR white bin: (2126*R + 7152*G + 722*B) / 2 in 0..1275000.
+  // Matches WGSL persistentHistShader & waveformShader identically with zero f64/f32 tie drift.
+  function sdrWhiteBin(R, G, B, last) {
+    return Math.floor(((1063 * R + 3576 * G + 361 * B) * last + 637500) / 1275000);
+  }
+  function histograms(frame, resolutions, options = null) {
+    if(frame.sceneAnalysis)return globalThis.SceneAnalysis.histograms(frame,resolutions,frame.height,options);
     const data = frame.data, len = data.length;
     const isByte = data instanceof Uint8ClampedArray || data instanceof Uint8Array;
-    if (isByte && resolutions.length === 1) {
+    const rgbWhiteOnly = options?.channels === 'rgb-white';
+    if (rgbWhiteOnly && isByte && resolutions.length === 1) {
+      const resolution = resolutions[0], last = resolution - 1;
+      const rgb = Uint32Array.from({ length: 256 }, (_, v) => Math.round(v / 255 * last));
+      const bins = { r: new Uint32Array(resolution), g: new Uint32Array(resolution), b: new Uint32Array(resolution), white: new Uint32Array(resolution) };
+      const bR = bins.r, bG = bins.g, bB = bins.b, bW = bins.white;
+      for (let i = 0; i < len; i += 4) {
+        const R = data[i], G = data[i + 1], B = data[i + 2];
+        bR[rgb[R]]++; bG[rgb[G]]++; bB[rgb[B]]++;
+        bW[sdrWhiteBin(R, G, B, last)]++;
+      }
+      return [bins];
+    }
+    if (!rgbWhiteOnly && isByte && resolutions.length === 1) {
       const resolution = resolutions[0], last = resolution - 1;
       const lut = hslClassifier(resolution);
       if (lut) {
@@ -972,7 +990,7 @@
         for (let i = 0; i < len; i += 4) {
           const R = data[i], G = data[i + 1], B = data[i + 2];
           bR[rgb[R]]++; bG[rgb[G]]++; bB[rgb[B]]++;
-          bW[Math.round(((.2126 * R + .7152 * G + .0722 * B) / 255) * last)]++;
+          bW[sdrWhiteBin(R, G, B, last)]++;
           const M = R >= G ? (R >= B ? R : B) : (G >= B ? G : B);
           const m = R <= G ? (R <= B ? R : B) : (G <= B ? G : B);
           const D = M - m;
@@ -993,7 +1011,7 @@
       }
     }
     const uniqueValid = [];
-    if (isByte) {
+    if (isByte && !rgbWhiteOnly) {
       for (let i = 0; i < resolutions.length; i++) {
         const r = resolutions[i];
         if (Number.isInteger(r) && r >= 2 && r <= 2048 && !uniqueValid.includes(r)) uniqueValid.push(r);
@@ -1001,19 +1019,26 @@
     }
     // Cap simultaneous LUTs to <= 2 and strictly within integer [2, 2048];
     // fall back to exact scalar classifier for > 2 distinct resolutions or out-of-range sizes.
-    const useLut = isByte && uniqueValid.length > 0 && uniqueValid.length <= 2 &&
+    const useLut = !rgbWhiteOnly && isByte && uniqueValid.length > 0 && uniqueValid.length <= 2 &&
       resolutions.every(r => Number.isInteger(r) && r >= 2 && r <= 2048);
     const lutMap = useLut ? new Map(uniqueValid.map(r => [r, hslClassifier(r)])) : null;
+    const binKeys = rgbWhiteOnly ? ['white', 'r', 'g', 'b'] : ['white', 'r', 'g', 'b', 'h', 's', 'l'];
     const sets = resolutions.map(resolution => ({
       last: resolution - 1,
       lut: lutMap ? lutMap.get(resolution) : null,
-      bins: Object.fromEntries(['white', 'r', 'g', 'b', 'h', 's', 'l'].map(key => [key, new Uint32Array(resolution)]))
+      bins: Object.fromEntries(binKeys.map(key => [key, new Uint32Array(resolution)]))
     }));
     const hslScratch = [0, 0, 0];
     for (let i = 0; i < len; i += 4) {
       const R = data[i], G = data[i + 1], B = data[i + 2];
       const white = (.2126 * R + .7152 * G + .0722 * B) / 255;
-      if (useLut) {
+      if (rgbWhiteOnly) {
+        const r = R / 255, g = G / 255, b = B / 255;
+        for (const {last, bins} of sets) {
+          bins.r[Math.round(r * last)]++; bins.g[Math.round(g * last)]++; bins.b[Math.round(b * last)]++;
+          bins.white[isByte ? sdrWhiteBin(R, G, B, last) : Math.round(white * last)]++;
+        }
+      } else if (useLut) {
         const M = R >= G ? (R >= B ? R : B) : (G >= B ? G : B);
         const m = R <= G ? (R <= B ? R : B) : (G <= B ? G : B);
         const D = M - m, slIdx = (M << 8) | m;
@@ -1023,7 +1048,7 @@
         for (let j = 0; j < sets.length; j++) {
           const { last, lut, bins } = sets[j];
           bins.r[lut.rgb[R]]++; bins.g[lut.rgb[G]]++; bins.b[lut.rgb[B]]++;
-          bins.white[Math.round(white * last)]++;
+          bins.white[sdrWhiteBin(R, G, B, last)]++;
           const slPacked = lut.sl[slIdx];
           bins.s[slPacked >>> 16]++; bins.l[slPacked & 0xffff]++;
           bins.h[D === 0 ? 0 : (((2 * last * p + q) / (2 * q)) | 0) - ((lut.tie[tieByte] >>> tieBit) & 1)]++;
@@ -1033,7 +1058,7 @@
         const [h, s, l] = rgbToHsl(r, g, b, hslScratch);
         for (const {last, bins} of sets) {
           bins.r[Math.round(r * last)]++; bins.g[Math.round(g * last)]++; bins.b[Math.round(b * last)]++;
-          bins.white[Math.round(white * last)]++;
+          bins.white[isByte ? sdrWhiteBin(R, G, B, last) : Math.round(white * last)]++;
           bins.h[Math.round(h * last)]++; bins.s[Math.round(s * last)]++; bins.l[Math.round(l * last)]++;
         }
       }
@@ -1041,22 +1066,46 @@
     return sets.map(set => set.bins);
   }
   // Preserve horizontal image position; every source pixel contributes to each channel.
-  function waveform(frame, width = frame.width, height = 256, scale = 'linear') {
-    if(frame.sceneAnalysis)return globalThis.SceneAnalysis.waveform(frame,width,height,scale);
+  function waveform(frame, width = frame.width, height = 256, scale = 'linear', options = null) {
+    if(frame.sceneAnalysis)return globalThis.SceneAnalysis.waveform(frame,width,height,scale,frame.height,options);
+    const reqCh = Array.isArray(options?.channels) && options.channels.length ? options.channels : ['white', 'r', 'g', 'b'];
+    const doW = reqCh.includes('white'), doR = reqCh.includes('r'), doG = reqCh.includes('g'), doB = reqCh.includes('b');
     const channels = Object.fromEntries(['white', 'r', 'g', 'b'].map(key => [key, new Uint32Array(width * height)]));
-    const level = value => Math.round(scopeScale(value / 255, scale) * (height - 1));
-    const rgbLevels = frame.data instanceof Uint8ClampedArray ? Uint32Array.from({length: 256}, (_, value) => level(value)) : null;
-    for (let i = 0; i < frame.data.length; i += 4) {
-      const x = Math.floor(((i / 4) % frame.width) * width / frame.width), offset = x * height;
-      channels.r[offset + (rgbLevels ? rgbLevels[frame.data[i]] : level(frame.data[i]))]++;
-      channels.g[offset + (rgbLevels ? rgbLevels[frame.data[i + 1]] : level(frame.data[i + 1]))]++;
-      channels.b[offset + (rgbLevels ? rgbLevels[frame.data[i + 2]] : level(frame.data[i + 2]))]++;
-      channels.white[offset + level(.2126 * frame.data[i] + .7152 * frame.data[i + 1] + .0722 * frame.data[i + 2])]++;
+    const hLast = height - 1;
+    const isLinear = !scale || scale === 'linear';
+    const level = value => Math.round(scopeScale(value / 255, scale) * hLast);
+    const isByte = frame.data instanceof Uint8ClampedArray || frame.data instanceof Uint8Array;
+    const rgbLevels = isByte ? Uint32Array.from({length: 256}, (_, value) => level(value)) : null;
+    const wLookup = doW && isByte && !isLinear ? Uint16Array.from({length: 255 * 32 + 2}, (_, i) => level(i / 32)) : null;
+    const fw = frame.width, fh = frame.height, data = frame.data;
+    const xOffsets = Uint32Array.from({length: fw}, (_, x) => Math.floor(x * width / fw) * height);
+    const cR = channels.r, cG = channels.g, cB = channels.b, cW = channels.white;
+    for (let y = 0, i = 0; y < fh; y++) {
+      for (let x = 0; x < fw; x++, i += 4) {
+        const offset = xOffsets[x];
+        if (doR) cR[offset + (rgbLevels ? rgbLevels[data[i]] : level(data[i]))]++;
+        if (doG) cG[offset + (rgbLevels ? rgbLevels[data[i + 1]] : level(data[i + 1]))]++;
+        if (doB) cB[offset + (rgbLevels ? rgbLevels[data[i + 2]] : level(data[i + 2]))]++;
+        if (doW) {
+          if (isByte && isLinear) {
+            cW[offset + sdrWhiteBin(data[i], data[i + 1], data[i + 2], hLast)]++;
+          } else if (isByte) {
+            const wHalf = 1063 * data[i] + 3576 * data[i + 1] + 361 * data[i + 2];
+            const at = Math.floor((wHalf / 5000) * 32);
+            cW[offset + (wLookup[at] === wLookup[at + 1] ? wLookup[at] : Math.round(scopeScale(wHalf / 1275000, scale) * hLast))]++;
+          } else {
+            const white = .2126 * data[i] + .7152 * data[i + 1] + .0722 * data[i + 2];
+            cW[offset + level(white)]++;
+          }
+        }
+      }
     }
     return { width, height, scale, channels, bitDepth: 8, sourceMaximum: 255 };
   }
-  function vectorscope(frame, size = 160, scale = 'linear') {
-    if(frame.sceneAnalysis)return globalThis.SceneAnalysis.vectorscope(frame,size,scale);
+  function vectorscope(frame, size = 160, scale = 'linear', options = null) {
+    const useOklab = Boolean(frame.sceneAnalysis || options?.space === 'oklab' ||
+      (frame.analysisOf?.processingModel && frame.analysisOf.processingModel === globalThis.SceneColor?.model));
+    if (useOklab && globalThis.SceneAnalysis?.vectorscope) return globalThis.SceneAnalysis.vectorscope(frame, size, scale);
     const bins = new Uint32Array(size * size), colorSums = { r: new Float64Array(size * size), g: new Float64Array(size * size), b: new Float64Array(size * size) };
     let sumX = 0, sumY = 0, weightedX = 0, weightedY = 0, totalWeight = 0;
     for (let i = 0; i < frame.data.length; i += 4) {

@@ -92,7 +92,7 @@
     let t2=dsMul(t,t);
     let c=${series(coeff(8,i=>(-1)**i/factorial(2*i)),'t2')}.x;
     let s=dsMul(t,${series(coeff(8,i=>(-1)**i/factorial(2*i+1)),'t2')}).x;
-    switch(u32(quadrant)&3u){
+    switch(u32(i32(quadrant))&3u){
       case 1u:{return vec2f(-s,c);}case 2u:{return vec2f(-c,-s);}
       case 3u:{return vec2f(s,-c);}default:{return vec2f(c,s);}
     }

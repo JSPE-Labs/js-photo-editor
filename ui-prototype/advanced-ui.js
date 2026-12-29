@@ -434,7 +434,12 @@
     sliderDocuments.set(doc,cleanup); return cleanup;
   }
   class AdvancedColorUI {
-    cancelEditingGestures() { this.flushWheelGesture(); for(const finish of [...editingGestures])finish(); }
+    clearWheelCumulative() {
+      if (this.wheelRolledUpOps) this.wheelRolledUpOps.clear();
+      this.wheelCumulativeStateSig = null;
+      this.wheelCumulativeOwner = null;
+    }
+    cancelEditingGestures() { this.clearWheelCumulative(); this.flushWheelGesture(); for(const finish of [...editingGestures])finish(); }
     constructor(controller) {
       if(root.document?.addEventListener)installSliderInputs(root.document,controller);
       this.controller = controller;
@@ -449,7 +454,7 @@
       this.histogramBound = new WeakSet(); this.histogramHover = null; this.histogramDrag = null; this.lastHistogramAxis = null;
       this.scopeInteraction = new WeakMap(); this.scopeFocusDocs = new WeakSet();
       this.activeScopeDrag = null; this.scopeEditRevision = 0;
-      this.wheelGesture = null; this.activeVectorNodeId = null; this.vectorPinSerial = 0; this.vectorGradCache = new Map();
+      this.wheelGesture = null; this.wheelRolledUpOps = new Map(); this.wheelCumulativeStateSig = null; this.wheelCumulativeOwner = null; this.activeVectorNodeId = null; this.vectorPinSerial = 0; this.vectorGradCache = new Map();
       this.pivotContrastOpen = null;
       globalThis.JSPEi18n?.ready?.then(() => this.refreshI18n());
       globalThis.JSPEi18n?.onChange?.(() => this.refreshI18n());
@@ -531,13 +536,17 @@
       resolution = Math.max(2, Math.min(2048, Math.ceil(resolution)));
       this.rememberAnalysis(`hist:${resolution}`, {kind:'hist', resolution, channels:'rgb-white'});
       if (!this.frame) return this.bins;
+      if(!this.histogramCache.has(resolution)&&this.frame.gpuOnly){
+        this.controller.refreshAnalysis?.();
+        return null;
+      }
       if(!this.histogramCache.has(resolution)&&this.frame.sceneAnalysis){
         const frame=this.frame;
         if(this.pendingHistogram?.frame!==frame||this.pendingHistogram.resolution!==resolution){
           const pending=this.pendingHistogram={frame,resolution};
           const stale=()=>pending!==this.pendingHistogram||this.frame!==frame||
             frame.stamp&&this.frameGate&&!this.frameGate.accepts(frame.stamp);
-          root.SceneAnalysis.scan('histograms',frame,[[resolution]],stale).then(result=>{
+          root.SceneAnalysis.scan('histograms',frame,[[resolution],{channels:'rgb-white'}],stale).then(result=>{
             if(!result||stale())return;
             if(this.histogramCache.size>=4)this.histogramCache.delete(this.histogramCache.keys().next().value);
             this.histogramCache.set(resolution,result[0]);this.drawHistogram();
@@ -547,7 +556,7 @@
       }
       if (!this.histogramCache.has(resolution)) {
         if (this.histogramCache.size >= 4) this.histogramCache.delete(this.histogramCache.keys().next().value);
-        this.histogramCache.set(resolution, E.histogram(this.frame, resolution));
+        this.histogramCache.set(resolution, E.histogram(this.frame, resolution, { channels: 'rgb-white' }));
       }
       return this.histogramCache.get(resolution);
     }
@@ -609,7 +618,7 @@
       }
       this.lastHistogramAxis = axis || null;
       this.bindHistogramInteraction(svg);
-      svg.innerHTML = `<title>${escapeUI(t('scopes.histogram.title', { label, outside }, '{label}{outside}'))}</title>`+zone+channels.map((key, i) => `<path data-channel="${key}" d="${histogramPath(bins[key], width, height, axis?0:2, profiles[i])}" fill="${colors[key]}" fill-opacity="${key === 'white' ? '.58' : '.32'}" stroke="${colors[key]}" stroke-opacity=".7" stroke-width=".6"/>`).join('')+markers+`<g class="histogram-interactive-overlay" pointer-events="none"></g>`;
+      svg.innerHTML = zone+channels.map((key, i) => `<path data-channel="${key}" d="${histogramPath(bins[key], width, height, axis?0:2, profiles[i])}" fill="${colors[key]}" fill-opacity="${key === 'white' ? '.58' : '.32'}" stroke="${colors[key]}" stroke-opacity=".7" stroke-width=".6"/>`).join('')+markers+`<g class="histogram-interactive-overlay" pointer-events="none"></g>`;
       this.renderHistogramOverlay(svg);
     }
     tonalZoneSpec(key) {
@@ -697,19 +706,24 @@
     }
     flushWheelGesture() {
       if (!this.wheelGesture) return;
-      clearTimeout(this.wheelGesture.timer);
+      const cur = this.wheelGesture;
+      clearTimeout(cur.timer);
       this.wheelGesture = null;
+      if (cur.target) this.controller.analysisCommit?.(cur.target);
       this.controller.numericGestureBoundary?.();
     }
-    wheelGestureFor(kind, key) {
+    wheelGestureFor(kind, key, target = null) {
       const owner = this.controller.getEditingKey?.() ?? null;
       if (this.wheelGesture && (this.wheelGesture.kind !== kind || this.wheelGesture.key !== key || this.wheelGesture.owner !== owner)) {
         this.flushWheelGesture();
       }
       if (!this.wheelGesture) {
         this.controller.numericGestureBoundary?.();
-        this.wheelGesture = { kind, key, owner, token: {}, timer: 0 };
+        this.wheelGesture = { kind, key, owner, target, token: {}, timer: 0 };
+      } else if (target) {
+        this.wheelGesture.target = target;
       }
+      if (target) this.controller.analysisInput?.(target);
       const cur = this.wheelGesture;
       clearTimeout(cur.timer);
       cur.timer = setTimeout(() => {
@@ -1247,7 +1261,7 @@
       const preview=host.querySelector('.color-mix-preview');preview.disabled=this.colorMixView!=='color'||!(scene?this.controller.canEditColorMix?.():this.controller.hasSelection());preview.setAttribute('aria-label',t('mixer.preview.aria', { band: selected.name }, '{band} 영향 범위 미리보기'));preview.setAttribute('aria-pressed',String(this.colorMixPreview));
       preview.addEventListener('click',()=>{this.colorMixPreview=!this.colorMixPreview;preview.setAttribute('aria-pressed',String(this.colorMixPreview));this.refreshColorMixPreview();});
       const reset=host.querySelector('.group-reset');reset.disabled=!(scene?this.controller.canEditColorMix?.():this.controller.hasSelection());reset.addEventListener('click',()=>{this.controller.edit(settings=>settings.colorMixer=E.createColorMixer());redraw();});
-      if(scene){host.dataset.selectionSpace='oklab';host.querySelector('h3').firstChild.textContent=t('mixer.oklab.heading', null, 'Oklab 8색 혼합');for(const control of host.querySelectorAll('button,input')){control.dataset.sceneColorControl='true';if(control!==preview)control.disabled=!this.controller.canEditColorMix?.();}host.title=t('mixer.oklab.title', null, 'Oklab 색상·크로마·명도 선택. 영향 미리보기는 겹침 정규화 후 실제 선택 가중치입니다.');}
+      if(scene){host.dataset.selectionSpace='oklab';host.querySelector('h3').firstChild.textContent=t('mixer.oklab.heading', null, 'Oklab 8색 혼합');for(const control of host.querySelectorAll('button,input')){control.dataset.sceneColorControl='true';if(control!==preview)control.disabled=!this.controller.canEditColorMix?.();}host.removeAttribute('title');}
       this.refreshColorMixPreview();
     }
     async refreshColorMixPreview() {
@@ -2235,6 +2249,10 @@
           }
           const results=this.scopeResults;
           let data=results.get(key)?.data;
+          if(!data&&frame.gpuOnly){
+            this.controller.refreshAnalysis?.();
+            return null;
+          }
           // Newly mounted or resized HDR charts can miss the worker plan.
           // Do not block input or clear the last image during a cold scan.
           if(!data&&hdr){
@@ -2400,31 +2418,37 @@
           canvas.dataset.axisUnit = units; canvas.dataset.axisMaximum = String(ticks.at(-1).value);
           canvas.dataset.sourceBitDepth = sourceLevels.bitDepth===null?'':String(sourceLevels.bitDepth);
           canvas.dataset.analysisBitDepth = String(wave.bitDepth);
-          canvas.title=units==='data'?(sourceLevels.bitDepth?t('scopes.data.title', { depth: sourceLevels.bitDepth }, '원본 {depth}bit 범위로 환산 · 집계 8bit · 센서 원시값 아님'):t('scopes.data.unknown', null, '원본 비트 심도 미확인 · 집계 범위 0–255 표시')):'';
-          canvas.title=wave.analysisAxis?t('scopes.waveform.title', { axis: wave.analysisAxis.label, below: wave.outside.below, above: wave.outside.above }, '{axis} · 범위 밖 채널 표본 ↓{below} ↑{above}'):canvas.title+t('scopes.density.title', null, ' 0/100 위치의 밝기는 해당 분석 빈의 표본 밀도입니다. 센서 원본 클리핑 판정이 아닙니다.');if(wave.analysisAxis){context.fillText(t('scopes.outside.label', { below: wave.outside.below, above: wave.outside.above }, 'DWG · DI · 밖 ↓{below} ↑{above}'),plotLeft,9);}
+          canvas.removeAttribute('title');
+          if(wave.analysisAxis){context.fillText(t('scopes.outside.label', { below: wave.outside.below, above: wave.outside.above }, 'DWG · DI · 밖 ↓{below} ↑{above}'),plotLeft,9);}
           canvas.dataset.analysisWidth = String(wave.width); canvas.dataset.analysisHeight = String(wave.height);
         } else {
           const cx = w / 2, cy = h / 2, radius = Math.max(1, Math.min(w / 2 - 36, h / 2 - 24));
           const magnification = card.dataset.zoom2x === 'true' ? 2 : 1;
           const resolution = Math.max(256, Math.min(2048, Math.ceil(radius * 2 * dpr * magnification)));
-          this.rememberAnalysis(`vector:${resolution}:${scale}`, {kind:'vector',resolution,scale});
+          const sceneVector = Boolean(this.controller.isScene?.());
+          const vectorSpace = sceneVector ? 'oklab' : 'hsl';
+          const vecKey = `vector:${resolution}:${scale}:${vectorSpace}`;
+          this.rememberAnalysis(vecKey, {kind:'vector',resolution,scale,space:vectorSpace});
           if(planOnly)continue;
-          const vector = cached(`vector:${resolution}:${scale}`, scanned => {
-            const vector=scanned||E.vectorscope(this.frame,resolution,scale);
+          this.syncVectorPinBar(card);
+          const vector = cached(vecKey, scanned => {
+            const vector=scanned||E.vectorscope(this.frame,resolution,scale,{space:vectorSpace});
             const density=Object.fromEntries(['r','g','b'].map(key=>[key,E.scopeDensity(vector.colorSums[key],resolution,resolution,256,256)]));
             vector.raster=scopeRaster(resolution,resolution,pixels=>{for(let i=0;i<resolution*resolution;i++){pixels[i*4]=density.r[i]*.08;pixels[i*4+1]=density.g[i]*.08;pixels[i*4+2]=density.b[i]*.08;pixels[i*4+3]=255;}});
             return vector;
           });
           if(!vector)continue;
-          const geom = { cx, cy, radius, magnification, scale, dpr, w, h, hdr: !!vector.analysisAxis };
+          const isOklabVector = Boolean(vector.analysisAxis?.space === 'oklab' || vector.analysisAxis);
+          const isHdrVector = Boolean(vector.analysisAxis && vector.analysisAxis.hdr !== false && this.frame.sceneAnalysis);
+          const geom = { cx, cy, radius, magnification, scale, dpr, w, h, hdr: isHdrVector, oklab: isOklabVector };
           const st = this.scopeInteraction.get(canvas);
           if (st) st.lastVectorGeom = geom;
           const labels = ['R', 'Y', 'G', 'C', 'B', 'M'];
-          labels.forEach((label, i) => { const rgb=[[1,0,0],[1,1,0],[0,1,0],[0,1,1],[0,0,1],[1,0,1]][i],hue=vector.analysisAxis?root.SceneColor.oklab.inputCoordinates(root.SceneColor.transform(rgb,root.SceneColor.matrix('srgb','dwg'))).h*360:i*60,direction = E.hueDirection(hue); context.fillStyle = ['#ce6666','#c9be6a','#71b779','#68b8c1','#778fca','#b77db5'][i]; context.font = '10px system-ui'; context.fillText(label, cx + direction.x * (radius + 8) - 3, cy + direction.y * (radius + 8) + 3); });
+          labels.forEach((label, i) => { const rgb=[[1,0,0],[1,1,0],[0,1,0],[0,1,1],[0,0,1],[1,0,1]][i],hue=isOklabVector?root.SceneColor.oklab.inputCoordinates(root.SceneColor.transform(rgb,root.SceneColor.matrix('srgb','dwg'))).h*360:i*60,direction = E.hueDirection(hue); context.fillStyle = ['#ce6666','#c9be6a','#71b779','#68b8c1','#778fca','#b77db5'][i]; context.font = '10px system-ui'; context.fillText(label, cx + direction.x * (radius + 8) - 3, cy + direction.y * (radius + 8) + 3); });
           context.fillStyle = '#8a8a8a'; context.font = '9px system-ui';
           context.fillText('0°', cx - radius - 30, cy + 3); context.fillText('90°', cx - 9, cy - radius - 7); context.fillText('180°', cx + radius + 18, cy + 3); context.fillText('270°', cx - 10, cy + radius + 15);
           canvas.setAttribute('aria-label', t('scopes.vector.aria', null, '색조와 RGB 크로마 분포 · 0도 왼쪽 · 90도 위쪽'));
-          canvas.dataset.radiusMetric = vector.analysisAxis?'oklab-xS':'rgb-chroma'; canvas.dataset.radiusMaximum = '1';
+          canvas.dataset.radiusMetric = isOklabVector?'oklab-xS':'rgb-chroma'; canvas.dataset.radiusMaximum = '1';
           const { size, contours } = vector;
           context.save();
           context.beginPath(); context.arc(cx, cy, radius, 0, Math.PI * 2); context.clip();
@@ -2446,7 +2470,7 @@
             context.moveTo(cx-radius,cy);context.lineTo(cx+radius,cy);context.moveTo(cx,cy-radius);context.lineTo(cx,cy+radius);
           });
           if (this.skinGuide) {
-            const skinHue = vector.analysisAxis ? 49 : 25;
+            const skinHue = isOklabVector ? 49 : 25;
             const direction = E.hueDirection(skinHue);
             canvas.dataset.skinGuideHue = String(skinHue);
             context.strokeStyle='#a78c72';context.lineWidth=1/dpr;context.setLineDash([3,3]);context.beginPath();context.moveTo(cx,cy);context.lineTo(cx+direction.x*radius,cy+direction.y*radius);context.stroke();context.setLineDash([]);
@@ -2473,7 +2497,9 @@
           this.syncVectorPinBar(card);
           canvas.dataset.magnification = String(magnification);
           canvas.dataset.densityReferenceWidth = canvas.dataset.densityReferenceHeight = '256';
-          canvas.setAttribute('aria-label', vector.analysisAxis ? t('scopes.hdrVector.aria', { magnification }, 'HDR Oklab 색조와 xS 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대') : t('scopes.sdrVector.aria', { magnification }, 'SDR 색조와 RGB 크로마 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대'));canvas.title=vector.analysisAxis?t('scopes.vector.title', null, 'Oklab H / xS · 선형 DWG 표본 · 피부색 선은 참조색 방향입니다.'):'';if(vector.analysisAxis){context.fillStyle='#aaa';context.fillText('HDR · Oklab H / xS',8,11);}
+          canvas.setAttribute('aria-label', isHdrVector ? t('scopes.hdrVector.aria', { magnification }, 'HDR Oklab 색조와 xS 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대') : isOklabVector ? t('scopes.sdrOklabVector.aria', { magnification }, 'SDR Oklab 색조와 xS 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대') : t('scopes.sdrVector.aria', { magnification }, 'SDR 색조와 RGB 크로마 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대'));
+          canvas.removeAttribute('title');
+          if (isOklabVector) { context.fillStyle='#aaa'; context.fillText(vector.analysisAxis?.label || (isHdrVector ? 'HDR · Oklab H / xS' : 'SDR · Oklab H / xS'), 8, 11); }
           canvas.dataset.colorMode = 'source-rgb-additive'; canvas.dataset.contourCount = String(outlineVisible ? contours.length : 0); canvas.dataset.availableContourCount = String(contours.length); canvas.dataset.outlineVisible = String(outlineVisible);
           canvas.dataset.centroidMode = centerMode; canvas.dataset.centroidCount = String(markerCount); canvas.dataset.centroidWeighting = centers.weighting;
           canvas.dataset.meanX = String(centers.mean?.x ?? ''); canvas.dataset.meanY = String(centers.mean?.y ?? ''); canvas.dataset.weightedX = String(centers.weighted?.x ?? ''); canvas.dataset.weightedY = String(centers.weighted?.y ?? '');
@@ -2712,20 +2738,29 @@
           const val = Number(this.controller.getSettings()?.[z.key] ?? 0);
           const badge = this.formatZoneReadout(z.key, val);
           this.drawScopeBadge(context, layout.left + layout.width / 2, Math.max(layout.top + 4, yTop + 4), badge);
-        } else if (st.drag.kind === 'parade-lift') {
-          const idx = ['r', 'g', 'b'].indexOf(st.drag.ch);
-          const colW = layout.width / 3, colX = layout.left + colW * idx;
-          const colTint = st.drag.ch === 'r' ? 'rgba(215,102,102,0.14)' : st.drag.ch === 'g' ? 'rgba(112,181,138,0.14)' : 'rgba(113,155,210,0.14)';
-          context.fillStyle = colTint;
-          context.fillRect(colX, layout.top, colW, layout.height);
+        } else if (st.drag.kind === 'pivot-lift') {
           const py = st.drag.pivotY;
-          context.setLineDash([3, 3]);
-          context.strokeStyle = st.drag.ch === 'r' ? '#e57b7b' : st.drag.ch === 'g' ? '#7fd19d' : '#7fb0ea';
-          context.lineWidth = 1;
-          context.beginPath(); context.moveTo(colX, py); context.lineTo(colX + colW, py); context.stroke();
-          context.setLineDash([]);
           const sgn = st.drag.a > 0 ? '+' : '';
-          this.drawScopeBadge(context, colX + colW / 2, layout.top + 4, `${st.drag.ch.toUpperCase()} ${t('curves.pivotContrast.kindLift', null, '리프트')} ${sgn}${Number(st.drag.a.toFixed(3))}`);
+          if (st.drag.ch) {
+            const idx = ['r', 'g', 'b'].indexOf(st.drag.ch);
+            const colW = layout.width / 3, colX = layout.left + colW * idx;
+            const colTint = st.drag.ch === 'r' ? 'rgba(215,102,102,0.14)' : st.drag.ch === 'g' ? 'rgba(112,181,138,0.14)' : 'rgba(113,155,210,0.14)';
+            context.fillStyle = colTint;
+            context.fillRect(colX, layout.top, colW, layout.height);
+            context.setLineDash([3, 3]);
+            context.strokeStyle = st.drag.ch === 'r' ? '#e57b7b' : st.drag.ch === 'g' ? '#7fd19d' : '#7fb0ea';
+            context.lineWidth = 1;
+            context.beginPath(); context.moveTo(colX, py); context.lineTo(colX + colW, py); context.stroke();
+            context.setLineDash([]);
+            this.drawScopeBadge(context, colX + colW / 2, layout.top + 4, `${st.drag.ch.toUpperCase()} ${t('curves.pivotContrast.kindLift', null, '리프트')} ${sgn}${Number(st.drag.a.toFixed(3))}`);
+          } else {
+            context.setLineDash([4, 3]);
+            context.strokeStyle = 'rgba(220, 232, 248, 0.85)';
+            context.lineWidth = 1;
+            context.beginPath(); context.moveTo(layout.left, py); context.lineTo(layout.left + layout.width, py); context.stroke();
+            context.setLineDash([]);
+            this.drawScopeBadge(context, layout.left + layout.width / 2, layout.top + 4, `RGB ${t('curves.pivotContrast.kindLift', null, '리프트')} ${sgn}${Number(st.drag.a.toFixed(3))}`);
+          }
         }
       } else if (st.hover) {
         if (!isParade && st.hover.zone) {
@@ -2736,6 +2771,12 @@
           context.fillRect(layout.left, yTop, layout.width, yBot - yTop);
           const val = Number(this.controller.getSettings()?.[z.key] ?? 0);
           this.drawScopeBadge(context, layout.left + layout.width - 48, layout.top + 4, this.formatZoneReadout(z.key, val));
+        } else if (!isParade && this.controller.isScene?.() && Number.isFinite(st.hover.y) && !st.pivotIndicator) {
+          context.setLineDash([4, 3]);
+          context.strokeStyle = 'rgba(220, 232, 248, 0.32)';
+          context.lineWidth = 1;
+          context.beginPath(); context.moveTo(layout.left, st.hover.y); context.lineTo(layout.left + layout.width, st.hover.y); context.stroke();
+          context.setLineDash([]);
         } else if (isParade && st.hover.ch) {
           const idx = ['r', 'g', 'b'].indexOf(st.hover.ch);
           const colW = layout.width / 3, colX = layout.left + colW * idx;
@@ -2826,11 +2867,17 @@
             return;
           }
           const focused = canvas === doc.activeElement;
-          st.hover = isParade ? { ch: pt.ch, y: pt.ly } : { zone: pt.zone, y: pt.ly };
-          if (focused && this.controller.isScene?.()) {
+          const isScene = Boolean(this.controller.isScene?.());
+          st.hover = isParade ? { ch: pt.ch, y: pt.ly } : isScene ? { y: pt.ly } : { zone: pt.zone, y: pt.ly };
+          if (focused && isScene) {
             const qLin = this.invScopeScale(pt.yNorm, card.dataset.scale);
             const p = root.SceneCurves.waveformYToPivot(qLin, { hdr: !!st.lastWave?.analysisAxis, maxLinear: st.lastWave?.analysisAxis?.max || 1 });
-            st.pivotIndicator = { y: pt.ly, ch: isParade ? pt.ch : null, p, label: null, expires: 0 };
+            const nextCh = isParade ? pt.ch : null;
+            const prev = st.pivotIndicator;
+            const keepLabel = !!prev && prev.label && prev.expires > performance.now() && prev.ch === nextCh && Math.abs(prev.p - p) < 0.01;
+            st.pivotIndicator = keepLabel
+              ? { ...prev, y: pt.ly }
+              : { y: pt.ly, ch: nextCh, p, label: null, expires: 0 };
           } else if (st.pivotIndicator && st.pivotIndicator.expires <= performance.now()) {
             st.pivotIndicator = null;
           }
@@ -2848,7 +2895,8 @@
           const pt = wavePoint(event.clientX, event.clientY);
           if (!pt.inside) { redrawThis(); return; }
           const isParade = card.dataset.mode === 'parade';
-          if (isParade && !this.controller.isScene?.()) { redrawThis(); return; }
+          const isScene = Boolean(this.controller.isScene?.());
+          if (isParade && !isScene) { redrawThis(); return; }
           event.preventDefault();
           this.flushWheelGesture();
           canvas.setPointerCapture(event.pointerId);
@@ -2856,7 +2904,7 @@
           const gesture = {};
           this.controller.numericGestureBoundary?.();
           this.controller.analysisInput?.(canvas, event.pointerId);
-          if (!isParade) {
+          if (!isScene) {
             const zone = pt.zone;
             const beforeValue = Number(this.controller.getSettings()?.[zone.key] ?? 0);
             const height = Math.max(80, pt.layout.height);
@@ -2938,9 +2986,9 @@
             canvas.addEventListener('lostpointercapture', onEnd);
             doc.addEventListener('keydown', onKey, true);
           } else {
-            // RGB Parade vertical drag -> localized channel lift warp op (lazy rollup only when non-zero drag needs capacity/budget)
+            // Scene Waveform & RGB Parade unified vertical drag -> localized pivot lift warp op (lazy rollup only when non-zero drag needs capacity/budget)
             const Q = root.SceneCurves;
-            const ch = pt.ch;
+            const target = isParade ? pt.ch : 'shared';
             const qLin = this.invScopeScale(pt.yNorm, card.dataset.scale);
             const pivot = Q.waveformYToPivot(qLin, { hdr: !!st.lastWave?.analysisAxis, maxLinear: st.lastWave?.analysisAxis?.max || 1 });
             const curSettings = this.controller.getSettings();
@@ -2950,7 +2998,7 @@
             const effCoalesce = lastOp
               ? Math.min(0.01, 0.25 * Math.min(Math.min(lastOp.p, 1 - lastOp.p, 0.125), Math.min(pivot, 1 - pivot, 0.125)))
               : 0;
-            const reuse = !!lastOp && lastOp.enabled !== false && lastOp.target === ch && lastOp.kind === 'lift' && Math.abs(lastOp.p - pivot) <= effCoalesce;
+            const reuse = !!lastOp && lastOp.enabled !== false && lastOp.target === target && lastOp.kind === 'lift' && Math.abs(lastOp.p - pivot) <= effCoalesce;
             const activeP = reuse ? lastOp.p : pivot;
             const startA = reuse ? lastOp.a : 0;
             const cleanBaseWarps = reuse ? beforeWarps.slice(0, -1) : beforeWarps;
@@ -2960,7 +3008,7 @@
             const snap = root.DragSnapHelper?.createZeroSnap({ initialU: startA * pxPerUnit, minU: -maxAbsA * pxPerUnit, maxU: maxAbsA * pxPerUnit, timestamp: event.timeStamp }) || null;
             let lastY = event.clientY, currentA = startA, finished = false, mutated = false;
             let dragRevision = ++this.scopeEditRevision;
-            st.drag = { kind: 'parade-lift', ch, p: activeP, pivotY: pt.ly, a: currentA, pointerId: event.pointerId };
+            st.drag = { kind: 'pivot-lift', target, ch: isParade ? pt.ch : null, p: activeP, pivotY: pt.ly, a: currentA, pointerId: event.pointerId };
             this.activeScopeDrag = st.drag;
             redrawThis();
             const commitA = (aVal, force = false) => {
@@ -2976,14 +3024,14 @@
               } else if (qA === 0) {
                 nextState = { warps: structuredClone(cleanBaseWarps), prefix: cleanBasePrefix ? structuredClone(cleanBasePrefix) : undefined };
               } else {
-                nextState = Q.appendWarp(cleanBaseWarps, cleanBasePrefix, { target: ch, kind: 'lift', p: activeP, a: qA }, { coalesceDeltaP: 0 });
+                nextState = Q.appendWarp(cleanBaseWarps, cleanBasePrefix, { target, kind: 'lift', p: activeP, a: qA }, { coalesceDeltaP: 0 });
               }
               this.controller.edit(s => {
                 s.curveWarps = nextState.warps;
                 if (nextState.prefix) s.curveWarpPrefix = nextState.prefix;
                 else delete s.curveWarpPrefix;
               }, {
-                label: t('scopes.parade.liftHistory', { channel: ch.toUpperCase() }, '{channel} 퍼레이드 리프트'),
+                label: isParade ? t('scopes.parade.liftHistory', { channel: target.toUpperCase() }, '{channel} 퍼레이드 리프트') : t('scopes.waveform.liftHistory', null, '웨이브폼 리프트'),
                 gesture,
               });
               this.syncPivotContrastUI();
@@ -3072,19 +3120,53 @@
           const qLin = this.invScopeScale(pt.yNorm, card.dataset.scale);
           const pivot = Q.waveformYToPivot(qLin, { hdr: !!st.lastWave?.analysisAxis, maxLinear: st.lastWave?.analysisAxis?.max || 1 });
           // Locked convention: Scroll Down (deltaY > 0) = Contrast UP, Scroll Up (deltaY < 0) = Contrast DOWN
-          const step = Math.sign(delta) * (event.shiftKey ? 4 : 16) / 1024;
+          const step = Math.sign(delta) * (event.shiftKey ? 32 : 160) / 1024;
           const curSettings = this.controller.getSettings();
+          const beforeWarps = curSettings?.curveWarps || [];
+          const beforePrefix = curSettings?.curveWarpPrefix || null;
+          const beforeStateSig = JSON.stringify([beforeWarps, beforePrefix]);
           const appended = Q.appendWarp(
-            curSettings?.curveWarps || [],
+            beforeWarps,
             curSettings?.curveWarpPrefix,
             { target, kind: 'contrast', p: pivot, a: step },
             { coalesceDeltaP: 0.01 }
           );
+          const canceledOp = appended.rolledUp === 0 && appended.warps.length < beforeWarps.length ? beforeWarps[beforeWarps.length - 1] : null;
           const latest = appended.warps[appended.warps.length - 1];
-          const sameLatest = !!latest && latest.target === target && latest.kind === 'contrast' && Math.abs(latest.p - pivot) < 0.01;
-          const activeP = sameLatest ? latest.p : pivot;
-          const shownA = sameLatest ? latest.a : 0;
-          const gesture = this.wheelGestureFor('warp', `${target}:${Math.round(activeP * 100)}`);
+          const sameLatest = !canceledOp && !!latest && latest.enabled !== false && latest.target === target && latest.kind === 'contrast' && Math.abs(latest.p - pivot) < 0.01;
+          const activeP = canceledOp ? (canceledOp.p ?? pivot) : (sameLatest ? latest.p : pivot);
+          const owner = this.controller.getEditingKey?.() ?? null;
+          if (this.wheelCumulativeOwner !== owner || this.wheelCumulativeStateSig !== beforeStateSig) {
+            this.clearWheelCumulative();
+            this.wheelCumulativeOwner = owner;
+          }
+          // S2-P1-06 / P1-3: Record exact rolled-up contrast ops folded into curveWarpPrefix, coalescing
+          // only exact (target, p) identities so distinct pivots never collide or get evicted.
+          if (appended.rolledUp > 0) {
+            const rolledSlice = beforeWarps.slice(0, appended.rolledUp);
+            for (let i = 0; i < rolledSlice.length; i++) {
+              const op = rolledSlice[i];
+              if (!op || op.enabled === false || op.kind !== 'contrast') continue;
+              const opP = Math.min(0.98, Math.max(0.02, Math.round(op.p * 65536) / 65536));
+              const k = `${op.target}|${opP}`;
+              const prev = this.wheelRolledUpOps.get(k);
+              const nextA = Math.round(((prev ? prev.a : 0) + op.a) * 1024) / 1024;
+              if (nextA === 0) this.wheelRolledUpOps.delete(k);
+              else this.wheelRolledUpOps.set(k, { target: op.target, p: opP, a: nextA });
+            }
+          }
+          let totalA = 0;
+          for (const op of this.wheelRolledUpOps.values()) {
+            if (op.target === target && Math.abs(op.p - activeP) < 0.01) totalA += op.a;
+          }
+          for (let i = 0; i < appended.warps.length; i++) {
+            const op = appended.warps[i];
+            if (op && op.enabled !== false && op.target === target && op.kind === 'contrast' && Math.abs(op.p - activeP) < 0.01) {
+              totalA += op.a;
+            }
+          }
+          const shownA = Math.round(totalA * 1024) / 1024 || 0;
+          const gesture = this.wheelGestureFor('warp', `${target}:${Math.round(activeP * 100)}`, canvas);
           this.scopeEditRevision++;
           this.controller.edit(s => {
             s.curveWarps = appended.warps;
@@ -3094,6 +3176,8 @@
             label: target === 'shared' ? t('curves.pivotContrast.heading', null, '피벗 대비') : t('scopes.parade.contrastHistory', { channel: target.toUpperCase() }, '{channel} 피벗 대비'),
             gesture,
           });
+          const afterSettings = this.controller.getSettings();
+          this.wheelCumulativeStateSig = JSON.stringify([afterSettings?.curveWarps || [], afterSettings?.curveWarpPrefix || null]);
           const sgn = shownA > 0 ? '+' : '';
           st.pivotIndicator = {
             y: pt.ly,
@@ -3214,10 +3298,13 @@
           const pinId = pin.id;
           const logit2 = x => Math.log2(x / (1 - x));
           const eps = 1 / 1024;
+          const logitFromScreen = (x, y, g) => logit2(Math.max(eps, Math.min(1 - eps, this.screenToVector(x, y, g).xS)));
           let lastGeom = geom;
+          const initDest = this.vectorDestination(pin);
+          const initDp = this.vectorToScreen(initDest.h, initDest.s, geom);
+          let virtX = initDp.x, virtY = initDp.y;
+          let prevLogitS = logitFromScreen(virtX, virtY, geom);
           let prevClientX = event.clientX, prevClientY = event.clientY;
-          let prevH = vec.h, prevLogitS = logit2(Math.max(eps, Math.min(1 - eps, vec.xS)));
-          let inDeadZone = vec.xS < 0.04;
           let curDH = pin.dH || 0, curDS = pin.dS || 0;
           let finished = false, mutated = created;
           let dragRevision = ++this.scopeEditRevision;
@@ -3230,34 +3317,48 @@
             const r = canvas.getBoundingClientRect();
             const curGeom = getGeom(r);
             if (curGeom.left !== lastGeom.left || curGeom.top !== lastGeom.top || curGeom.cx !== lastGeom.cx || curGeom.cy !== lastGeom.cy || curGeom.radius !== lastGeom.radius || curGeom.magnification !== lastGeom.magnification || curGeom.scale !== lastGeom.scale) {
-              const rebasedPrev = this.screenToVector(prevClientX - curGeom.left, prevClientY - curGeom.top, curGeom);
-              prevH = rebasedPrev.h;
-              prevLogitS = logit2(Math.max(eps, Math.min(1 - eps, rebasedPrev.xS)));
-              inDeadZone = rebasedPrev.xS < 0.04;
+              const curDest = this.vectorDestination({ ...pin, dH: curDH, dS: curDS });
+              const rebasedDp = this.vectorToScreen(curDest.h, curDest.s, curGeom);
+              virtX = rebasedDp.x;
+              virtY = rebasedDp.y;
+              prevLogitS = logitFromScreen(virtX, virtY, curGeom);
               lastGeom = curGeom;
             }
-            const cur = this.screenToVector(moveEvent.clientX - curGeom.left, moveEvent.clientY - curGeom.top, curGeom);
+            const sens = moveEvent.shiftKey ? v5Prefs.shiftSensitivity : 1;
+            const dx = (moveEvent.clientX - prevClientX) * sens;
+            const dy = (moveEvent.clientY - prevClientY) * sens;
             prevClientX = moveEvent.clientX;
             prevClientY = moveEvent.clientY;
-            const sens = moveEvent.shiftKey ? v5Prefs.shiftSensitivity : 1;
-            const curLogitS = logit2(Math.max(eps, Math.min(1 - eps, cur.xS)));
-            const dSDelta = (curLogitS - prevLogitS) * sens;
-            prevLogitS = curLogitS;
-            let dHDelta = 0;
-            if (cur.xS < 0.04) {
-              inDeadZone = true;
-            } else {
-              if (!inDeadZone) {
-                let stepH = cur.h - prevH;
-                if (stepH > 0.5) stepH -= 1;
-                if (stepH < -0.5) stepH += 1;
-                dHDelta = stepH * sens;
-              }
-              inDeadZone = false;
-              prevH = cur.h;
+            if (dx === 0 && dy === 0) return;
+            virtX += dx;
+            virtY += dy;
+            const targetVec = this.screenToVector(virtX, virtY, curGeom);
+            // M-04: Accumulate radial dS incrementally from previous projected logit coordinate
+            // so upper-boundary pins (s = 1023/1024, dS = +1) never collapse dS on tangential drag!
+            const nextLogitS = logit2(Math.max(eps, Math.min(1 - eps, targetVec.xS)));
+            const rawDS = curDS + (nextLogitS - prevLogitS);
+            const nextDS = Math.max(-1, Math.min(1, rawDS));
+            const clampedDS = nextDS !== rawDS;
+            let nextDH = curDH;
+            let clampedDH = false;
+            if (targetVec.xS >= 0.04) {
+              let diffH = targetVec.h - (pin.h + curDH);
+              diffH = ((diffH % 1) + 1.5) % 1 - 0.5;
+              const rawDH = curDH + diffH;
+              nextDH = Math.max(-0.25, Math.min(0.25, rawDH));
+              clampedDH = nextDH !== rawDH;
             }
-            const nextDH = Math.max(-0.25, Math.min(0.25, curDH + dHDelta));
-            const nextDS = Math.max(-1, Math.min(1, curDS + dSDelta));
+            // M-19: Always rebase virtual coordinates on saturation/hue clamp or radius overflow,
+            // including inside the < 0.04 deadzone, while keeping frozen hue nextDH intact.
+            if (clampedDS || clampedDH || targetVec.dist > curGeom.radius * curGeom.magnification) {
+              const clampedDest = this.vectorDestination({ ...pin, dH: nextDH, dS: nextDS });
+              const clampedDp = this.vectorToScreen(clampedDest.h, clampedDest.s, curGeom);
+              virtX = clampedDp.x;
+              virtY = clampedDp.y;
+              prevLogitS = logitFromScreen(virtX, virtY, curGeom);
+            } else {
+              prevLogitS = nextLogitS;
+            }
             if (nextDH === curDH && nextDS === curDS) return;
             curDH = nextDH; curDS = nextDS;
             mutated = true;
@@ -3324,7 +3425,7 @@
           const step = -Math.sign(delta) * (event.shiftKey ? 0.0375 : 0.15);
           const nextDL = Number(Math.max(-3, Math.min(3, (pin.dL || 0) + step)).toFixed(4));
           if (nextDL === (pin.dL || 0)) return;
-          const gesture = this.wheelGestureFor('vector-dL', pin.id);
+          const gesture = this.wheelGestureFor('vector-dL', pin.id, canvas);
           this.scopeEditRevision++;
           this.controller.edit(s => {
             const target = s.vectorNodes?.find(n => n.id === pin.id);
@@ -3344,7 +3445,8 @@
       if(this.controller.isScene?.()){
         const advancedCurve=root.SceneColor.oklab.keys.includes(key),defaultPoints=()=>advancedCurve?root.SceneColor.oklab.flat():root.SceneCurves.identity();
         const supported=()=>this.controller.canEditCurve?.(key),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-        svg.dataset.sceneCurveKey=key;svg.setAttribute('aria-label',wide?t('curves.bottomScene.aria', { key }, '하단 scene 커브 {key}'):t('curves.scene.aria', { key }, 'scene 커브 {key}'));svg.setAttribute('aria-description',advancedCurve?t('curves.advanced.description', null, 'Oklab 선택 좌표 · 점 간격 0.002 이상 · 최대32점 · Hue 양끝은 연결됩니다.'):t('curves.scene.description', null, '선형 DWG 입력·출력 · 표시 영역을 바꿔도 DI 편집값은 유지됩니다. · 최대32점 · 밝기 커브는 비감소'));
+        const advancedAxisDesc = advancedCurve ? (key[0]==='h'?t('curves.hue.label', null, 'Oklab hue · 0–360°'):key==='ls'?'Oklab xL · 18% ≈ .5':t('curves.chroma.label', null, 'Oklab xS · chroma selection')) : '';
+        svg.dataset.sceneCurveKey=key;svg.setAttribute('aria-label',wide?t('curves.bottomScene.aria', { key }, '하단 scene 커브 {key}'):t('curves.scene.aria', { key }, 'scene 커브 {key}'));svg.setAttribute('aria-description',advancedCurve?`${advancedAxisDesc} · ${t('curves.advanced.description', null, 'Oklab 선택 좌표 · 점 간격 0.002 이상 · 최대32점 · Hue 양끝은 연결됩니다.')}`:t('curves.scene.description', null, '선형 DWG 입력·출력 · 표시 영역을 바꿔도 DI 편집값은 유지됩니다. · 최대32점 · 밝기 커브는 비감소'));
         const reset=document.createElement('button');reset.type='button';reset.textContent=t('curves.reset.label', null, '기본값');reset.dataset.sceneCurveControl='true';reset.setAttribute('aria-label',t('curves.reset.aria', { key }, '{key} 커브 기본값'));reset.disabled=!supported();reset.addEventListener('click',()=>{if(!supported())return;this.controller.edit(s=>{s.curves ||= {};s.curves[key]=defaultPoints();if(key==='hh')s.curves.hhRange=180;});this.refreshCharts();});reset.className='curve-reset ui-reset';const resetHost=wide?(document.body.dataset.mobileWorkspace==='true'?host.parentElement.querySelector('.advanced-curve-heading'):this.workspacePane?.querySelector('.secondary-tabs')):host.closest('.standard-curves')?.querySelector('h3');(resetHost||host).querySelector('.curve-reset')?.remove();(resetHost||host).append(reset);
         let curveCleanup=null,applyFinalCurve=null;
         bindPointer(svg,()=>supported()&&plot.activePointerId==null,event=>{if(plot.activePointerId!=null)return ()=>{};plot.activePointerId=event.pointerId;
@@ -3469,11 +3571,12 @@
       return this.controller.getCurveHistogramContext?.(key) || {curveKey:key,token};
     }
     sameCurveHistogramContext(a,b) {
-      return !!a && !!b && ['photoId','work','stepId','curveKey','axisKey','processingModel','token'].every(key=>a[key]===b[key]);
+      return !!a && !!b && ['photoId','work','stepId','curveKey','axisKey','processingModel','sourceToken','token'].every(key=>a[key]===b[key]);
     }
     clearCurveHistogram(plot) {
       plot.sceneHistogramData=null;plot.sceneHistogramContext=null;plot.sceneHistogramStamp=null;
       plot.sceneHistogramPending?.owner?.abort();plot.sceneHistogramPending=null;plot.sceneHistogramSettled=null;
+      plot._skipHistogramRequestOnce=false;
       plot.svg.dataset.histogramPending='false';plot.svg.dataset.histogramState='empty';
       delete plot.svg.dataset.histogramError;delete plot.svg.dataset.histogramDataStamp;
     }
@@ -3486,14 +3589,23 @@
     sceneCurveBinsFor(plot,resolution){
       if(!this.controller.hasSelection()||(!this.controller.getCurveHistogram&&!this.controller.getSceneCurveHistogram)){this.clearCurveHistogram(plot);return null;}
       resolution=Math.max(2,Math.min(2048,Math.ceil(resolution)));
-      const token=this.controller.getCurveHistogramVersion(),stamp=token+':'+plot.key+':'+resolution;
+      const token=this.controller.getCurveHistogramVersion(plot.key),stamp=token+':'+plot.key+':'+resolution;
       const context=this.curveHistogramContext(plot.key,token);
       if(!this.sameCurveHistogramContext(context,plot.sceneHistogramContext)){
         this.clearCurveHistogram(plot);plot.sceneHistogramContext={...context};
       }
       if(this.controller.analysisPending?.())return plot.sceneHistogramData;
       if(plot.sceneHistogramStamp===stamp){plot.sceneHistogramPending?.owner?.abort();plot.sceneHistogramPending=null;this.curveHistogramState(plot,'ready');return plot.sceneHistogramData;}
+      // Synchronous pre-warmed / cached hit (0ms tab switch, zero pending flash!).
+      const prewarmed=this.controller.peekSceneCurveHistogram?.(plot.key,resolution);
+      if(prewarmed){
+        plot.sceneHistogramPending?.owner?.abort();plot.sceneHistogramPending=null;
+        plot.sceneHistogramData=prewarmed;plot.sceneHistogramStamp=stamp;plot.sceneHistogramSettled=stamp;
+        plot.svg.dataset.histogramDataStamp=stamp;this.curveHistogramState(plot,'ready');
+        return plot.sceneHistogramData;
+      }
       if(plot.sceneHistogramSettled===stamp&&!plot.sceneHistogramPending)return plot.sceneHistogramData;
+      if(plot._skipHistogramRequestOnce){plot._skipHistogramRequestOnce=false;return plot.sceneHistogramData;}
       if(plot.sceneHistogramPending?.stamp!==stamp){
         plot.sceneHistogramPending?.owner?.abort();
         const request={stamp,context:{...context},owner:new AbortController()};plot.sceneHistogramPending=request;
@@ -3504,17 +3616,27 @@
           plot.sceneHistogramPending=null;plot.svg.dataset.histogramPending='false';
           // A removed node may return later. Do not leave a permanently pending stamp.
           if(!plot.svg.isConnected)return;
-          const currentToken=this.controller.getCurveHistogramVersion();
+          const currentToken=this.controller.getCurveHistogramVersion(plot.key);
           if(!this.controller.hasSelection() || currentToken!==token || !this.sameCurveHistogramContext(request.context,this.curveHistogramContext(plot.key,currentToken))){this.drawPlot(plot);return;}
-          plot.sceneHistogramSettled=stamp;
           if(!error && (!result?.bins || result.bins.length<2 || result.bins.length>2048 || !Array.from(result.bins).every(v=>Number.isFinite(v)&&v>=0)))error=new Error(t('curves.histogram.error', null, '히스토그램 계산 결과를 사용할 수 없습니다.'));
+          let skipOnce=false;
           if(error){
+            // M-13: Never mark superseded/aborted requests as settled so subsequent redraws always retry cleanly.
+            if(error.name!=='AbortError')plot.sceneHistogramSettled=stamp;
+            else skipOnce=true;
             this.curveHistogramState(plot,(error.name==='AbortError'?'aborted-':'error-')+suffix(),error);
           }else{
+            plot.sceneHistogramSettled=stamp;
             plot.sceneHistogramData=result;plot.sceneHistogramStamp=stamp;
             plot.svg.dataset.histogramDataStamp=stamp;this.curveHistogramState(plot,'ready');
           }
-          this.drawPlot(plot);
+          if(skipOnce){
+            // S2-P2-NEW-01: Scope retry suppression strictly to this immediate redraw so analysisPending/early returns never leak the flag.
+            plot._skipHistogramRequestOnce=true;
+            try{this.drawPlot(plot);}finally{plot._skipHistogramRequestOnce=false;}
+          }else{
+            this.drawPlot(plot);
+          }
         };
         try{Promise.resolve((this.controller.getCurveHistogram||this.controller.getSceneCurveHistogram)(plot.key,resolution,request.owner.signal)).then(result=>finish(result),error=>finish(null,error));}
         catch(error){finish(null,error);}
@@ -3628,12 +3750,11 @@
         }).join('');
         return `<path class="curve-warp-overlay" ${domain.tone?`clip-path="url(#${plot.clipId})"`:''} d="${wPath}" fill="none" stroke="#9ec5ff" stroke-opacity="0.75" stroke-width="1.2" stroke-dasharray="3 2" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
       })() : '';
-      const advancedTitle = advancedCurve ? (key[0]==='h'?t('curves.hue.label', null, 'Oklab hue · 0–360°'):key==='ls'?'Oklab xL · 18% ≈ .5':t('curves.chroma.label', null, 'Oklab xS · chroma selection')) : '';
       const axisLabels=domain.tone?`<text x="${width-pad}" y="${height-1}" text-anchor="end" fill="#aaa" font-size="9">${escapeUI(t('curves.input.label', { maximum: Number(domain.linearMaximum.toPrecision(4)) }, '입력 {maximum}'))}</text><text x="${pad}" y="${height-1}" fill="#aaa" font-size="9">${escapeUI(t('curves.output.label', null, '0 · 출력 ↑'))}</text>`:'';
       const histogramState=svg.dataset.histogramState||'',retained=histogramState.endsWith('-retained');
       const histogramStatus=(histogramState.startsWith('pending-')||histogramState.startsWith('error-')||histogramState.startsWith('aborted-'))
         ? `<text class="curve-histogram-status" pointer-events="none" x="${pad}" y="${pad+21}" fill="#ddd" font-size="9">${histogramState.startsWith('pending-')?escapeUI(t('curves.histogram.pending', null, '계산 중')):histogramState.startsWith('aborted-')?escapeUI(t('curves.histogram.cancelled', null, '계산 취소')):escapeUI(t('curves.histogram.failed', null, '계산 실패'))}${retained?escapeUI(t('curves.histogram.previous', null, ' · 이전 분포 표시')):''}</text>`:'';
-      svg.innerHTML = (domain.tone?`<title>${escapeUI(t('curves.domain.title', { count: points.length-visible.length }, '선형 DWG 값을 DI 간격으로 표시합니다. 커브 입력과 출력은 같은 범위이며 배경 높이는 표본 밀도입니다. 표시 영역 밖 제어점 {count}개를 유지합니다. 보기 → HDR 설정에서 범위를 확인할 수 있습니다.'))}</title>`:(advancedTitle?`<title>${escapeUI(advancedTitle)}</title>`:''))+`<defs><clipPath id="${plot.clipId}"><rect x="${pad}" y="${pad}" width="${width-2*pad}" height="${height-2*pad}"/></clipPath></defs>`+curveBackground + distribution + skinGuideMarkup + neutralLineMarkup + (scene&&!advancedCurve?`<text x="${pad}" y="${pad+9}" fill="#aaa" font-size="9">${escapeUI(root.SceneCurveAxis.label(key,domain)+outside)}</text>`:'') +
+      svg.innerHTML = `<defs><clipPath id="${plot.clipId}"><rect x="${pad}" y="${pad}" width="${width-2*pad}" height="${height-2*pad}"/></clipPath></defs>`+curveBackground + distribution + skinGuideMarkup + neutralLineMarkup + (scene&&!advancedCurve?`<text x="${pad}" y="${pad+9}" fill="#aaa" font-size="9">${escapeUI(root.SceneCurveAxis.label(key,domain)+outside)}</text>`:'') +
         (axis?[]:[1, 2, 3]).map(i => `<path d="M${pad + i / 4 * (width - 2 * pad)} ${pad}V${height - pad}M${pad} ${pad + i / 4 * (height - 2 * pad)}H${width - pad}" fill="none" stroke="${curveBackground ? '#aaa' : '#383838'}" stroke-opacity="${curveBackground ? .24 : 1}" stroke-width=".6"/>`).join('') +
         warpOverlayMarkup +
         `<path class="curve-line" ${domain.tone?`clip-path="url(#${plot.clipId})"`:''} d="${path}" fill="none" stroke="${colors[key] || '#ddd'}" stroke-width="${plot.wide ? 1.8 : 1.4}" vector-effect="non-scaling-stroke"/>` +

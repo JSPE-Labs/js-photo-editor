@@ -4,7 +4,8 @@ import path from 'node:path';
 export const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 export const desktopRuntimeFiles=['desktop-nr-client.mjs','desktop-adapter.js','desktop-titlebar.mjs','desktop-titlebar.css','desktop-tool.html','desktop-tool.css','desktop-tools.mjs','desktop-geometry.mjs','desktop-display-diagnostic.mjs','desktop-hdr-trial.mjs','desktop-gpu-probe.html','desktop-gpu-probe.mjs','desktop-gpu-probe-worker.mjs','desktop-gpu-probe-support.mjs','desktop-gpu-probe.wasm','desktop-web-nr.mjs','desktop-web-host-check.html','desktop-web-host-check.mjs','desktop-web-host-check-worker.mjs'];
 export const desktopRuntimeDependencies=Object.freeze({
-  'index.html':['i18n.js', 'execution-coordinator.js', 'command-palette.js', 'drag-snap-helper.js', 'locales/ko.json', 'locales/en.json', 'locales/ja.json', 'ai-runtime.js', 'ai-model-manifest.js', 'ai-culling.js', 'ai-mask.js', 'ai-healing.js', 'ai-upscale.js', 'ai-ort-loader.js', 'ai-workspace-ui.js', 'advanced-ui.js', 'app-shell.js', 'filmstrip-actions.js', 'live-view-actions.js', 'panel-windows.js', 'ainr-compare-view.js', 'photo-markings.css'],
+  'index.html':['i18n.js', 'execution-coordinator.js', 'command-palette.js', 'drag-snap-helper.js', 'scene-gpu-analysis.js', 'locales/ko.json', 'locales/en.json', 'locales/ja.json', 'ai-runtime.js', 'ai-model-manifest.js', 'ai-culling.js', 'ai-mask.js', 'ai-healing.js', 'ai-upscale.js', 'ai-ort-loader.js', 'ai-workspace-ui.js', 'advanced-ui.js', 'app-shell.js', 'filmstrip-actions.js', 'live-view-actions.js', 'panel-windows.js', 'ainr-compare-view.js', 'photo-markings.css'],
+  'scene-gpu.js':['scene-gpu-analysis.js'],
   'ai-ort-loader.js':['vendor/onnxruntime-web/ort.webgpu.min.mjs','vendor/onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs'],
   'scene-color.js':['scene-film.js','scene-effects.js','scene-optics.js'],
   'scene-optics.js':['lensfun-db.json','lensfun-LICENSE.txt'],

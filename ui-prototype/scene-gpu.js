@@ -270,6 +270,10 @@
       // A detail request must not invalidate the fit awaiting its analysis.
       // Active lanes and connected display surfaces are never evicted here.
       const uses=[...this.uses];
+      if(this.analysisOkDataBuf&&!uses.some(u=>u.analysis)){
+        this.retire([this.analysisOkDataBuf]);
+        this.analysisOkDataBuf=null;
+      }
       if(this.readStagingPool.length){
         const keep=[],evict=[];
         for(const entry of this.readStagingPool){
@@ -277,6 +281,9 @@
         }
         this.readStagingPool=keep;
         if(evict.length){this.retire(evict);this.memoryStats.evictions++;}
+      }
+      if(this.slots.has('curve-input')&&!uses.some(u=>u.slot==='curve-input')){
+        this.releaseSlot('curve-input');this.memoryStats.evictions++;
       }
       if(slot==='fit'&&this.slots.has('detail')&&!uses.some(u=>u.slot==='detail')){
         this.releaseSlot('detail');this.memoryStats.evictions++;
@@ -651,7 +658,13 @@
         state={frame,identity,description,source,inputStorage:policy.inputStorage,storagePolicy:storage,resources,allocate,
           scratch:{f16:[],f32:[]},overlayScratch:{f16:[],f32:[]},params:[],curveBuffers:[],curveKeys:[],
           colorBuffers:[],colorKeys:[],display:uniform(112),analysis:uniform(112)};
-        if(frame.colorContract.storage===policy.inputStorage)this.device.queue.writeBuffer(source,0,frame.data);
+        const fitSource=slot==='curve-input'?this.slots.get('fit'):null;
+        if(fitSource&&fitSource.frame===frame&&fitSource.inputStorage===policy.inputStorage&&W.matchesFrame(fitSource.identity,frame)&&this.buffers.has(fitSource.source)){
+          const encoder=this.device.createCommandEncoder();
+          encoder.copyBufferToBuffer(fitSource.source,0,source,0,source.size);
+          this.device.queue.submit([encoder.finish()]);
+          this.stats.submissions++;
+        }else if(frame.colorContract.storage===policy.inputStorage)this.device.queue.writeBuffer(source,0,frame.data);
         else{
           temporary=this.buffer(frame.data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);
           this.device.queue.writeBuffer(temporary,0,frame.data);this.parameters(params,count,1);
@@ -1131,6 +1144,10 @@
     release(){
       for(const state of this.slots.values())this.retire(state.resources);
       this.slots.clear();
+      if(this.analysisOkDataBuf){
+        this.retire([this.analysisOkDataBuf]);
+        this.analysisOkDataBuf=null;
+      }
       if(this.readStagingPool.length){
         const list=this.readStagingPool.map(e=>e.buffer);
         this.readStagingPool=[];
@@ -1147,8 +1164,9 @@
       for(const canvas of this.surfaceSizes.keys())this.releaseSurface(canvas);
       for(const b of this.buffers)b.destroy();
       this.buffers.clear();this.hostLeases.clear();this.uses.clear();
-      this.bindGroups.clear();this.bufferBindGroups.clear();this.readStagingPool=[];
+      this.bindGroups.clear();this.bufferBindGroups.clear();this.readStagingPool=[];this.analysisOkDataBuf=null;
     }
   }
   root.SceneGpu=SceneGpu;
+  if(root.SceneGpuAnalysis?.install)root.SceneGpuAnalysis.install(SceneGpu);
 })(globalThis);
