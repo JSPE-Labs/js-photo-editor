@@ -228,14 +228,14 @@
     }
     if(sumK==0.0){return lab;}
     let scaleW=okDiv(G,max(1.0,sumK));
-    let theta=clamp(sumH*scaleW,-0.5,0.5);
-    let sigma=clamp(sumS*scaleW,-2.0,2.0);
+    let theta=clamp(sumH*scaleW,-1.0,1.0);
+    let sigma=clamp(sumS*scaleW,-8.0,3.0);
     let e=clamp(sumL*scaleW,-6.0,6.0);
     let e6=okDiv(e,6.0);
     let psi=clamp((e6*e6)*okSmooth(0.25,0.75,xS),0.0,1.0);
     let e3=okDiv(e,3.0);
     let lGain=clamp(cvExp2(e3).x,0.25,4.0);
-    let cGain=clamp(cvExp2((e3+sigma)-psi).x,0.03125,16.0);
+    let cGain=clamp(cvExp2((e3+sigma)-psi).x,0.00390625,16.0);
     let Lout=lab.x*lGain;
     var ab:vec2f;
     if(theta==0.0){

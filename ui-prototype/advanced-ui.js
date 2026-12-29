@@ -146,14 +146,45 @@
       dirty=true;
       if(raf==null)raf=owner.requestAnimationFrame(paint);
     }
-    bindPointer(disk,enabled,()=>{
+    bindPointer(disk,enabled,downEvent=>{
       active=true;lastFields=-Infinity;watch();
+      let snap2D=null,prevRawX=0,prevRawY=0,prevWidth=0,downHandled=false;
+      const helper=root.DragSnapHelper;
+      const captureR=helper?.DEFAULTS?.captureRadius??4;
       return event=>{
         if(owner!==disk.ownerDocument.defaultView)watch();
         bounds ||= disk.getBoundingClientRect();
         if(!bounds.width||!bounds.height)return;
-        const dx=event.clientX-bounds.left-bounds.width/2,dy=event.clientY-bounds.top-bounds.height/2;
-        Promise.resolve(edit(dx,dy,Math.hypot(dx,dy),bounds.width)).then(queue);
+        const maxRadius=bounds.width*0.45;
+        const rawX=event.clientX-bounds.left-bounds.width/2,rawY=event.clientY-bounds.top-bounds.height/2;
+        const ts=Number.isFinite(event.timeStamp)&&event.timeStamp>0?event.timeStamp:(owner?.performance?.now?.()??performance.now());
+        if(!downHandled||event===downEvent){
+          downHandled=true;prevWidth=bounds.width;
+          const initDist=Math.hypot(rawX,rawY);
+          const initX=initDist<=captureR?0:rawX,initY=initDist<=captureR?0:rawY;
+          prevRawX=initX;prevRawY=initY;
+          if(helper?.createZeroSnap2D){
+            snap2D=helper.createZeroSnap2D({initialX:initX,initialY:initY,maxRadius,timestamp:ts});
+            Promise.resolve(edit(snap2D.x,snap2D.y,Math.hypot(snap2D.x,snap2D.y),bounds.width)).then(queue);
+          }else{
+            Promise.resolve(edit(initX,initY,Math.hypot(initX,initY),bounds.width)).then(queue);
+          }
+          return;
+        }
+        if(prevWidth>0&&bounds.width!==prevWidth){
+          const scale=bounds.width/prevWidth;
+          prevRawX*=scale;prevRawY*=scale;
+          snap2D?.rebaseRadius?.(maxRadius,scale);
+          prevWidth=bounds.width;
+        }
+        const ddx=rawX-prevRawX,ddy=rawY-prevRawY;
+        prevRawX=rawX;prevRawY=rawY;
+        if(snap2D){
+          const out=snap2D.step(ddx,ddy,ts);
+          Promise.resolve(edit(out.x,out.y,Math.hypot(out.x,out.y),bounds.width)).then(queue);
+        }else{
+          Promise.resolve(edit(rawX,rawY,Math.hypot(rawX,rawY),bounds.width)).then(queue);
+        }
       };
     },()=>{active=false;disconnect();flush();});
   }
@@ -2302,14 +2333,30 @@
           const key = `wave:${columns}:${levels}:${scale}`+`:${card.dataset.mode}:${gain}`;
           this.rememberAnalysis(key, {kind:'wave',columns,levels,scale,mode:card.dataset.mode,gain});
           if(planOnly)continue;
-          const wave = cached(key, scanned => {
+          const st = this.scopeInteraction.get(canvas);
+          const owner = this.controller.getEditingKey?.() ?? null;
+          const waveHdr = Boolean(this.frame?.sceneAnalysis);
+          let wave = cached(key, scanned => {
             const wave = scanned||E.waveform(this.frame, columns, levels, scale);
             wave.density = Object.fromEntries(Object.entries(wave.channels).map(([key, values]) => [key,E.scopeDensity(values,columns,levels,referenceWidth,referenceHeight,true)]));
             return wave;
           });
+          if (wave) {
+            if (st) st.lastWaveFallback = { owner, scale, mode: card.dataset.mode, hdr: waveHdr, wave };
+          } else if (this.frame?.gpuOnly && st?.lastWaveFallback && st.lastWaveFallback.owner === owner && st.lastWaveFallback.scale === scale && st.lastWaveFallback.mode === card.dataset.mode && st.lastWaveFallback.hdr === waveHdr) {
+            wave = st.lastWaveFallback.wave;
+            startDrawing();
+          }
           if(!wave)continue;
           const sourceLevels=this.sourceLevels();
-          const units = wave.analysisAxis?'linear-dwg-di':card.dataset.units||'percent', ticks = wave.analysisAxis?[0,.18,1,10,wave.analysisAxis.max].filter((v,i,a)=>v<=wave.analysisAxis.max&&a.indexOf(v)===i).map(v=>({value:Number(v.toPrecision(3)),normalized:root.SceneCurves.encode(v)/wave.analysisAxis.encodedMax})):E.waveformTicks(units,sourceLevels.maximum);
+          const requestedUnits = card.dataset.units || 'percent';
+          const useHdrLinear = Boolean(wave.analysisAxis && requestedUnits === 'data');
+          const units = useHdrLinear ? 'linear-dwg-di' : requestedUnits;
+          const ticks = useHdrLinear
+            ? [0, .18, 1, 4, 16, wave.analysisAxis.max]
+                .filter((v, i, a) => v <= wave.analysisAxis.max && a.indexOf(v) === i)
+                .map(v => ({ value: Number(v.toPrecision(3)), normalized: root.SceneCurves.encode(v) / wave.analysisAxis.encodedMax }))
+            : E.waveformTicks(requestedUnits, sourceLevels.maximum);
           const isParade = card.dataset.mode === 'parade';
           context.globalCompositeOperation = 'lighter';
           const channels = isParade ? ['r', 'g', 'b'] : card.dataset.mode === 'luma' ? ['white'] : card.dataset.mode === 'rgb' ? ['r', 'g', 'b'] : ['r', 'g', 'b', 'white'];
@@ -2393,17 +2440,17 @@
               context.fillText(lbl, tx, ty);
             }
           }
-          const st = this.scopeInteraction.get(canvas);
           if (st) {
             st.lastWave = wave;
             st.lastLayout = { left: plotLeft, width: plotWidth, height: plotHeight, bottom: plotBottom, top: plotBottom - plotHeight, w, h, scale };
             this.drawWaveformOverlay(context, canvas, card, st);
+            this.drawScopeGestureHint(context, canvas, st, 'waveform', w, h);
           }
           context.fillStyle='#aaa';context.font='9px system-ui';
           let previous=-Infinity;
-          for(const tick of [...ticks].sort((a,b)=>b.normalized-a.normalized)){
+          for(const tick of (useHdrLinear?[...ticks].sort((a,b)=>b.normalized-a.normalized):ticks)){
             const y=plotBottom-E.scopeScale(tick.normalized,scale)*plotHeight+3;
-            if(wave.analysisAxis&&y-previous<11)continue;
+            if(useHdrLinear&&y-previous<11)continue;
             context.fillText(String(tick.value),2,y);
             previous=y;
           }
@@ -2418,7 +2465,7 @@
           canvas.dataset.axisUnit = units; canvas.dataset.axisMaximum = String(ticks.at(-1).value);
           canvas.dataset.sourceBitDepth = sourceLevels.bitDepth===null?'':String(sourceLevels.bitDepth);
           canvas.dataset.analysisBitDepth = String(wave.bitDepth);
-          canvas.removeAttribute('title');
+          canvas.removeAttribute?.('title');
           if(wave.analysisAxis){context.fillText(t('scopes.outside.label', { below: wave.outside.below, above: wave.outside.above }, 'DWG · DI · 밖 ↓{below} ↑{above}'),plotLeft,9);}
           canvas.dataset.analysisWidth = String(wave.width); canvas.dataset.analysisHeight = String(wave.height);
         } else {
@@ -2431,17 +2478,28 @@
           this.rememberAnalysis(vecKey, {kind:'vector',resolution,scale,space:vectorSpace});
           if(planOnly)continue;
           this.syncVectorPinBar(card);
-          const vector = cached(vecKey, scanned => {
+          const st = this.scopeInteraction.get(canvas);
+          const owner = this.controller.getEditingKey?.() ?? null;
+          const vectorHdr = this.frame?.sceneAnalysis;
+          const vectorHdrKey = JSON.stringify([Boolean(vectorHdr), vectorHdr?.maximum ?? null, vectorHdr?.hdrMaxMultiplier ?? null]);
+          let vector = cached(vecKey, scanned => {
             const vector=scanned||E.vectorscope(this.frame,resolution,scale,{space:vectorSpace});
             const density=Object.fromEntries(['r','g','b'].map(key=>[key,E.scopeDensity(vector.colorSums[key],resolution,resolution,256,256)]));
             vector.raster=scopeRaster(resolution,resolution,pixels=>{for(let i=0;i<resolution*resolution;i++){pixels[i*4]=density.r[i]*.08;pixels[i*4+1]=density.g[i]*.08;pixels[i*4+2]=density.b[i]*.08;pixels[i*4+3]=255;}});
             return vector;
           });
+          if (vector) {
+            if (st) st.lastVectorFallback = { owner, scale, space: vectorSpace, hdrKey: vectorHdrKey, vector };
+          } else if (this.frame?.gpuOnly && st?.lastVectorFallback && st.lastVectorFallback.owner === owner && st.lastVectorFallback.scale === scale && st.lastVectorFallback.space === vectorSpace && st.lastVectorFallback.hdrKey === vectorHdrKey) {
+            vector = st.lastVectorFallback.vector;
+            startDrawing();
+          } else if (st?.lastVectorFallback && st.lastVectorFallback.hdrKey !== vectorHdrKey) {
+            st.lastVectorFallback = null;
+          }
           if(!vector)continue;
           const isOklabVector = Boolean(vector.analysisAxis?.space === 'oklab' || vector.analysisAxis);
           const isHdrVector = Boolean(vector.analysisAxis && vector.analysisAxis.hdr !== false && this.frame.sceneAnalysis);
           const geom = { cx, cy, radius, magnification, scale, dpr, w, h, hdr: isHdrVector, oklab: isOklabVector };
-          const st = this.scopeInteraction.get(canvas);
           if (st) st.lastVectorGeom = geom;
           const labels = ['R', 'Y', 'G', 'C', 'B', 'M'];
           labels.forEach((label, i) => { const rgb=[[1,0,0],[1,1,0],[0,1,0],[0,1,1],[0,0,1],[1,0,1]][i],hue=isOklabVector?root.SceneColor.oklab.inputCoordinates(root.SceneColor.transform(rgb,root.SceneColor.matrix('srgb','dwg'))).h*360:i*60,direction = E.hueDirection(hue); context.fillStyle = ['#ce6666','#c9be6a','#71b779','#68b8c1','#778fca','#b77db5'][i]; context.font = '10px system-ui'; context.fillText(label, cx + direction.x * (radius + 8) - 3, cy + direction.y * (radius + 8) + 3); });
@@ -2453,8 +2511,9 @@
           context.save();
           context.beginPath(); context.arc(cx, cy, radius, 0, Math.PI * 2); context.clip();
           const activePin = this.getActiveVectorPin();
+          const vectorBoosted = Boolean(st?.drag?.kind === 'vector-pin' || (st?.rangeHighlightUntil > performance.now()));
           if (activePin && this.controller.isScene?.()) {
-            const gradCanvas = this.getVectorPinGradient(activePin, geom);
+            const gradCanvas = this.getVectorPinGradient(activePin, geom, vectorBoosted);
             if (gradCanvas) {
               context.globalCompositeOperation = 'source-over';
               context.drawImage(gradCanvas, cx - radius, cy - radius, radius * 2, radius * 2);
@@ -2492,13 +2551,14 @@
           };
           if (centerMode === 'mean' || centerMode === 'both') marker(centers.mean, false);
           if (centerMode === 'weighted' || centerMode === 'both') marker(centers.weighted, true);
-          if (this.controller.isScene?.()) this.drawVectorPins(context, geom);
+          if (this.controller.isScene?.()) this.drawVectorPins(context, geom, vectorBoosted);
           context.restore();
+          if (st) this.drawScopeGestureHint(context, canvas, st, 'vectorscope', w, h);
           this.syncVectorPinBar(card);
           canvas.dataset.magnification = String(magnification);
           canvas.dataset.densityReferenceWidth = canvas.dataset.densityReferenceHeight = '256';
           canvas.setAttribute('aria-label', isHdrVector ? t('scopes.hdrVector.aria', { magnification }, 'HDR Oklab 색조와 xS 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대') : isOklabVector ? t('scopes.sdrOklabVector.aria', { magnification }, 'SDR Oklab 색조와 xS 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대') : t('scopes.sdrVector.aria', { magnification }, 'SDR 색조와 RGB 크로마 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대'));
-          canvas.removeAttribute('title');
+          canvas.removeAttribute?.('title');
           if (isOklabVector) { context.fillStyle='#aaa'; context.fillText(vector.analysisAxis?.label || (isHdrVector ? 'HDR · Oklab H / xS' : 'SDR · Oklab H / xS'), 8, 11); }
           canvas.dataset.colorMode = 'source-rgb-additive'; canvas.dataset.contourCount = String(outlineVisible ? contours.length : 0); canvas.dataset.availableContourCount = String(contours.length); canvas.dataset.outlineVisible = String(outlineVisible);
           canvas.dataset.centroidMode = centerMode; canvas.dataset.centroidCount = String(markerCount); canvas.dataset.centroidWeighting = centers.weighting;
@@ -2536,9 +2596,9 @@
       const sDest = Math.max(eps, Math.min(1 - eps, invLogit2(logit2(s0) + (pin.dS || 0))));
       return { h: hDest, s: sDest };
     }
-    getVectorPinGradient(pin, geom) {
+    getVectorPinGradient(pin, geom, boosted = false) {
       const beta = pin.beta ?? (1 / 12), gamma = pin.gamma ?? 0.22;
-      const key = `${pin.h.toFixed(5)}:${pin.s.toFixed(5)}:${beta.toFixed(5)}:${gamma.toFixed(5)}:${geom.scale}:${geom.magnification}`;
+      const key = `${pin.h.toFixed(5)}:${pin.s.toFixed(5)}:${beta.toFixed(5)}:${gamma.toFixed(5)}:${geom.scale}:${geom.magnification}:${boosted ? 1 : 0}`;
       if (this.vectorGradCache.has(key)) {
         const hit = this.vectorGradCache.get(key);
         this.vectorGradCache.delete(key);
@@ -2550,10 +2610,7 @@
       canvas.width = size; canvas.height = size;
       const ctx = canvas.getContext('2d');
       const img = ctx.createImageData(size, size);
-      const profile = { gamut: 'srgb', transfer: 'srgb', white: 'D65', reference: 'display-relative' };
-      const oklab = root.SceneColor?.oklab, lut = root.SceneColor?.lut;
-      if (!oklab || !lut) return null;
-      const L = 0.68;
+      const peakAlpha = boosted ? 0.72 : 0.52;
       for (let iy = 0; iy < size; iy++) {
         const v = (iy + 0.5) / half - 1;
         for (let ix = 0; ix < size; ix++) {
@@ -2568,14 +2625,11 @@
           const qh = 1 - th * th, qs = 1 - ts * ts;
           const K = (qh * qh) * (qs * qs);
           if (K <= 1e-4) continue;
-          const C = 0.25 * L * xS / Math.max(0.18, 1 - xS);
-          const rad = h * Math.PI * 2;
-          const rgb = lut.fromDwg(oklab.fromLab([L, C * Math.cos(rad), C * Math.sin(rad)]), profile);
           const at = (iy * size + ix) * 4;
-          img.data[at] = Math.round(255 * Math.max(0, Math.min(1, rgb[0])));
-          img.data[at + 1] = Math.round(255 * Math.max(0, Math.min(1, rgb[1])));
-          img.data[at + 2] = Math.round(255 * Math.max(0, Math.min(1, rgb[2])));
-          img.data[at + 3] = Math.round(255 * 0.34 * K);
+          img.data[at] = 255;
+          img.data[at + 1] = 64;
+          img.data[at + 2] = 72;
+          img.data[at + 3] = Math.round(255 * Math.min(1, peakAlpha * Math.pow(K, 0.85)));
         }
       }
       ctx.putImageData(img, 0, 0);
@@ -2583,7 +2637,7 @@
       this.vectorGradCache.set(key, canvas);
       return canvas;
     }
-    drawVectorPins(context, geom) {
+    drawVectorPins(context, geom, boosted = false) {
       const nodes = this.controller.getSettings()?.vectorNodes || [];
       if (!nodes.length) return;
       const activeId = this.activeVectorNodeId;
@@ -2593,28 +2647,36 @@
         const sMin = Math.max(0, activePin.s - gamma), sMax = Math.min(1, activePin.s + gamma);
         const rMin = E.scopeScale(sMin, geom.scale) * geom.radius * geom.magnification;
         const rMax = E.scopeScale(sMax, geom.scale) * geom.radius * geom.magnification;
-        const hStart = activePin.h - beta, hEnd = activePin.h + beta;
-        const steps = 40;
         context.save();
         context.beginPath();
-        for (let i = 0; i <= steps; i++) {
-          const h = hStart + (hEnd - hStart) * (i / steps);
-          const dir = E.hueDirection(h * 360);
-          const x = geom.cx + dir.x * rMax, y = geom.cy + dir.y * rMax;
-          if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
-        }
-        if (rMin > 0.5) {
-          for (let i = steps; i >= 0; i--) {
-            const h = hStart + (hEnd - hStart) * (i / steps);
-            const dir = E.hueDirection(h * 360);
-            context.lineTo(geom.cx + dir.x * rMin, geom.cy + dir.y * rMin);
+        if (beta >= 0.5 - 1e-6) {
+          context.arc(geom.cx, geom.cy, rMax, 0, Math.PI * 2);
+          if (rMin > 0.5) {
+            context.moveTo(geom.cx + rMin, geom.cy);
+            context.arc(geom.cx, geom.cy, rMin, 0, Math.PI * 2);
           }
         } else {
-          context.lineTo(geom.cx, geom.cy);
+          const hStart = activePin.h - beta, hEnd = activePin.h + beta;
+          const steps = Math.max(40, Math.round(beta * 144));
+          for (let i = 0; i <= steps; i++) {
+            const h = hStart + (hEnd - hStart) * (i / steps);
+            const dir = E.hueDirection(h * 360);
+            const x = geom.cx + dir.x * rMax, y = geom.cy + dir.y * rMax;
+            if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
+          }
+          if (rMin > 0.5) {
+            for (let i = steps; i >= 0; i--) {
+              const h = hStart + (hEnd - hStart) * (i / steps);
+              const dir = E.hueDirection(h * 360);
+              context.lineTo(geom.cx + dir.x * rMin, geom.cy + dir.y * rMin);
+            }
+          } else {
+            context.lineTo(geom.cx, geom.cy);
+          }
+          context.closePath();
         }
-        context.closePath();
         context.setLineDash([3, 3]);
-        context.strokeStyle = 'rgba(235, 240, 248, 0.58)';
+        context.strokeStyle = boosted ? 'rgba(255, 118, 118, 0.85)' : 'rgba(255, 110, 110, 0.65)';
         context.lineWidth = 1;
         context.stroke();
         context.setLineDash([]);
@@ -2693,8 +2755,78 @@
       const hDeg = Math.round((pin.dH || 0) * 360);
       const sVal = Number((pin.dS || 0).toFixed(2));
       const lVal = Number((pin.dL || 0).toFixed(2));
+      const betaDeg = Math.round((pin.beta ?? (1 / 12)) * 360);
       const fmt = (v, unit = '') => `${v > 0 ? '+' : ''}${v}${unit}`;
-      bar.querySelector('.vector-pin-bar-values').textContent = `H ${fmt(hDeg, '°')} · S ${fmt(sVal)} · L ${fmt(lVal, ' EV')}`;
+      bar.querySelector('.vector-pin-bar-values').textContent = `H ${fmt(hDeg, '°')} · S ${fmt(sVal)} · L ${fmt(lVal, ' EV')} · ±${betaDeg}°`;
+    }
+    scheduleScopeOverlayClear(canvas, st) {
+      clearTimeout(st.overlayClearTimer);
+      st.overlayClearTimer = 0;
+      const now = performance.now();
+      let earliest = Infinity;
+      const consider = ts => {
+        if (Number.isFinite(ts) && ts > now && ts < earliest) earliest = ts;
+      };
+      consider(st.pivotIndicator?.expires);
+      consider(st.rangeHighlightUntil);
+      consider(st.gestureHintUntil);
+      if (!Number.isFinite(earliest)) {
+        st.overlayClearTarget = 0;
+        return;
+      }
+      st.overlayClearTarget = earliest;
+      const delay = Math.max(16, Math.ceil(earliest - now) + 24);
+      st.overlayClearTimer = setTimeout(() => {
+        st.overlayClearTimer = 0;
+        st.overlayClearTarget = 0;
+        if (this.frame && canvas.isConnected) this.drawScopes(this.frame.width, false, canvas);
+        if (canvas.isConnected) this.scheduleScopeOverlayClear(canvas, st);
+      }, delay);
+    }
+    triggerScopeGestureHint(canvas, st, now = performance.now()) {
+      st.gestureHintUntil = now + 1800;
+      this.scheduleScopeOverlayClear(canvas, st);
+    }
+    drawScopeGestureHint(context, canvas, st, scopeType, w, h) {
+      const visible = Boolean(
+        this.controller.isScene?.() &&
+        this.controller.hasSelection() &&
+        (st?.drag || (st?.gestureHintUntil > performance.now()))
+      );
+      canvas.dataset.gestureHintVisible = String(visible);
+      if (!visible) return;
+      const text = scopeType === 'vectorscope'
+        ? t('scopes.vector.gestureHint', null, '드래그: 색·채도 · 휠: 범위 · Alt+휠: 밝기')
+        : t('scopes.waveform.gestureHint', null, '드래그: 리프트 · 휠: 피벗 대비 · Shift: 미세');
+      context.save();
+      context.font = '9.5px system-ui, sans-serif';
+      const padX = 7, pillH = 17, margin = 6, r = 4;
+      const textW = Math.ceil(context.measureText(text).width);
+      const pillW = Math.min(Math.max(24, w - margin * 2), textW + padX * 2);
+      const x = Math.max(margin, w - pillW - margin);
+      const y = Math.max(margin, h - pillH - margin);
+      context.beginPath();
+      context.moveTo(x + r, y);
+      context.lineTo(x + pillW - r, y);
+      context.quadraticCurveTo(x + pillW, y, x + pillW, y + r);
+      context.lineTo(x + pillW, y + pillH - r);
+      context.quadraticCurveTo(x + pillW, y + pillH, x + pillW - r, y + pillH);
+      context.lineTo(x + r, y + pillH);
+      context.quadraticCurveTo(x, y + pillH, x, y + pillH - r);
+      context.lineTo(x, y + r);
+      context.quadraticCurveTo(x, y, x + r, y);
+      context.closePath();
+      context.fillStyle = 'rgba(16, 18, 22, 0.82)';
+      context.fill();
+      context.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+      context.lineWidth = 1;
+      context.stroke();
+      context.clip();
+      context.fillStyle = '#dde4ee';
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillText(text, x + pillW / 2, y + pillH / 2 + 0.5);
+      context.restore();
     }
     resetActiveVectorPin() {
       const id = this.activeVectorNodeId;
@@ -2825,7 +2957,7 @@
     bindScopeCanvas(card, canvas, scope) {
       const doc = canvas.ownerDocument;
       this.ensureScopeFocusGuards(doc);
-      const st = { hover: null, drag: null, pivotIndicator: null, lastWave: null, lastLayout: null, lastVectorGeom: null };
+      const st = { hover: null, drag: null, pivotIndicator: null, lastWave: null, lastLayout: null, lastVectorGeom: null, gestureHintUntil: 0, rangeHighlightUntil: 0, overlayClearTimer: 0, overlayClearTarget: 0 };
       this.scopeInteraction.set(canvas, st);
       const redrawThis = () => { if (this.frame && canvas.isConnected) this.drawScopes(this.frame.width, false, canvas); };
       canvas.addEventListener('focus', () => {
@@ -2835,6 +2967,11 @@
       canvas.addEventListener('blur', () => {
         delete canvas.dataset.wheelActive;
         st.pivotIndicator = null;
+        st.gestureHintUntil = 0;
+        st.rangeHighlightUntil = 0;
+        clearTimeout(st.overlayClearTimer);
+        st.overlayClearTimer = 0;
+        st.overlayClearTarget = 0;
         this.flushWheelGesture();
         redrawThis();
       });
@@ -3120,7 +3257,7 @@
           const qLin = this.invScopeScale(pt.yNorm, card.dataset.scale);
           const pivot = Q.waveformYToPivot(qLin, { hdr: !!st.lastWave?.analysisAxis, maxLinear: st.lastWave?.analysisAxis?.max || 1 });
           // Locked convention: Scroll Down (deltaY > 0) = Contrast UP, Scroll Up (deltaY < 0) = Contrast DOWN
-          const step = Math.sign(delta) * (event.shiftKey ? 32 : 160) / 1024;
+          const step = Math.sign(delta) * (event.shiftKey ? 16 : 64) / 1024;
           const curSettings = this.controller.getSettings();
           const beforeWarps = curSettings?.curveWarps || [];
           const beforePrefix = curSettings?.curveWarpPrefix || null;
@@ -3178,14 +3315,17 @@
           });
           const afterSettings = this.controller.getSettings();
           this.wheelCumulativeStateSig = JSON.stringify([afterSettings?.curveWarps || [], afterSettings?.curveWarpPrefix || null]);
+          const now = performance.now();
+          this.triggerScopeGestureHint(canvas, st, now);
           const sgn = shownA > 0 ? '+' : '';
           st.pivotIndicator = {
             y: pt.ly,
             ch: isParade ? target : null,
             p: activeP,
             label: `${isParade ? target.toUpperCase() + ' ' : ''}p ${activeP.toFixed(2)} · ${sgn}${Number(shownA.toFixed(3))}`,
-            expires: performance.now() + 900,
+            expires: now + 900,
           };
+          this.scheduleScopeOverlayClear(canvas, st);
           this.syncPivotContrastUI();
           for (const plot of this.plots) if (['master', 'r', 'g', 'b'].includes(plot.key)) this.drawPlot(plot);
           redrawThis();
@@ -3306,6 +3446,7 @@
           let prevLogitS = logitFromScreen(virtX, virtY, geom);
           let prevClientX = event.clientX, prevClientY = event.clientY;
           let curDH = pin.dH || 0, curDS = pin.dS || 0;
+          let crossedCenter = false;
           let finished = false, mutated = created;
           let dragRevision = ++this.scopeEditRevision;
           st.drag = { kind: 'vector-pin', pinId, pointerId: event.pointerId };
@@ -3334,28 +3475,49 @@
             virtY += dy;
             const targetVec = this.screenToVector(virtX, virtY, curGeom);
             // M-04: Accumulate radial dS incrementally from previous projected logit coordinate
-            // so upper-boundary pins (s = 1023/1024, dS = +1) never collapse dS on tangential drag!
+            // so upper-boundary pins (s = 1023/1024, dS = +2.5) never collapse dS on tangential drag!
             const nextLogitS = logit2(Math.max(eps, Math.min(1 - eps, targetVec.xS)));
             const rawDS = curDS + (nextLogitS - prevLogitS);
-            const nextDS = Math.max(-1, Math.min(1, rawDS));
-            const clampedDS = nextDS !== rawDS;
+            const nextDS = Math.max(-4, Math.min(2.5, rawDS));
+            const clampedUpperDS = rawDS > 2.5;
+            const clampedLowerDS = rawDS < -4;
             let nextDH = curDH;
             let clampedDH = false;
-            if (targetVec.xS >= 0.04) {
-              let diffH = targetVec.h - (pin.h + curDH);
-              diffH = ((diffH % 1) + 1.5) % 1 - 0.5;
-              const rawDH = curDH + diffH;
-              nextDH = Math.max(-0.25, Math.min(0.25, rawDH));
-              clampedDH = nextDH !== rawDH;
+            if (targetVec.xS < 0.04) {
+              crossedCenter = true;
+            } else {
+              const rawDiff = targetVec.h - (pin.h + curDH);
+              let diffH = ((rawDiff % 1) + 1.5) % 1 - 0.5;
+              if (Math.abs(Math.abs(diffH) - 0.5) < 1e-6) {
+                const posDH = curDH + 0.5;
+                const negDH = curDH - 0.5;
+                const posIn = posDH >= -0.5 - 1e-9 && posDH <= 0.5 + 1e-9;
+                const negIn = negDH >= -0.5 - 1e-9 && negDH <= 0.5 + 1e-9;
+                if (posIn && !negIn) diffH = 0.5;
+                else if (negIn && !posIn) diffH = -0.5;
+                else diffH = Math.abs(posDH) < Math.abs(negDH) ? 0.5 : -0.5;
+              }
+              let rawDH = curDH + diffH;
+              if ((rawDH < -0.5 || rawDH > 0.5) && (crossedCenter || Math.abs(diffH) > 0.45)) {
+                const altDH = rawDH + (diffH < 0 ? 1 : -1);
+                if (altDH >= -0.5 - 1e-9 && altDH <= 0.5 + 1e-9) rawDH = altDH;
+              }
+              crossedCenter = false;
+              nextDH = Math.max(-0.5, Math.min(0.5, rawDH));
+              clampedDH = Math.abs(nextDH - rawDH) > 1e-9;
             }
-            // M-19: Always rebase virtual coordinates on saturation/hue clamp or radius overflow,
-            // including inside the < 0.04 deadzone, while keeping frozen hue nextDH intact.
-            if (clampedDS || clampedDH || targetVec.dist > curGeom.radius * curGeom.magnification) {
+            // M-19 + smooth origin crossing: rebase virtual coordinates on upper saturation clamp,
+            // hue ±180° clamp, or outer radius overflow; on lower saturation floor (-4), let virt
+            // pass freely through the center disc toward the opposite hue while anchoring prevLogitS.
+            if (clampedUpperDS || clampedDH || targetVec.dist > curGeom.radius * curGeom.magnification) {
               const clampedDest = this.vectorDestination({ ...pin, dH: nextDH, dS: nextDS });
               const clampedDp = this.vectorToScreen(clampedDest.h, clampedDest.s, curGeom);
               virtX = clampedDp.x;
               virtY = clampedDp.y;
               prevLogitS = logitFromScreen(virtX, virtY, curGeom);
+            } else if (clampedLowerDS) {
+              const floorDest = this.vectorDestination({ ...pin, dH: nextDH, dS: nextDS });
+              prevLogitS = logit2(Math.max(eps, Math.min(1 - eps, floorDest.s)));
             } else {
               prevLogitS = nextLogitS;
             }
@@ -3410,27 +3572,51 @@
           doc.addEventListener('keydown', onKey, true);
         });
         canvas.addEventListener('wheel', event => {
-          if (canvas !== doc.activeElement || event.ctrlKey || event.metaKey || event.altKey) return;
+          if (canvas !== doc.activeElement || event.ctrlKey || event.metaKey) return;
           const delta = event.deltaY;
           if (!delta) return;
           if (this.hasActiveScopeDrag() || !this.controller.isScene?.() || !this.controller.hasSelection()) return;
           const pin = this.getActiveVectorPin();
           if (!pin) return;
           const rect = canvas.getBoundingClientRect();
-          const vec = this.screenToVector(event.clientX - rect.left, event.clientY - rect.top, getGeom());
+          const vec = this.screenToVector(event.clientX - rect.left, event.clientY - rect.top, getGeom(rect));
           if (!vec.inside) return;
           event.preventDefault();
           event.stopPropagation();
-          // Locked convention: Scroll Up (deltaY < 0) = Lightness UP, Scroll Down (deltaY > 0) = Lightness DOWN
-          const step = -Math.sign(delta) * (event.shiftKey ? 0.0375 : 0.15);
-          const nextDL = Number(Math.max(-3, Math.min(3, (pin.dL || 0) + step)).toFixed(4));
-          if (nextDL === (pin.dL || 0)) return;
-          const gesture = this.wheelGestureFor('vector-dL', pin.id, canvas);
+          const now = performance.now();
+          this.triggerScopeGestureHint(canvas, st, now);
+          if (event.altKey) {
+            // Alt + Scroll: Lightness dL (Scroll Up deltaY < 0 = brighter, Scroll Down deltaY > 0 = darker)
+            const step = -Math.sign(delta) * (event.shiftKey ? 0.0375 : 0.15);
+            const nextDL = Number(Math.max(-3, Math.min(3, (pin.dL || 0) + step)).toFixed(4));
+            if (nextDL === (pin.dL || 0)) { redrawThis(); return; }
+            const gesture = this.wheelGestureFor('vector-dL', pin.id, canvas);
+            this.scopeEditRevision++;
+            this.controller.edit(s => {
+              const target = s.vectorNodes?.find(n => n.id === pin.id);
+              if (target) target.dL = nextDL;
+            }, { label: t('scopes.vector.pinLightnessHistory', null, '벡터스코프 핀 명도'), gesture });
+            redrawThis();
+            return;
+          }
+          // Default Scroll (!event.altKey): Influence Range (beta & gamma proportionally)
+          // Scroll Up (deltaY < 0) = Widen range, Scroll Down (deltaY > 0) = Narrow range
+          const stepFactor = event.shiftKey ? 1.04 : 1.15;
+          const factor = delta < 0 ? stepFactor : 1 / stepFactor;
+          const curBeta = pin.beta ?? (1 / 12);
+          const curGamma = pin.gamma ?? 0.22;
+          const round4 = v => Math.round(v * 10000) / 10000;
+          const nextBeta = Math.max(1 / 36, Math.min(0.5, round4(curBeta * factor)));
+          const nextGamma = Math.max(0.06, Math.min(0.85, round4(curGamma * factor)));
+          st.rangeHighlightUntil = now + 1800;
+          this.scheduleScopeOverlayClear(canvas, st);
+          if (nextBeta === curBeta && nextGamma === curGamma) { redrawThis(); return; }
+          const gesture = this.wheelGestureFor('vector-range', pin.id, canvas);
           this.scopeEditRevision++;
           this.controller.edit(s => {
             const target = s.vectorNodes?.find(n => n.id === pin.id);
-            if (target) target.dL = nextDL;
-          }, { label: t('scopes.vector.pinLightnessHistory', null, '벡터스코프 핀 명도'), gesture });
+            if (target) { target.beta = nextBeta; target.gamma = nextGamma; }
+          }, { label: t('scopes.vector.pinRangeHistory', null, '벡터스코프 핀 범위'), gesture });
           redrawThis();
         }, { passive: false });
       }

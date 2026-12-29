@@ -185,6 +185,69 @@ fn select_data_dir(
     }
 }
 
+struct StartupFolder(std::sync::Mutex<Option<String>>);
+
+fn display_canonical_dir(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        if !stripped.starts_with("UNC\\") {
+            return stripped.to_string();
+        }
+    }
+    raw.into_owned()
+}
+
+fn parse_open_folder_arg<I, S>(args: I) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut iter = args.into_iter();
+    let mut candidate: Option<PathBuf> = None;
+    while let Some(arg) = iter.next() {
+        let os = arg.as_ref();
+        if os == std::ffi::OsStr::new("--open-folder") {
+            let next = iter.next()?;
+            let next_os = next.as_ref();
+            if next_os.is_empty() {
+                return None;
+            }
+            candidate = Some(PathBuf::from(next_os));
+            break;
+        }
+        if let Some(s) = os.to_str() {
+            if let Some(rest) = s.strip_prefix("--open-folder=") {
+                if rest.is_empty() {
+                    return None;
+                }
+                candidate = Some(PathBuf::from(rest));
+                break;
+            }
+        }
+    }
+    let path = candidate?;
+    let resolved = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    if !resolved.is_dir() {
+        return None;
+    }
+    fs::canonicalize(&resolved).ok()
+}
+
+#[tauri::command]
+fn desktop_take_startup_folder(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, StartupFolder>,
+) -> Result<Option<String>, String> {
+    if window.label() != "main" {
+        return Err("Startup folder is restricted to the main editor".into());
+    }
+    Ok(state.0.lock().unwrap().take())
+}
+
 fn main() -> io::Result<()> {
     let exe = std::env::current_exe().ok();
     let data_dir = select_data_dir(
@@ -199,11 +262,17 @@ fn main() -> io::Result<()> {
     let diagnostics=host_diagnostics::HostDiagnostics::open(&data_dir);
     let protocol_diagnostics=diagnostics.clone();
     let protocol_dir = data_dir.clone();
+    let access = sd_card::Access::default();
+    let startup_folder = parse_open_folder_arg(std::env::args_os().skip(1))
+        .and_then(|dir| access.register_startup_read_only(&dir).ok())
+        .map(|canonical| display_canonical_dir(&canonical));
     tauri::Builder::default()
         .manage(native_tools::NativeTools::default())
-        .manage(sd_card::Access::default())
+        .manage(access)
+        .manage(StartupFolder(std::sync::Mutex::new(startup_folder)))
         .invoke_handler(tauri::generate_handler![
             window_controls::desktop_start_dragging, window_controls::desktop_open_homepage,
+            desktop_take_startup_folder,
             native_tools::desktop_tool_action,
             native_tools::desktop_tool_start_dragging,display_info::desktop_display_info,
             sd_card::desktop_list_sd_cards, sd_card::desktop_scan_sd_card,
@@ -432,5 +501,65 @@ mod tests {
         let local_inputs: Value = serde_json::from_str(local_inputs_raw).unwrap();
         assert_eq!(local_inputs["raw"], json!([]));
         assert_eq!(local_inputs["routes"], json!({}));
+    }
+
+    #[test]
+    fn open_folder_cli_parses_existing_directories_and_registers_access() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let guard = (0..64u64)
+            .find_map(|_| {
+                let seq = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let candidate = std::env::temp_dir().join(format!(
+                    "jspe-open-folder-test-{}-{stamp}-{seq}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&candidate) {
+                    Ok(()) => Some(TempDirGuard(candidate)),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                    Err(e) => panic!("failed to create unique temp dir: {e}"),
+                }
+            })
+            .expect("unable to allocate unique temp dir");
+        let root = &guard.0;
+        fs::create_dir_all(root.join("photos")).unwrap();
+        fs::write(root.join("not-a-dir.jpg"), b"jpg").unwrap();
+        let dir = root.join("photos");
+        let canonical = fs::canonicalize(&dir).unwrap();
+
+        assert_eq!(parse_open_folder_arg(["--other", "1"]), None);
+        assert_eq!(parse_open_folder_arg(Vec::<&str>::new()), None);
+        assert_eq!(
+            parse_open_folder_arg(["--open-folder", root.join("missing").to_str().unwrap()]),
+            None
+        );
+        assert_eq!(
+            parse_open_folder_arg(["--open-folder", root.join("not-a-dir.jpg").to_str().unwrap()]),
+            None
+        );
+        assert_eq!(
+            parse_open_folder_arg(["--open-folder", dir.to_str().unwrap()]),
+            Some(canonical.clone())
+        );
+        assert_eq!(
+            parse_open_folder_arg([format!("--open-folder={}", dir.display())]),
+            Some(canonical.clone())
+        );
+        let access = sd_card::Access::default();
+        let registered = access.register_startup_read_only(&canonical).unwrap();
+        assert_eq!(registered, canonical);
+        let clean_display = display_canonical_dir(&registered);
+        assert!(!clean_display.starts_with(r"\\?\"));
+        assert_eq!(access.allowed(&clean_display, false).unwrap(), canonical);
+        assert!(access.allowed(&clean_display, true).is_err());
     }
 }

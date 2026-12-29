@@ -4114,6 +4114,44 @@
         "recordSha256": "ce88025fbc2aa426bb7f8d077ee7d167fb47ee600878174d9746b29379c34f8d"
       }
     }
+  },
+  {
+    "version": "0.43.2",
+    "date": "2026-12-30",
+    "suffix": "A",
+    "integrationId": "vectorscope-wheel-desktop-v0432",
+    "baseCommit": "bdfdeb5f8c61ec070ecef375060abde2bc677313",
+    "bump": "patch",
+    "components": {
+      "ui": {
+        "version": "0.20.2",
+        "recordSha256": "de267b653544177ff1d7f69e2a1fe9168bd46fb82f7840fe9260f5ef01d3673b"
+      },
+      "edit": {
+        "version": "0.14.2",
+        "recordSha256": "38e85727fd105fd6762f35158b40d2f98953d1fe57601086c3dfb00a98ba8a6b"
+      },
+      "image": {
+        "version": "0.29.2",
+        "recordSha256": "613a6743fa98d4e3cf245de455587dd73cdbe36b3d2f7a0abef8f6448b5ef700"
+      },
+      "render": {
+        "version": "0.19.2",
+        "recordSha256": "e99fb963966c1cba40be62f455d4310e2102820fdf6de0fa707511a97b9eb8b0"
+      },
+      "io": {
+        "version": "0.24.3",
+        "recordSha256": "3a7fbdfb3719574e713dd8c6077aad40fe266fdb51bd99bff04cd7ed7b3607ef"
+      },
+      "web": {
+        "version": "0.15.2",
+        "recordSha256": "8dc82e16c323b77f08f687d186b3eed0f1171f3c9131f8d282c24e7cdf4092c0"
+      },
+      "windows": {
+        "version": "0.18.2",
+        "recordSha256": "0365c65edcce217b84fc4d973c9f580460e3a4ebaf478fc43a851094b992ba7c"
+      }
+    }
   }
 ].map(Object.freeze));
   const current = releases.at(-1) || null;

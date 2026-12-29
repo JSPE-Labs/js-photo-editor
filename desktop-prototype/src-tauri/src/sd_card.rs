@@ -259,18 +259,31 @@ fn copy_one(
     Err(invalid())
 }
 
-// Only a picked folder may receive writes. Device enumeration grants read access.
+// Only a picked folder may receive writes. Device enumeration and --open-folder
+// startup roots grant read-only access.
 #[derive(Default)]
 pub struct Access {
     picked: Mutex<HashSet<PathBuf>>,
     cards: Mutex<HashSet<PathBuf>>,
+    startup_read_only: Mutex<HashSet<PathBuf>>,
 }
 
 impl Access {
-    fn allowed(&self, path: &str, write: bool) -> Result<PathBuf, String> {
+    pub fn register_startup_read_only(&self, path: &Path) -> io::Result<PathBuf> {
+        let canonical = root(path)?;
+        self.startup_read_only
+            .lock()
+            .unwrap()
+            .insert(canonical.clone());
+        Ok(canonical)
+    }
+
+    pub(crate) fn allowed(&self, path: &str, write: bool) -> Result<PathBuf, String> {
         let p = root(Path::new(path)).map_err(|e| e.to_string())?;
         if self.picked.lock().unwrap().contains(&p)
-            || (!write && self.cards.lock().unwrap().contains(&p))
+            || (!write
+                && (self.cards.lock().unwrap().contains(&p)
+                    || self.startup_read_only.lock().unwrap().contains(&p)))
         {
             Ok(p)
         } else {
@@ -586,5 +599,15 @@ mod tests {
         let traversal = format!(r"{}\..\card", card.display());
         assert!(root(Path::new(&traversal)).is_err());
         assert_eq!(fs::read_dir(f.0.join("out")).unwrap().count(), 0);
+    }
+    #[test]
+    fn startup_folder_is_read_only() {
+        let f = fixture();
+        let card = f.0.join("card");
+        let access = Access::default();
+        let canonical = access.register_startup_read_only(&card).unwrap();
+        let card_str = canonical.to_str().unwrap();
+        assert_eq!(access.allowed(card_str, false).unwrap(), canonical);
+        assert!(access.allowed(card_str, true).is_err());
     }
 }

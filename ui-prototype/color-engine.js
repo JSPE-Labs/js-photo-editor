@@ -165,7 +165,7 @@
       else{
         if(!Array.isArray(s.vectorNodes)||s.vectorNodes.length>16)invalid('vectorNodes');
         const scale=Number.isFinite(extent)&&extent>=1?extent:1;
-        const maxDH=Math.min(.5,.25*scale)+1e-12,maxDS=Math.min(2,1*scale)+1e-12,maxDL=Math.min(6,3*scale)+1e-12;
+        const maxDH=.5*scale+1e-12,minDS=-4*scale-1e-12,maxDS=2.5*scale+1e-12,maxDL=Math.min(6,3*scale)+1e-12;
         for(const n of s.vectorNodes){
           if(!n||typeof n!=='object'||Array.isArray(n))invalid('vectorNodes');
           if(n.id!==undefined&&typeof n.id!=='string')invalid('vectorNodes');
@@ -173,10 +173,10 @@
           if(!Number.isFinite(n.h)||n.h<0||n.h>=1)invalid('vectorNodes');
           if(!Number.isFinite(n.s)||n.s<4/29-1e-12||n.s>1-2**-10+1e-12)invalid('vectorNodes');
           const beta=n.beta===undefined?1/12:n.beta,gamma=n.gamma===undefined?.22:n.gamma;
-          if(!Number.isFinite(beta)||beta<1/64-1e-12||beta>.25+1e-12)invalid('vectorNodes');
-          if(!Number.isFinite(gamma)||gamma<1/64-1e-12||gamma>.5+1e-12)invalid('vectorNodes');
+          if(!Number.isFinite(beta)||beta<1/64-1e-12||beta>.5+1e-12)invalid('vectorNodes');
+          if(!Number.isFinite(gamma)||gamma<1/64-1e-12||gamma>.85+1e-12)invalid('vectorNodes');
           if(!Number.isFinite(n.dH)||Math.abs(n.dH)>maxDH)invalid('vectorNodes');
-          if(!Number.isFinite(n.dS)||Math.abs(n.dS)>maxDS)invalid('vectorNodes');
+          if(!Number.isFinite(n.dS)||n.dS<minDS||n.dS>maxDS)invalid('vectorNodes');
           if(!Number.isFinite(n.dL)||Math.abs(n.dL)>maxDL)invalid('vectorNodes');
         }
       }
@@ -282,7 +282,7 @@
     if (Object.values(next.curves || {}).some(points=>Array.isArray(points)&&points.some(p=>outside(p.y,0,1)))) return {ok:false,reason:t('engine.color.curveRange.error', null, '커브 환산값이 0..1 범위를 넘습니다. 효과 강도를 낮춰 주세요.')};
     if ((next.wheels || []).some(w=>w.kind==='linear-dwg-offset-v2'?w.rgbOffset.some(v=>!Number.isFinite(v)||!Number.isFinite(Math.fround(v))):['strength','r','g','b','brightness'].some(k=>outside(Number(w[k] || 0),k==='strength'?0:-100,100)))) return {ok:false,reason:t('engine.color.wheelRange.error', null, '컬러 휠 환산값이 편집 범위를 넘습니다.')};
     if (Object.values(next.colorMixer || {}).some(w=>['hue','saturation','luminance'].some(k=>outside(Number(w[k] || 0),-100,100)))) return {ok:false,reason:t('engine.color.mixerRange.error', null, '색상 조정 환산값이 편집 범위를 넘습니다.')};
-    if ((next.vectorNodes || []).some(n => outside(Number(n.dH || 0), -.25, .25) || outside(Number(n.dS || 0), -1, 1) || outside(Number(n.dL || 0), -3, 3))) return {ok:false,reason:t('engine.color.mixerRange.error', null, '색상 조정 환산값이 편집 범위를 넘습니다.')};
+    if ((next.vectorNodes || []).some(n => outside(Number(n.dH || 0), -.5, .5) || outside(Number(n.dS || 0), -4, 2.5) || outside(Number(n.dL || 0), -3, 3))) return {ok:false,reason:t('engine.color.mixerRange.error', null, '색상 조정 환산값이 편집 범위를 넘습니다.')};
     if (next.curveWarps || next.curveWarpPrefix) {
       const Q = globalThis.SceneCurves || (typeof module === 'object' && module.exports ? require('./scene-curves.js') : null);
       if (!Q?.validateWarpPrefix || !Q?.appendWarp || !Q?.validateWarps || !Q?.rollupWarpsToPrefix || !Q?.evalWarpChannel) {

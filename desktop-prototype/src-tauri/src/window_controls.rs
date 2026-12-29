@@ -33,7 +33,7 @@ fn resolve_homepage_url(base: &str, updates: bool, demo: bool) -> Result<tauri::
         return Err("Invalid homepage URL".into());
     }
     if demo {
-        url.join("/editor/?demo=1").map_err(|e| e.to_string())
+        url.join("/demo").map_err(|e| e.to_string())
     } else if updates {
         url.join("/updates.html").map_err(|e| e.to_string())
     } else {
@@ -57,8 +57,15 @@ pub fn desktop_open_homepage(
     #[cfg(windows)]
     {
         let shell = std::env::var_os("SystemRoot").ok_or("Missing SystemRoot")?;
-        std::process::Command::new(std::path::PathBuf::from(shell).join("explorer.exe"))
-            .arg(url.as_str()).spawn().map_err(|e| e.to_string())?;
+        std::process::Command::new(
+            std::path::PathBuf::from(shell)
+                .join("System32")
+                .join("rundll32.exe"),
+        )
+        .arg("url.dll,FileProtocolHandler")
+        .arg(url.as_str())
+        .spawn()
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
     #[cfg(not(windows))]
@@ -136,7 +143,7 @@ mod tests {
     fn homepage_url_only_resolves_allowlisted_destinations() {
         assert_eq!(resolve_homepage_url("https://jspe.app/", false, false).unwrap().as_str(), "https://jspe.app/");
         assert_eq!(resolve_homepage_url("https://jspe.app/", true, false).unwrap().as_str(), "https://jspe.app/updates.html");
-        assert_eq!(resolve_homepage_url("https://jspe.app/", false, true).unwrap().as_str(), "https://jspe.app/editor/?demo=1");
+        assert_eq!(resolve_homepage_url("https://jspe.app/", false, true).unwrap().as_str(), "https://jspe.app/demo");
         assert!(resolve_homepage_url("http://example.com/", false, true).is_err());
         assert!(resolve_homepage_url("https://user:pass@jspe.app/", false, true).is_err());
         assert!(resolve_homepage_url("file:///C:/Windows/System32/cmd.exe", false, false).is_err());

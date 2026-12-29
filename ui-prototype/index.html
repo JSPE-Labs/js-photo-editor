@@ -402,7 +402,10 @@
     .wheel-selector[aria-pressed="true"] { color: #eee; }
     .wheel-selector[aria-pressed="true"] .wheel-selector-dot { outline: 1px solid #ccc; outline-offset: 3px; }
     .wheel-disk { width: min(100%, 200px); margin: 0 auto 16px; aspect-ratio: 1; border-radius: 50%; position: relative; touch-action: none; cursor: crosshair; background: radial-gradient(circle, #fff 0%, #fff9 25%, #fff0 72%), conic-gradient(from 270deg, #e85656, #e9dc57, #66cd70, #55cbd5, #6381e0, #cf65ce, #e85656); }
-    .wheel-knob { position: absolute; width: 6px; height: 6px; border-radius: 50%; border: 1px solid #222; box-shadow: 0 0 0 1px #eee; transform: translate(-50%, -50%); pointer-events: none; }
+    .wheel-disk::before, .wheel-disk::after { content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: none; z-index: 0; background: rgba(18, 20, 26, 0.48); box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.45); }
+    .wheel-disk::before { width: 9px; height: 1px; }
+    .wheel-disk::after { width: 1px; height: 9px; }
+    .wheel-knob { position: absolute; width: 6px; height: 6px; border-radius: 50%; border: 1px solid #222; box-shadow: 0 0 0 1px #eee; transform: translate(-50%, -50%); pointer-events: none; z-index: 1; }
     .wheel-remove { position: static; }
     .wheel-additions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
     .wheel-adjustments .tool-control { margin-bottom: 12px; }
@@ -7787,7 +7790,7 @@ body:not([data-mobile-workspace=true]) .live-view:not([data-crop-editing=true]) 
       const demoLink=start.querySelector('a[href="/editor/?demo=1"]');
       if(demoLink){
         demoLink.dataset.desktopDemoBound='1';
-        if(window.__TAURI__?.core?.invoke)demoLink.href='https://jspe.app/editor/?demo=1';
+        if(window.__TAURI__?.core?.invoke)demoLink.href='https://jspe.app/demo';
         demoLink.addEventListener('click',event=>{
           if(!window.__TAURI__?.core?.invoke)return;
           event.preventDefault();

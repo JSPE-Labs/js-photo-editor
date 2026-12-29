@@ -17,6 +17,12 @@ function hostMessage(message) {
   }
 }
 
+const normalizeSourceKey = (folderPath, relativePath) => {
+  const cleanRoot = String(folderPath || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+  const cleanRel = String(relativePath || '').replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase();
+  return `${cleanRoot}\0${cleanRel}`;
+};
+
 // The shell already holds this adapter. Only localize the SD methods that
 // surface native failures, leaving Tauri's shared invoke function alone.
 const card = globalThis.JSPESDCard;
@@ -26,6 +32,9 @@ if (card?.desktop) {
     card[method] = async function (...args) {
       try {
         const result = await run.apply(this, args);
+        if (method === 'readFile' && result && args[0]?.sourceRoot && args[0]?.relativePath) {
+          result._jspeSourceKey = normalizeSourceKey(args[0].sourceRoot, args[0].relativePath);
+        }
         if (method === 'importFiles' && result.error) result.error = hostMessage(result.error);
         return result;
       } catch (error) {
@@ -66,10 +75,10 @@ if (pinnedMark && !document.querySelector('[data-home-link]')) {
   });
 }
 // Ensure the empty-workspace demo link opens the external browser even on pinned frontends.
-const startDemoLink = document.querySelector('.work-start a[href="/editor/?demo=1"]');
+const startDemoLink = document.querySelector('.work-start a[href="/editor/?demo=1"], .work-start a[href="/demo"]');
 if (startDemoLink && !startDemoLink.dataset.desktopDemoBound && window.__TAURI__?.core?.invoke) {
   startDemoLink.dataset.desktopDemoBound = '1';
-  startDemoLink.href = 'https://jspe.app/editor/?demo=1';
+  startDemoLink.href = 'https://jspe.app/demo';
   startDemoLink.addEventListener('click', event => {
     event.preventDefault();
     window.__TAURI__.core.invoke('desktop_open_homepage', { demo: true }).catch(console.error);
@@ -88,7 +97,64 @@ globalThis.PhotoExportPlatform=Object.freeze({rawSourceOwner:'window'});
  globalThis.JSPEi18n?.ready?.then(refreshTitle);
  globalThis.JSPEi18n?.onChange?.(refreshTitle);
  document.documentElement.dataset.desktopBuild=info.commit;
- if(!window.__JSPE_SELF_TEST__)return;
+ if(!window.__JSPE_SELF_TEST__){
+  const showStartupError = err => {
+   console.error('Startup folder open failed:', err);
+   const msg = hostMessage(String(err?.message || err || ''));
+   const text = msg ? `${t('library.folder.pending', null, '폴더를 여는 중…').replace(/…$/, '')} · ${msg}` : msg;
+   if (text) (globalThis.V5Workshop?.toast || (typeof appShell !== 'undefined' && appShell?.libraryToast?.bind(appShell)))?.(text);
+  };
+  try{
+   await catalogReady;
+   let ready = false;
+   for (let wait = 0; wait < 50; wait++) {
+    if (globalThis.JSPESDCard?.desktop && typeof appShell !== 'undefined' && typeof appShell?.directImport === 'function') {
+     ready = true;
+     break;
+    }
+    await new Promise(r => setTimeout(r, 100));
+   }
+   if (!ready) return;
+   const startupFolder = await window.__TAURI__?.core?.invoke?.('desktop_take_startup_folder');
+   if (!startupFolder) return;
+   let lastError = null;
+   for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+     const rows = await globalThis.JSPESDCard.scanCard(startupFolder);
+     if (!rows.length) { lastError = null; break; }
+     const folderLabel = startupFolder.split(/[\\/]/).filter(Boolean).pop()?.replace(/:$/, '') || '';
+     const loadedSourceKeys = new Set();
+     for (const p of (typeof samplePhotos !== 'undefined' ? samplePhotos : [])) {
+      if (!p || p.catalogMissing) continue;
+      const srcFile = gallerySources?.get(p.id)?.file ?? rawSources?.get(p.id)?.file;
+      if (srcFile?._jspeSourceKey) loadedSourceKeys.add(srcFile._jspeSourceKey);
+     }
+     const pendingRows = rows.filter(row => !loadedSourceKeys.has(normalizeSourceKey(startupFolder, row.relativePath)));
+     if (pendingRows.length) {
+      for (let busyWait = 0; busyWait < 30 && (appShell.libraryBusy || appShell.rawBusy); busyWait++) {
+       await new Promise(r => setTimeout(r, 100));
+      }
+      await appShell.directImport(async () => {
+       const report = await globalThis.JSPESDCard.importFiles(pendingRows, { mode: 'add' });
+       if (folderLabel) {
+        for (const entry of report.files) {
+         entry.path = entry.path ? `${folderLabel}/${entry.path}` : folderLabel;
+        }
+       }
+       return report;
+      }, { open: true });
+     }
+     lastError = null;
+     break;
+    } catch (err) {
+     lastError = err;
+     if (attempt < 2) await new Promise(r => setTimeout(r, 300));
+    }
+   }
+   if (lastError) showStartupError(lastError);
+  }catch(e){showStartupError(e);}
+  return;
+ }
  const checks=[],record=(name,passed,detail)=>{checks.push({name,passed,detail});if(!passed)throw Error(name);};
  let error;
  try{

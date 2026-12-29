@@ -4125,5 +4125,8 @@
   "scopes.sdrOklabVector.aria": "SDR Oklab hue and xS distribution · 0° left · 90° top · {magnification}× zoom",
   "scopes.waveform.liftHistory": "Waveform Lift",
   "curves.hue.label": "Oklab hue · 0–360°",
-  "curves.chroma.label": "Oklab xS · chroma selection"
+  "curves.chroma.label": "Oklab xS · chroma selection",
+  "scopes.vector.pinRangeHistory": "Vectorscope Pin Range",
+  "scopes.vector.gestureHint": "Drag: Hue/Sat · Scroll: Range · Alt+Scroll: L",
+  "scopes.waveform.gestureHint": "Drag: Lift · Scroll: Pivot Contrast · Shift: Fine"
 }

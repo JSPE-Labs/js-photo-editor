@@ -4063,5 +4063,8 @@
   "scopes.sdrOklabVector.aria": "SDR Oklab 색조와 xS 분포 · 0도 왼쪽 · 90도 위쪽 · {magnification}배 확대",
   "scopes.waveform.liftHistory": "웨이브폼 리프트",
   "curves.hue.label": "Oklab hue · 0–360°",
-  "curves.chroma.label": "Oklab xS · chroma selection"
+  "curves.chroma.label": "Oklab xS · chroma selection",
+  "scopes.vector.pinRangeHistory": "벡터스코프 핀 범위",
+  "scopes.vector.gestureHint": "드래그: 색·채도 · 휠: 범위 · Alt+휠: 밝기",
+  "scopes.waveform.gestureHint": "드래그: 리프트 · 휠: 피벗 대비 · Shift: 미세"
 }

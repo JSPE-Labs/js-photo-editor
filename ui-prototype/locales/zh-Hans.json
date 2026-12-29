@@ -4063,5 +4063,8 @@
   "scopes.sdrOklabVector.aria": "SDR Oklab 色相与 xS 分布 · 0° 在左 · 90° 在上 · {magnification} 倍放大",
   "scopes.waveform.liftHistory": "波形明暗调整",
   "curves.hue.label": "Oklab 色相 · 0–360°",
-  "curves.chroma.label": "Oklab xS · 色度选择"
+  "curves.chroma.label": "Oklab xS · 色度选择",
+  "scopes.vector.pinRangeHistory": "矢量图锚点范围",
+  "scopes.vector.gestureHint": "拖动: 色相/饱和度 · 滚轮: 范围 · Alt+滚轮: 明度",
+  "scopes.waveform.gestureHint": "拖动: 明暗 · 滚轮: 枢轴对比 · Shift: 微调"
 }

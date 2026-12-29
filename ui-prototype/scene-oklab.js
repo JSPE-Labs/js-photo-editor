@@ -158,7 +158,7 @@
       if(nodes===undefined)return false;
       if(!Array.isArray(nodes)||nodes.length>maxVectorNodes)fail('Invalid vector nodes');
       const scale=Number.isFinite(extent)&&extent>=1?extent:1;
-      const maxDH=Math.min(.5,.25*scale)+1e-12,maxDS=Math.min(2,1*scale)+1e-12,maxDL=Math.min(6,3*scale)+1e-12;
+      const maxDH=.5*scale+1e-12,minDS=-4*scale-1e-12,maxDS=2.5*scale+1e-12,maxDL=Math.min(6,3*scale)+1e-12;
       let active=false;
       for(let i=0;i<nodes.length;i++){
         const n=nodes[i];
@@ -168,10 +168,10 @@
         if(!Number.isFinite(n.h)||n.h<0||n.h>=1)fail('Invalid vector node hue');
         if(!Number.isFinite(n.s)||n.s<minVectorS-1e-12||n.s>maxVectorS+1e-12)fail('Invalid vector node saturation');
         const beta=n.beta===undefined?defaultBeta:n.beta,gamma=n.gamma===undefined?defaultGamma:n.gamma;
-        if(!Number.isFinite(beta)||beta<1/64-1e-12||beta>.25+1e-12)fail('Invalid vector node beta');
-        if(!Number.isFinite(gamma)||gamma<1/64-1e-12||gamma>.5+1e-12)fail('Invalid vector node gamma');
+        if(!Number.isFinite(beta)||beta<1/64-1e-12||beta>.5+1e-12)fail('Invalid vector node beta');
+        if(!Number.isFinite(gamma)||gamma<1/64-1e-12||gamma>.85+1e-12)fail('Invalid vector node gamma');
         if(!Number.isFinite(n.dH)||Math.abs(n.dH)>maxDH)fail('Invalid vector node dH');
-        if(!Number.isFinite(n.dS)||Math.abs(n.dS)>maxDS)fail('Invalid vector node dS');
+        if(!Number.isFinite(n.dS)||n.dS<minDS||n.dS>maxDS)fail('Invalid vector node dS');
         if(!Number.isFinite(n.dL)||Math.abs(n.dL)>maxDL)fail('Invalid vector node dL');
         if(n.enabled!==false&&(n.dH!==0||n.dS!==0||n.dL!==0))active=true;
       }
@@ -274,12 +274,12 @@
       }
       if(sumK===0){out[0]=L;out[1]=a;out[2]=b;return out;}
       const scaleW=f(G/Math.max(1,sumK));
-      const theta=Math.max(f(-.5),Math.min(f(.5),f(sumH*scaleW)));
-      const sigma=Math.max(f(-2),Math.min(f(2),f(sumS*scaleW)));
+      const theta=Math.max(f(-1),Math.min(f(1),f(sumH*scaleW)));
+      const sigma=Math.max(f(-8),Math.min(f(3),f(sumS*scaleW)));
       const e=Math.max(f(-6),Math.min(f(6),f(sumL*scaleW)));
       const e6=f(e/6),psi=Math.max(0,Math.min(1,f(f(e6*e6)*smooth(f(.25),f(.75),xS))));
       const e3=f(e/3),lGain=Math.max(f(.25),Math.min(f(4),f(2**e3)));
-      const cGain=Math.max(f(.03125),Math.min(f(16),f(2**f(f(e3+sigma)-psi))));
+      const cGain=Math.max(f(1/256),Math.min(f(16),f(2**f(f(e3+sigma)-psi))));
       out[0]=f(L*lGain);
       if(theta===0){
         out[1]=f(a*cGain);out[2]=f(b*cGain);
@@ -434,13 +434,14 @@
       if(p.vectorNodes?.length){
         finite(cmax*Math.SQRT2);
         finite(cmax+.25*Math.max(finalL,.02));
-        let eMax=0,cExpMax=0;
+        let eMax=0,sMax=0;
         for(const n of p.vectorNodes){
           if(n.dL>eMax)eMax=n.dL;
-          const ce=n.dL/3+n.dS;if(ce>cExpMax)cExpMax=ce;
+          if(n.dS>sMax)sMax=n.dS;
         }
-        vecLGain=Math.min(4,2**(Math.min(6,eMax)/3));
-        vecCGain=Math.min(16,2**Math.min(4,cExpMax));
+        const eCap=Math.min(6,eMax),sCap=Math.min(3,sMax);
+        vecLGain=Math.min(4,2**(eCap/3));
+        vecCGain=Math.min(16,2**Math.min(4,eCap/3+sCap));
         finalL=finite(Math.max(0,finalL*vecLGain*(1+2**-20)));
         cmax=finite(Math.max(0,cmax*vecCGain*(1+2**-20)));
       }

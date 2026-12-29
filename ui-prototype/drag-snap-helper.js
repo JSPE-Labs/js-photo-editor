@@ -270,9 +270,315 @@
     };
   }
 
+  function createZeroSnap2D(options = {}) {
+    const captureRadius = Number.isFinite(options.captureRadius) ? options.captureRadius : DEFAULTS.captureRadius;
+    const rearmDistance = Number.isFinite(options.rearmDistance) ? options.rearmDistance : DEFAULTS.rearmDistance;
+    const windowMs = Number.isFinite(options.windowMs) && options.windowMs > 0 ? options.windowMs : DEFAULTS.windowMs;
+    const emaTauMs = Number.isFinite(options.emaTauMs) && options.emaTauMs > 0 ? options.emaTauMs : DEFAULTS.emaTauMs;
+    const maxGapMs = Number.isFinite(options.maxGapMs) && options.maxGapMs > 0 ? options.maxGapMs : DEFAULTS.maxGapMs;
+    const slowThreshold = Number.isFinite(options.slowThreshold) ? options.slowThreshold : DEFAULTS.slowThreshold;
+    const zeroEps = Number.isFinite(options.zeroEps) ? options.zeroEps : DEFAULTS.zeroEps;
+
+    let maxRadius = Number.isFinite(options.maxRadius) && options.maxRadius >= 0 ? options.maxRadius : Infinity;
+
+    function clampCircle(vx, vy) {
+      const cx = Number.isFinite(vx) ? vx : 0;
+      const cy = Number.isFinite(vy) ? vy : 0;
+      const r = Math.hypot(cx, cy);
+      if (r <= zeroEps) return { x: 0, y: 0 };
+      if (r > maxRadius) {
+        if (maxRadius <= zeroEps) return { x: 0, y: 0 };
+        const s = maxRadius / r;
+        return { x: cx * s, y: cy * s };
+      }
+      return { x: cx, y: cy };
+    }
+
+    const init = clampCircle(options.initialX ?? 0, options.initialY ?? 0);
+    let x = init.x;
+    let y = init.y;
+    let state = (x === 0 && y === 0) ? 'LEAVING_ZERO' : 'FREE';
+    let rx = 0;
+    let ry = 0;
+    let entryDirX = 0;
+    let entryDirY = 0;
+
+    let zx = 0;
+    let zy = 0;
+    let t0 = Number.isFinite(options.timestamp) ? options.timestamp : 0;
+    let lastT = t0;
+    let samples = [{ t: t0, zx: 0, zy: 0 }];
+    let emaV = null;
+    let lastVw = Infinity;
+
+    function recordSample(ddx, ddy, timestamp) {
+      zx += ddx;
+      zy += ddy;
+      const rawT = Number.isFinite(timestamp) ? timestamp : lastT;
+      const t = rawT < lastT ? lastT : rawT;
+      const dt = t - lastT;
+
+      if (dt > maxGapMs) {
+        t0 = t;
+        lastT = t;
+        samples = [{ t, zx, zy }];
+        emaV = null;
+        lastVw = Infinity;
+        return { valid: false, slow: false, v_w: Infinity, V: Infinity };
+      }
+
+      const last = samples[samples.length - 1];
+      if (last && last.t === t) {
+        last.zx = zx;
+        last.zy = zy;
+      } else {
+        samples.push({ t, zx, zy });
+      }
+
+      const elapsed = t - t0;
+      if (!(elapsed > 0)) {
+        lastVw = Infinity;
+        return { valid: false, slow: false, v_w: Infinity, V: emaV === null ? Infinity : emaV };
+      }
+
+      const T = Math.min(windowMs, elapsed);
+      const tStart = t - T;
+
+      let cut = 0;
+      while (cut + 1 < samples.length && samples[cut + 1].t <= tStart) cut++;
+      if (cut > 0) samples.splice(0, cut);
+
+      let zStartX = samples[0].zx;
+      let zStartY = samples[0].zy;
+      if (samples.length >= 2 && samples[0].t < tStart && samples[1].t > samples[0].t) {
+        const frac = (tStart - samples[0].t) / (samples[1].t - samples[0].t);
+        zStartX = samples[0].zx + frac * (samples[1].zx - samples[0].zx);
+        zStartY = samples[0].zy + frac * (samples[1].zy - samples[0].zy);
+      }
+
+      let minZx = zStartX;
+      let maxZx = zStartX;
+      let minZy = zStartY;
+      let maxZy = zStartY;
+      for (let i = 0; i < samples.length; i++) {
+        if (samples[i].t < tStart) continue;
+        if (samples[i].zx < minZx) minZx = samples[i].zx;
+        if (samples[i].zx > maxZx) maxZx = samples[i].zx;
+        if (samples[i].zy < minZy) minZy = samples[i].zy;
+        if (samples[i].zy > maxZy) maxZy = samples[i].zy;
+      }
+
+      const v_w = Math.hypot(maxZx - minZx, maxZy - minZy) / T;
+      const stepDist = Math.hypot(ddx, ddy);
+      const instantSpeed = dt > 0 ? stepDist / dt : (stepDist === 0 ? 0 : Infinity);
+      lastVw = v_w;
+      if (emaV === null) {
+        emaV = v_w;
+      } else if (dt > 0) {
+        const alpha = 1 - Math.exp(-dt / emaTauMs);
+        emaV = emaV + alpha * (v_w - emaV);
+      }
+      lastT = t;
+
+      const slow = Math.max(emaV, v_w, instantSpeed) < slowThreshold;
+      return { valid: true, slow, v_w, V: emaV };
+    }
+
+    function snapshot(vel) {
+      return {
+        x,
+        y,
+        snapped: state === 'SNAPPED',
+        atZero: x === 0 && y === 0,
+        state,
+        rx,
+        ry,
+        entryDirX,
+        entryDirY,
+        v_w: vel ? vel.v_w : lastVw,
+        V: vel ? vel.V : (emaV === null ? Infinity : emaV),
+      };
+    }
+
+    function step(ddx, ddy, timestamp) {
+      const dx = Number.isFinite(ddx) ? ddx : 0;
+      const dy = Number.isFinite(ddy) ? ddy : 0;
+      const vel = recordSample(dx, dy, timestamp);
+
+      if (dx === 0 && dy === 0) return snapshot(vel);
+
+      if (state === 'LEAVING_ZERO') {
+        const next = clampCircle(x + dx, y + dy);
+        x = next.x;
+        y = next.y;
+        if (Math.hypot(x, y) >= rearmDistance) state = 'FREE';
+        return snapshot(vel);
+      }
+
+      if (state === 'SNAPPED') {
+        if (dx * entryDirX + dy * entryDirY > 0) {
+          // Reversing back toward entry direction exits SNAPPED immediately with zero stickiness.
+          rx = 0;
+          ry = 0;
+          entryDirX = 0;
+          entryDirY = 0;
+          const next = clampCircle(dx, dy);
+          x = next.x;
+          y = next.y;
+          state = Math.hypot(x, y) >= rearmDistance ? 'FREE' : 'LEAVING_ZERO';
+          return snapshot(vel);
+        }
+        rx += dx;
+        ry += dy;
+        const proj = rx * entryDirX + ry * entryDirY;
+        const rRes = Math.hypot(rx, ry);
+        if (proj <= zeroEps || rRes >= captureRadius) {
+          const out = clampCircle(rx, ry);
+          rx = 0;
+          ry = 0;
+          entryDirX = 0;
+          entryDirY = 0;
+          x = out.x;
+          y = out.y;
+          state = Math.hypot(x, y) >= rearmDistance ? 'FREE' : 'LEAVING_ZERO';
+          return snapshot(vel);
+        }
+        x = 0;
+        y = 0;
+        return snapshot(vel);
+      }
+
+      // state === 'FREE'
+      const rPrev = Math.hypot(x, y);
+      const next = clampCircle(x + dx, y + dy);
+      const qx = next.x;
+      const qy = next.y;
+      const rNext = Math.hypot(qx, qy);
+
+      if (rPrev <= zeroEps) {
+        x = qx;
+        y = qy;
+        state = rNext >= rearmDistance ? 'FREE' : 'LEAVING_ZERO';
+        return snapshot(vel);
+      }
+
+      const sx = qx - x;
+      const sy = qy - y;
+      const segLenSq = sx * sx + sy * sy;
+      let crossesOrigin = rNext <= zeroEps;
+      if (!crossesOrigin && segLenSq > 0) {
+        const tClosest = clamp(-(x * sx + y * sy) / segLenSq, 0, 1);
+        const cx = x + tClosest * sx;
+        const cy = y + tClosest * sy;
+        if (Math.hypot(cx, cy) <= zeroEps) crossesOrigin = true;
+      }
+
+      if (crossesOrigin) {
+        x = qx;
+        y = qy;
+        state = rNext >= rearmDistance ? 'FREE' : 'LEAVING_ZERO';
+        return snapshot(vel);
+      }
+
+      if (rNext < rPrev && rNext <= captureRadius && vel.slow) {
+        rx = qx;
+        ry = qy;
+        entryDirX = qx / rNext;
+        entryDirY = qy / rNext;
+        x = 0;
+        y = 0;
+        state = 'SNAPPED';
+        return snapshot(vel);
+      }
+
+      x = qx;
+      y = qy;
+      return snapshot(vel);
+    }
+
+    function reset(nx, ny, timestamp, opts) {
+      if (opts && Number.isFinite(opts.maxRadius) && opts.maxRadius >= 0) {
+        maxRadius = opts.maxRadius;
+      }
+      const next = clampCircle(nx ?? 0, ny ?? 0);
+      x = next.x;
+      y = next.y;
+      state = (x === 0 && y === 0) ? 'LEAVING_ZERO' : 'FREE';
+      rx = 0;
+      ry = 0;
+      entryDirX = 0;
+      entryDirY = 0;
+      zx = 0;
+      zy = 0;
+      t0 = Number.isFinite(timestamp) ? timestamp : lastT;
+      lastT = t0;
+      samples = [{ t: t0, zx: 0, zy: 0 }];
+      emaV = null;
+      lastVw = Infinity;
+      return snapshot(null);
+    }
+
+    function rebaseRadius(nextMaxRadius, scale = 1) {
+      if (Number.isFinite(nextMaxRadius) && nextMaxRadius >= 0) maxRadius = nextMaxRadius;
+      const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
+      if (s !== 1) {
+        const next = clampCircle(x * s, y * s);
+        x = next.x;
+        y = next.y;
+        rx *= s;
+        ry *= s;
+        zx *= s;
+        zy *= s;
+        for (let i = 0; i < samples.length; i++) {
+          samples[i].zx *= s;
+          samples[i].zy *= s;
+        }
+        if (emaV !== null) emaV *= s;
+        if (Number.isFinite(lastVw)) lastVw *= s;
+      } else {
+        const next = clampCircle(x, y);
+        x = next.x;
+        y = next.y;
+      }
+      if (state === 'SNAPPED') {
+        const rRes = Math.hypot(rx, ry);
+        if (rRes > captureRadius && rRes > zeroEps) {
+          const k = captureRadius / rRes;
+          rx *= k;
+          ry *= k;
+        }
+        x = 0;
+        y = 0;
+      } else if (state === 'LEAVING_ZERO') {
+        if (Math.hypot(x, y) >= rearmDistance) state = 'FREE';
+      }
+    }
+
+    function getState() {
+      return snapshot(null);
+    }
+
+    return {
+      step,
+      reset,
+      rebaseRadius,
+      getState,
+      get x() { return x; },
+      get y() { return y; },
+      get state() { return state; },
+      get rx() { return rx; },
+      get ry() { return ry; },
+      get snapped() { return state === 'SNAPPED'; },
+      get atZero() { return x === 0 && y === 0; },
+      get V() { return emaV === null ? Infinity : emaV; },
+      get v_w() { return lastVw; },
+    };
+  }
+
   return Object.freeze({
     DEFAULTS,
     createZeroSnap,
+    createZeroSnap2D,
     inverseScopeScale,
   });
 });

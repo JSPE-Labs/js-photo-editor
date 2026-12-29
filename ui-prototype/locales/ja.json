@@ -4063,5 +4063,8 @@
   "scopes.sdrOklabVector.aria": "SDR Oklab 色相と xS の分布 · 0度は左 · 90度は上 · {magnification}倍ズーム",
   "scopes.waveform.liftHistory": "波形リフト",
   "curves.hue.label": "Oklab 色相 · 0–360°",
-  "curves.chroma.label": "Oklab xS · 彩度選択"
+  "curves.chroma.label": "Oklab xS · 彩度選択",
+  "scopes.vector.pinRangeHistory": "ベクトルピン範囲",
+  "scopes.vector.gestureHint": "ドラッグ: 色相/彩度 · ホイール: 範囲 · Alt+ホイール: 明度",
+  "scopes.waveform.gestureHint": "ドラッグ: リフト · ホイール: ピボット対比 · Shift: 微調整"
 }
